@@ -7455,12 +7455,20 @@ struct TerminalPaneContent: View {
     @StateObject private var topicsModel: TopicsModel
     /// The switch position: Settings' default, or this agent's last choice this session.
     @State private var mode: ChatPreference.Mode
+    /// Device-wide preference: show every step, command and path in chat (default: simple view).
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     /// The machine answers `agent.transcript` (ping `agent_transcript`), from the client's
     /// capabilities (learned once per connection by the home screen).
     @State private var transcriptCapable = false
     /// The machine serves Antigravity CLI (`agy`) conversations via `agent.transcript`
     /// (ping `transcript_agy`), from the same capabilities.
     @State private var transcriptAgyCapable = false
+    /// The machine serves Claude Code (`claude`) conversations via `agent.transcript`
+    /// (ping `transcript_claude`), from the same capabilities.
+    @State private var transcriptClaudeCapable = false
+    /// The machine serves Codex (`codex`) conversations via `agent.transcript`
+    /// (ping `transcript_codex`), from the same capabilities.
+    @State private var transcriptCodexCapable = false
     /// The machine serves omp agents' topics (ping `agent_topics`), from the same capabilities.
     @State private var topicsCapable = false
     /// `transcriptCapable` has its answer (or the capability check failed).
@@ -7810,14 +7818,16 @@ struct TerminalPaneContent: View {
     private var wakePhase: AgentWakePhase {
         wakeStore?.phase(for: paneID, fallback: agent) ?? localWakePhase
     }
-    /// The page offers the Chat view: an omp agent on a `agent_transcript` machine, or an agy
-    /// agent on a machine that also advertises `transcript_agy`, unless the server's latest
-    /// answer is that it cannot give this agent a transcript. A hibernated agent keeps Chat
-    /// available across recoverable `transcript_unsupported` refusals so older servers degrade
-    /// to the Sleeping state instead of dropping to Terminal and waking the pane.
+    /// The page offers the Chat view: an omp agent on a `agent_transcript` machine, or an agy,
+    /// claude or codex agent on a machine that also advertises its transcript capability, unless
+    /// the server's latest answer is that it cannot give this agent a transcript. A hibernated
+    /// agent keeps Chat available across recoverable `transcript_unsupported` refusals so older
+    /// servers degrade to the Sleeping state instead of dropping to Terminal and waking the pane.
     private var chatAvailable: Bool {
         ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable)
+                                    agyCapable: transcriptAgyCapable,
+                                    claudeCapable: transcriptClaudeCapable,
+                                    codexCapable: transcriptCodexCapable)
             && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// The one prompt-history availability input (#1242): the history button, its popover or
@@ -7837,6 +7847,8 @@ struct TerminalPaneContent: View {
     private var chatRecoveryNeeded: Bool {
         ChatPreference.needsRecovery(agent?.agent, transcriptCapable: transcriptCapable,
                                      agyCapable: transcriptAgyCapable,
+                                     claudeCapable: transcriptClaudeCapable,
+                                     codexCapable: transcriptCodexCapable,
                                      unsupported: chatModel.unsupportedRecoverable)
     }
     /// Gaps between transcript retries while Chat is refused, in seconds. The last one repeats.
@@ -8007,7 +8019,8 @@ struct TerminalPaneContent: View {
         if ScreenshotMock.mode != nil { return false }
         #endif
         // contains("claude") to stay consistent with DesignSystem's agent-kind colour/glyph mapping,
-        // so a claude-family kind is classified uniformly everywhere.
+        // so a claude-family kind is classified uniformly everywhere. Only shown in Terminal mode.
+        guard shownMode == .terminal else { return false }
         return (agent?.agent?.contains("claude") ?? false) && !tuiClassicPrompted
     }
 
@@ -8422,6 +8435,8 @@ struct TerminalPaneContent: View {
             if client.contentCache?.hasTranscript(target: paneID) == true {
                 transcriptCapable = true
                 if ChatPreference.isAgy(agent?.agent) { transcriptAgyCapable = true }
+                if ChatPreference.isClaude(agent?.agent) { transcriptClaudeCapable = true }
+                if ChatPreference.isCodex(agent?.agent) { transcriptCodexCapable = true }
             }
             // Usually no request: the home screen already learned the capabilities.
             // A failed answer leaves both as they are (a kept chat page stays up).
@@ -8429,6 +8444,8 @@ struct TerminalPaneContent: View {
                 let capabilities = try await client.knownCapabilities()
                 transcriptCapable = capabilities?.agentTranscript ?? false
                 transcriptAgyCapable = capabilities?.transcriptAgy ?? false
+                transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
+                transcriptCodexCapable = capabilities?.transcriptCodex ?? false
                 topicsCapable = capabilities?.agentTopics ?? false
             } catch {}
             capabilitiesResolved = true
@@ -8916,6 +8933,15 @@ struct TerminalPaneContent: View {
                     if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
                     else { terminalFontSize = 12.5 }
                 })
+            if coversTerminal {
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    Label(showDetails ? "Hide details" : "Show details",
+                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+                }
+                .accessibilityIdentifier("chat-toggle-details")
+            }
             if promptHistoryAvailability.offersMenuFallback(
                 rightToolbarReachable: shownMode == .chat,
                 showingTopicChat: showingTopicChat
@@ -11346,13 +11372,15 @@ struct SettingsView: View {
                 // "Agents open in": Chat (default), Topics or Terminal (#481). The page's switch
                 // overrides it per agent for the session; an agent without topics opens Topics as Chat.
                 glyphRow("Agents open in", systemImage: "bubble.left.and.bubble.right",
-                         subtitle: "For omp and Antigravity. Other agents always open in the terminal.") {
+                         subtitle: "Agents without a chat transcript open in the terminal.") {
                     SettingsMenuPicker("Agents open in", identifier: "settings-omp-opens-in",
                                        selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
                                        choices: [(label: "Topics", value: ChatPreference.topics),
                                                  (label: "Chat", value: ChatPreference.chat),
                                                  (label: "Terminal", value: ChatPreference.terminal)])
                 }
+                glyphDivider
+                showDetailsRow
                 glyphDivider
                 previewsRow
                 glyphDivider
@@ -12363,6 +12391,7 @@ struct SettingsView: View {
     /// same key, so a change applies to the next key typed.
     @AppStorage(PredictiveEchoSetting.key) private var predictiveEcho = PredictiveEchoSetting.defaultValue
     @AppStorage(ChatPreference.key) private var ompOpensIn = ChatPreference.defaultValue
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
 
     /// The terminal font size (points), the same app-wide pref the per-agent ⋯ menu
     /// and ⌘± drive. Writing it here live-updates any open terminal (LiveTerminalView
@@ -12379,6 +12408,19 @@ struct SettingsView: View {
     /// `previewsRow` and `HtmlWebView`.
     @AppStorage(WebViewPolicy.javaScriptDefaultsKey) private var previewJavaScript = false
     @AppStorage(PromptLogPreference.includeGuestsKey) private var includeGuestPrompts = false
+
+    private var showDetailsRow: some View {
+        Button { showDetails.toggle() } label: {
+            glyphRow("Show details",
+                     systemImage: "list.bullet",
+                     subtitle: "Show every step, command and path in chat.") {
+                SwitchTrack(isOn: showDetails)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(showDetails ? "on" : "off"))
+        .accessibilityIdentifier("settings-show-details")
+    }
 
     private var includeGuestPromptsRow: some View {
         Button { includeGuestPrompts.toggle() } label: {

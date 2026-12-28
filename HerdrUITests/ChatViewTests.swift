@@ -586,6 +586,136 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-directive-blocks")
     }
 
+    /// Brings the chart between the header and the composer. A chart under the header still counts
+    /// as hittable, but a hold there grabs the title bar: on iPad that drags the whole window, and
+    /// every later launch inherits it (j_d75eb299). Older charts load above while the chat still
+    /// glides and then come first in the query, so a place counts only once it has settled.
+    private func bringLineChartIntoView(_ chart: XCUIElement, in chat: XCUIElement, app: XCUIApplication) {
+        let header = app.descendants(matching: .any)["chat-switch"].firstMatch
+        let composer = app.descendants(matching: .any)["composer-card"].firstMatch
+        for _ in 0..<40 {
+            let top = (header.frameOnScreen?.maxY ?? chat.frame.minY + 120) + 8
+            let bottom = (composer.frameOnScreen?.minY ?? chat.frame.maxY) - 8
+            guard chart.exists else {
+                chat.swipeDown(velocity: .default)
+                continue
+            }
+            chart.waitForSettledFrame()
+            let frame = chart.frame
+            // Largest text: a chart taller than the free space has to start at its top.
+            let end = min(frame.maxY, frame.minY + (bottom - top) * 0.8)
+            if frame.minY >= top, end <= bottom, chart.isHittableOnScreen { return }
+            if frame.minY < top {
+                chat.swipeDown(velocity: top - frame.minY > 500 ? .default : .slow)
+            } else {
+                chat.swipeUp(velocity: .slow)
+            }
+        }
+        XCTFail("line chart should come into view between header and composer: \(chart.frame)")
+    }
+
+    /// `HERDR_MOCK_CHAT_VISUALS=1`: renders `:::chart` (line, bars, ranking, parts, change,
+    /// timeline, heatmap), `:::stats`, `:::steps`, and `:::tree` with no raw `:::` markers,
+    /// verifies the chart menu toggles "Show as table", and captures evidence screenshots.
+    func testRepliesDrawChartsAndVisualBlocks() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_VISUALS": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
+        XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
+        bringLineChartIntoView(lineChart, in: chat, app: app)
+        XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
+                                 "line chart fits the column: \(lineChart.frame) in \(chat.frame)")
+
+        // Tapping the chart shows the readout in the header's place without shifting the chart.
+        let frameBeforeTap = lineChart.frame
+        lineChart.tap()
+        lineChart.waitForSettledFrame()
+        XCTAssertEqual(lineChart.frame.minY, frameBeforeTap.minY, accuracy: 1.5,
+                       "inspecting a chart must not shift it vertically")
+        lineChart.tap()
+
+        // Holding a chart and dragging reads its values; the chat must not scroll meanwhile.
+        bringLineChartIntoView(lineChart, in: chat, app: app)
+        let held = lineChart.frame
+        lineChart.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+            .press(forDuration: 0.6, thenDragTo:
+                    lineChart.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.8)))
+        lineChart.waitForSettledFrame()
+        XCTAssertEqual(lineChart.frame.minY, held.minY, accuracy: 1.5,
+                       "scrubbing a chart must not scroll the chat")
+
+        let markers = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ':::'"))
+        XCTAssertEqual(markers.count, 0, "no directive marker is shown as text")
+
+        let stats = app.descendants(matching: .any)["chat-markdown-stats"].firstMatch
+        XCTAssertTrue(stats.exists, "stats block is drawn")
+        attach(app, "chat-visuals-01-line-stats")
+
+        let menu = app.buttons["chat-chart-menu-line"].firstMatch
+        if menu.exists && menu.isHittableOnScreen {
+            menu.tap()
+            let showAsTable = app.buttons["Show as table"].firstMatch
+            if showAsTable.exists(within: 3) {
+                showAsTable.tap()
+                XCTAssertTrue(app.descendants(matching: .any)["chat-markdown-table"].firstMatch.exists(within: 3),
+                              "Show as table replaces the chart with its data table")
+                menu.tap()
+                let showAsChart = app.buttons["Show as chart"].firstMatch
+                if showAsChart.exists(within: 3) { showAsChart.tap() }
+            }
+        }
+
+        // Scroll through every chart type, hostile case, steps, and tree, attaching screenshots.
+        let checkpoints: [(String, String)] = [
+            ("chat-chart-bars", "chat-visuals-02-bars-stacked"),
+            ("chat-chart-ranking", "chat-visuals-03-ranking-parts"),
+            ("chat-chart-change", "chat-visuals-04-change-timeline"),
+            ("chat-chart-heatmap", "chat-visuals-05-heatmap-scatter"),
+            ("Hostile long labels", "chat-visuals-06-hostile-long-single"),
+            ("Hostile 60 rows", "chat-visuals-07-hostile-60-neg-gaps"),
+            ("chat-markdown-steps", "chat-visuals-08-steps-tree"),
+        ]
+        for (target, shotName) in checkpoints {
+            let el = target.hasPrefix("chat-")
+                ? app.descendants(matching: .any)[target].firstMatch
+                : app.staticTexts[target].firstMatch
+            for _ in 0..<18 where !el.isHittableOnScreen { chat.swipeUp(velocity: .slow) }
+            XCTAssertTrue(el.exists, "expected \(target) to exist")
+            attach(app, shotName)
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["chat-markdown-tree"].firstMatch.exists,
+                      "tree block is drawn")
+    }
+
+    /// At the largest Chat text size (24 pt), charts and stats stay within the column width
+    /// without horizontal overflow.
+    func testChartsFitAtLargestTextSize() {
+        let app = XCUIApplication.forUITest()
+        app.launchArguments += ["-chat.fontSize", "24"]
+        app.launchEnvironment.merge(["HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1",
+                                     "HERDR_MOCK_CHAT_VISUALS": "1", "HERDR_SCREENSHOT_MOCK": "chatview"]) { _, new in new }
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
+            app.restoreFullScreen()
+        }
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
+        XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
+        // Every one of these swipes starts on a chart once the first chart is on screen.
+        bringLineChartIntoView(lineChart, in: chat, app: app)
+        XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
+                                 "line chart stays inside the column at 24 pt: \(lineChart.frame) in \(chat.frame)")
+        attach(app, "chat-visuals-largest-text")
+    }
+
     /// `HERDR_MOCK_CHAT_IMAGES=1`: inline reply images render thumbnails (including GIF fallback
     /// on `thumbnail_unavailable`), show a neutral fallback chip on `not_found`, and never render
     /// image syntax inside fenced code blocks.
@@ -657,9 +787,9 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(viewer.gone(within: 5), "Close dismisses the 1C image viewer")
     }
 
-    /// The thought line and the steps line expand.
+    /// The thought line and the steps line expand in detailed view.
     func testThoughtAndStepsExpand() {
-        let app = launch("chatview")
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_SHOW_DETAILS": "1"])
         openAgent("herdr-app", in: app)
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 10))
@@ -679,6 +809,72 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["chat-steplist"].exists(within: 4),
                       "tapping the steps line should list them")
         attach(app, "chat-expanded")
+    }
+
+    /// Simple view is the default: finished work collapses to one plain-word line, failed
+    /// steps, questions and failed runs stay visible, a running step shows the agent's
+    /// sentence once (not duplicated by the working footer), and "Show details" in the chat's
+    /// menu toggles the same conversation to detailed view and back.
+    func testSimpleViewAndShowDetailsToggle() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_SIMPLE": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+
+        // Running step shows the agent's own sentence once, without a duplicate working footer.
+        let runningLine = app.buttons.matching(NSPredicate(
+            format: "identifier == 'chat-work-simple' AND label CONTAINS %@", "Run supplier stock check"
+        )).firstMatch
+        XCTAssertTrue(runningLine.exists(within: 8), "simple view should show the live running step sentence")
+        XCTAssertFalse(app.descendants(matching: .any)["chat-working"].exists,
+                       "working footer must not duplicate the live running step")
+
+        // Question and failed turn stay visible in simple view.
+        XCTAssertTrue(app.descendants(matching: .any)["chat-ask"].exists(within: 5),
+                      "open question stays visible in simple view")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-turn-failed"].exists(within: 5),
+                      "failed turn stays visible in simple view")
+
+        // Finished work with a failed step reports the failure count in plain words.
+        let failedSummary = app.buttons.matching(NSPredicate(
+            format: "identifier == 'chat-work-simple' AND label CONTAINS %@", "Read a file, ran 2 commands · 1 failed"
+        )).firstMatch
+        XCTAssertTrue(failedSummary.exists(within: 5), "failed step count stays visible in simple view")
+
+        attach(app, "chat-simple-view")
+
+        // Scroll up to the first finished work group and verify tap opens the steps.
+        let finishedSummary = app.buttons.matching(NSPredicate(
+            format: "identifier == 'chat-work-simple' AND label CONTAINS %@", "Read 4 files, checked 2 web pages, changed 3 files"
+        )).firstMatch
+        for _ in 0..<6 where !finishedSummary.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(finishedSummary.waitForHittable(timeout: 4), "finished work summary should be reachable")
+        finishedSummary.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-steplist"].exists(within: 4),
+                      "tapping the plain-word summary line should open the steps")
+        finishedSummary.tap()
+
+        // Toggle "Show details" from the chat's ⋯ menu and capture the same conversation.
+        let menu = app.buttons["terminal-actions"].firstMatch
+        XCTAssertTrue(menu.exists(within: 5))
+        menu.tap()
+        let showDetails = app.buttons["chat-toggle-details"].firstMatch
+        XCTAssertTrue(showDetails.exists(within: 5), "chat menu should offer Show details")
+        showDetails.tap()
+
+        XCTAssertTrue(app.buttons["chat-steps"].firstMatch.exists(within: 5),
+                      "detailed view should show the step-count header")
+        XCTAssertTrue(app.buttons["chat-thought"].firstMatch.exists(within: 5),
+                      "detailed view should show the thought disclosure")
+        attach(app, "chat-details-view")
+
+        // Toggle back to simple view via "Hide details".
+        menu.tap()
+        let hideDetails = app.buttons["chat-toggle-details"].firstMatch
+        XCTAssertTrue(hideDetails.exists(within: 5))
+        hideDetails.tap()
+        XCTAssertTrue(app.buttons["chat-work-simple"].firstMatch.exists(within: 5),
+                      "Hide details should return to simple view")
     }
 
     /// Tapping an option answers the question; the card then shows the choice.
@@ -1674,5 +1870,23 @@ final class ChatViewTests: XCTestCase {
 
         app.buttons["chat-note-done"].tap()
         XCTAssertTrue(sheet.gone(within: 5))
+    }
+
+    /// When the server advertises `transcript_claude`, a Claude Code agent (`keephair`) opens
+    /// in Chat with the Chat | Terminal switch (no Topics) and switches to Terminal and back.
+    func testClaudeAgentOpensInChatWhenCapabilityEnabled() {
+        let app = launch("chatview", ["HERDR_MOCK_TRANSCRIPT_CLAUDE": "1"], still: false)
+        openAgent("keephair", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10), "Claude agent should open in Chat when transcript_claude is true")
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the mock transcript should load")
+        XCTAssertTrue(app.buttons["chat-switch-chat"].exists, "Chat switch should be shown")
+        XCTAssertTrue(app.buttons["chat-switch-terminal"].exists, "Terminal switch should be shown")
+        XCTAssertFalse(app.buttons["chat-switch-topics"].exists, "Topics remain omp-only")
+
+        app.buttons["chat-switch-terminal"].tap()
+        XCTAssertTrue(app.terminalSurface.exists(within: 8), "switching to Terminal should show the terminal")
+        app.buttons["chat-switch-chat"].tap()
+        XCTAssertTrue(chat.exists(within: 8), "switching back to Chat should restore the chat")
     }
 }
