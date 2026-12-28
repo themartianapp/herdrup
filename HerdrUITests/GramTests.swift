@@ -968,7 +968,7 @@ final class GramTests: XCTestCase {
         field.typeText("@")
         XCTAssertTrue(list.exists(within: 3), "typing @ lists the agents")
         XCTAssertTrue(app.staticTexts["Send to one agent"].exists, "the list says what picking does")
-        XCTAssertTrue(app.staticTexts["No @ and it goes to the shared queue."].exists,
+        XCTAssertTrue(app.staticTexts["Without @: shared queue."].exists,
                       "the list reminds that no @ means the shared queue")
         let vetrina = app.buttons["gram-mention-vetrina"]
         // Two agents are called clientloop: the local one (sender ID "clientloop") and the one

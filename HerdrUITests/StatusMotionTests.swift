@@ -169,7 +169,7 @@ final class StatusMotionTests: XCTestCase {
         let agent = app.staticTexts["herdr-app"].firstMatch
         if !agent.exists(within: 5) {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
-            if idle.exists(within: 5) { idle.tap() }
+            if idle.exists(within: 5) { idle.tapToExpand() }
         }
         XCTAssertTrue(agent.exists(within: 15), "the home should list herdr-app")
         agent.tap()

@@ -1,0 +1,554 @@
+{
+  "version": 1,
+  "maxParts": 3,
+  "moreLabel": "and more",
+  "thinkingLabel": "Thought",
+  "thinkingLiveLabel": "Thinking",
+  "workingLiveLabel": "Working",
+  "failedOne": "1 failed",
+  "failedMany": "{n} failed",
+  "mcpPrefixes": ["mcp__", "mcp_"],
+  "groups": [
+    {
+      "id": "read",
+      "one": "read a file",
+      "many": "read {n} files",
+      "live": "Reading a file",
+      "tools": [
+        "read",
+        "read_file",
+        "view_file",
+        "view_file_outline",
+        "view_code_item",
+        "notebookread",
+        "notebook_read",
+        "view_image"
+      ]
+    },
+    {
+      "id": "search_files",
+      "one": "searched files",
+      "many": "searched files {n} times",
+      "live": "Searching files",
+      "tools": [
+        "grep",
+        "grep_search",
+        "grep_files",
+        "ast_grep",
+        "find",
+        "find_by_name",
+        "find_files",
+        "glob",
+        "ls",
+        "list_dir",
+        "lsp"
+      ]
+    },
+    {
+      "id": "search_web",
+      "one": "searched the web",
+      "many": "searched the web {n} times",
+      "live": "Searching the web",
+      "tools": [
+        "web_search",
+        "websearch",
+        "search_web"
+      ]
+    },
+    {
+      "id": "fetch_web",
+      "one": "checked a web page",
+      "many": "checked {n} web pages",
+      "live": "Checking a web page",
+      "tools": [
+        "fetch",
+        "webfetch",
+        "web_fetch",
+        "read_url_content",
+        "view_content_chunk",
+        "open_browser_url",
+        "browser",
+        "browser_subagent"
+      ]
+    },
+    {
+      "id": "edit",
+      "one": "changed a file",
+      "many": "changed {n} files",
+      "live": "Changing a file",
+      "tools": [
+        "edit",
+        "edit_file",
+        "multiedit",
+        "multi_edit",
+        "ast_edit",
+        "notebook",
+        "notebookedit",
+        "notebook_edit",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "apply_patch"
+      ]
+    },
+    {
+      "id": "write",
+      "one": "wrote a file",
+      "many": "wrote {n} files",
+      "live": "Writing a file",
+      "tools": [
+        "write",
+        "write_file",
+        "write_to_file",
+        "create_file"
+      ]
+    },
+    {
+      "id": "command",
+      "one": "ran a command",
+      "many": "ran {n} commands",
+      "live": "Running a command",
+      "tools": [
+        "bash",
+        "bashoutput",
+        "killshell",
+        "shell",
+        "shell_command",
+        "exec_command",
+        "local_shell",
+        "container.exec",
+        "run_command",
+        "run_terminal_cmd",
+        "command_status",
+        "send_command_input",
+        "write_stdin",
+        "terminal",
+        "python",
+        "ssh",
+        "manage_task"
+      ]
+    },
+    {
+      "id": "image",
+      "one": "made an image",
+      "many": "made {n} images",
+      "live": "Making an image",
+      "tools": [
+        "generate_image",
+        "image_generation",
+        "render_mermaid"
+      ]
+    },
+    {
+      "id": "subagent",
+      "one": "asked a helper",
+      "many": "asked {n} helpers",
+      "live": "Working with a helper",
+      "tools": [
+        "task",
+        "agent",
+        "subagent",
+        "taskoutput",
+        "taskstop",
+        "invoke_subagent",
+        "define_subagent",
+        "manage_subagents",
+        "send_message",
+        "spawn_agent",
+        "send_input",
+        "wait",
+        "wait_agent",
+        "close_agent",
+        "run_workflow",
+        "swarm"
+      ]
+    },
+    {
+      "id": "plan",
+      "one": "updated the plan",
+      "many": "updated the plan",
+      "live": "Updating the plan",
+      "tools": [
+        "todo",
+        "todo_write",
+        "todowrite",
+        "todoread",
+        "update_plan",
+        "update_steps",
+        "task_boundary",
+        "taskcreate",
+        "taskupdate",
+        "tasklist",
+        "taskget"
+      ]
+    },
+    {
+      "id": "ask",
+      "one": "asked a question",
+      "many": "asked {n} questions",
+      "live": "Asking a question",
+      "tools": [
+        "ask",
+        "ask_user",
+        "ask_question",
+        "askuserquestion",
+        "request_user_input",
+        "notify_user"
+      ]
+    },
+    {
+      "id": "other",
+      "one": "used a tool",
+      "many": "used {n} tools",
+      "live": "Using a tool",
+      "tools": [
+        "call_mcp_tool",
+        "list_resources",
+        "read_resource"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "prompt example order and counts",
+      "steps": [
+        { "tool": "edit" },
+        { "tool": "read" },
+        { "tool": "fetch" },
+        { "tool": "read" },
+        { "tool": "edit" },
+        { "tool": "fetch" },
+        { "tool": "read" },
+        { "tool": "edit" },
+        { "tool": "read" }
+      ],
+      "expect": "Read 4 files, checked 2 web pages, changed 3 files"
+    },
+    {
+      "name": "omp single read",
+      "steps": [{ "tool": "read" }],
+      "expect": "Read a file"
+    },
+    {
+      "name": "omp mixed search write command",
+      "steps": [
+        { "tool": "grep" },
+        { "tool": "find" },
+        { "tool": "write" },
+        { "tool": "bash", "intent": "Run unit tests" }
+      ],
+      "expect": "Searched files 2 times, wrote a file, ran a command"
+    },
+    {
+      "name": "shell commands never overclaim",
+      "steps": [
+        { "tool": "bash", "intent": "Run tests" },
+        { "tool": "shell_command", "intent": "Deploy app" },
+        { "tool": "run_command", "intent": "Check git status" }
+      ],
+      "expect": "Ran 3 commands"
+    },
+    {
+      "name": "antigravity tools",
+      "steps": [
+        { "tool": "view_file" },
+        { "tool": "read_file" },
+        { "tool": "search_web" },
+        { "tool": "replace_file_content" }
+      ],
+      "expect": "Read 2 files, searched the web, changed a file"
+    },
+    {
+      "name": "claude code tools",
+      "steps": [
+        { "tool": "Read" },
+        { "tool": "Grep" },
+        { "tool": "Edit" },
+        { "tool": "Bash" }
+      ],
+      "expect": "Read a file, searched files, changed a file, and more"
+    },
+    {
+      "name": "codex tools",
+      "steps": [
+        { "tool": "read_file" },
+        { "tool": "apply_patch" },
+        { "tool": "exec_command" }
+      ],
+      "expect": "Read a file, changed a file, ran a command"
+    },
+    {
+      "name": "unknown tool hides raw name",
+      "steps": [{ "tool": "acme_secret_widget" }],
+      "expect": "Used a tool"
+    },
+    {
+      "name": "multiple unknown and mcp tools combine",
+      "steps": [
+        { "tool": "mcp__calendar__list_events" },
+        { "tool": "call_mcp_tool" },
+        { "tool": "custom_internal_sync" }
+      ],
+      "expect": "Used 3 tools"
+    },
+    {
+      "name": "mcp colon tool hides raw name",
+      "steps": [{ "tool": "calendar:create_event" }],
+      "expect": "Used a tool"
+    },
+    {
+      "name": "more than three groups adds and more",
+      "steps": [
+        { "tool": "Read" },
+        { "tool": "WebSearch" },
+        { "tool": "WebFetch" },
+        { "tool": "Write" },
+        { "tool": "Bash" }
+      ],
+      "expect": "Read a file, searched the web, checked a web page, and more"
+    },
+    {
+      "name": "canonical order ignores input order",
+      "steps": [
+        { "tool": "Task" },
+        { "tool": "Write" },
+        { "tool": "Read" }
+      ],
+      "expect": "Read a file, wrote a file, asked a helper"
+    },
+    {
+      "name": "plan collapses multiple updates",
+      "steps": [
+        { "tool": "todo_write" },
+        { "tool": "update_plan" },
+        { "tool": "TodoWrite" }
+      ],
+      "expect": "Updated the plan"
+    },
+    {
+      "name": "single failed step is reported",
+      "steps": [
+        { "tool": "read", "status": "done" },
+        { "tool": "bash", "status": "error" }
+      ],
+      "expect": "Read a file, ran a command · 1 failed"
+    },
+    {
+      "name": "multiple failed steps via status and error field",
+      "steps": [
+        { "tool": "bash", "status": "failed" },
+        { "tool": "bash", "error": "exit 1" },
+        { "tool": "bash", "status": "done" }
+      ],
+      "expect": "Ran 3 commands · 2 failed"
+    },
+    {
+      "name": "failed count survives more than three groups",
+      "steps": [
+        { "tool": "read" },
+        { "tool": "grep" },
+        { "tool": "edit" },
+        { "tool": "bash", "status": "failed" }
+      ],
+      "expect": "Read a file, searched files, changed a file, and more · 1 failed"
+    },
+    {
+      "name": "thinking only finished",
+      "steps": [],
+      "hasThoughts": true,
+      "expect": "Thought"
+    },
+    {
+      "name": "empty work row",
+      "steps": [],
+      "hasThoughts": false,
+      "expect": ""
+    },
+    {
+      "name": "live read step",
+      "liveTool": "Read",
+      "expectLive": "Reading a file"
+    },
+    {
+      "name": "live shell step never overclaims",
+      "liveTool": "bash",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live web page step",
+      "liveTool": "WebFetch",
+      "expectLive": "Checking a web page"
+    },
+    {
+      "name": "live unknown tool hides raw name",
+      "liveTool": "private_db_query",
+      "expectLive": "Using a tool"
+    },
+    {
+      "name": "live mcp tool hides raw name",
+      "liveTool": "mcp__shop__list_orders",
+      "expectLive": "Using a tool"
+    },
+    {
+      "name": "live missing tool falls back to working",
+      "liveTool": "",
+      "expectLive": "Working"
+    },
+    {
+      "name": "live thinking only",
+      "liveTool": "",
+      "hasThoughts": true,
+      "expectLive": "Thinking"
+    },
+    {
+      "name": "live agent sentence is shown for shell tool",
+      "liveTool": "bash",
+      "liveIntent": "Run supplier stock check",
+      "expectLive": "Run supplier stock check"
+    },
+    {
+      "name": "live agent sentence is shown for read tool",
+      "liveTool": "read",
+      "liveIntent": "Checking December sales",
+      "expectLive": "Checking December sales"
+    },
+    {
+      "name": "live agent sentence is shown for mcp tool",
+      "liveTool": "mcp__shop__list_orders",
+      "liveIntent": "Checking recent shop orders",
+      "expectLive": "Checking recent shop orders"
+    },
+    {
+      "name": "live agent sentence is shown without tool",
+      "liveTool": "",
+      "liveIntent": "Reading the deck",
+      "expectLive": "Reading the deck"
+    },
+    {
+      "name": "live command with path and flag falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "python3 scripts/sync_stock.py --retry",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live command with shell operator falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "git status && git diff",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live command with short flag falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "pytest -q",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live raw shell command falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "bun test",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live absolute path falls back to table",
+      "liveTool": "read",
+      "liveIntent": "/etc/hosts",
+      "expectLive": "Reading a file"
+    },
+    {
+      "name": "live relative path falls back to table",
+      "liveTool": "read",
+      "liveIntent": "src/interaction.ts",
+      "expectLive": "Reading a file"
+    },
+    {
+      "name": "live raw tool name falls back to table",
+      "liveTool": "read_file",
+      "liveIntent": "read_file",
+      "expectLive": "Reading a file"
+    },
+    {
+      "name": "live unknown raw tool name falls back to table",
+      "liveTool": "private_db_query",
+      "liveIntent": "private_db_query",
+      "expectLive": "Using a tool"
+    },
+    {
+      "name": "live mcp raw tool name falls back to table",
+      "liveTool": "mcp__shop__list_orders",
+      "liveIntent": "mcp__shop__list_orders",
+      "expectLive": "Using a tool"
+    },
+    {
+      "name": "live raw command matching detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "systemctl status nginx",
+      "liveDetail": "systemctl status nginx",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live intent starting step detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "systemctl status",
+      "liveDetail": "systemctl status nginx",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live intent extending step detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "uptime pretty",
+      "liveDetail": "uptime",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live sentence starting with Find stays allowed",
+      "liveTool": "bash",
+      "liveIntent": "Find the slow query",
+      "liveDetail": "rg slow_query src/",
+      "expectLive": "Find the slow query"
+    },
+    {
+      "name": "live sentence starting with Make stays allowed",
+      "liveTool": "edit",
+      "liveIntent": "Make the header smaller",
+      "liveDetail": "src/header.css",
+      "expectLive": "Make the header smaller"
+    },
+    {
+      "name": "live sentence starting with Go stays allowed",
+      "liveTool": "read",
+      "liveIntent": "Go over the release notes",
+      "liveDetail": "README.md",
+      "expectLive": "Go over the release notes"
+    },
+    {
+      "name": "live make command matching detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "make test",
+      "liveDetail": "make test",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live command without detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "make build",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live unlisted command without detail falls back to table",
+      "liveTool": "bash",
+      "liveIntent": "systemctl status nginx",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live lowercase words fall back to table",
+      "liveTool": "bash",
+      "liveIntent": "go over the logs",
+      "expectLive": "Running a command"
+    },
+    {
+      "name": "live sentence in another script stays allowed",
+      "liveTool": "bash",
+      "liveIntent": "在库存中查找",
+      "expectLive": "在库存中查找"
+    }
+  ]
+}

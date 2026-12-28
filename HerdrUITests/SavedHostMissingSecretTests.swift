@@ -53,7 +53,7 @@ final class SavedHostMissingSecretTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Reconnect"].exists(within: 10),
                       "a host without its key opens the reconnect editor, not Edit host")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
-                                                           "This phone doesn't have the key"))
+                                                           "Keys stay on each device. Add it here."))
             .firstMatch.exists, "the editor says why it opened")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Add private key"))
             .firstMatch.exists, "the key row asks for a key instead of claiming one is saved")

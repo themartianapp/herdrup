@@ -46,7 +46,8 @@ extension ChatMarkdownBlock {
                     }
                 case .callout(_, _, let body), .details(_, let body), .section(_, let body):
                     walk(body)
-                case .paragraph, .heading, .code, .diagram, .math, .table, .quote, .rule:
+                case .paragraph, .heading, .code, .diagram, .math, .table, .quote, .rule,
+                     .chart, .stats, .steps, .tree:
                     break
                 }
             }

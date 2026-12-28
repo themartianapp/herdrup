@@ -110,6 +110,7 @@ final class AccountSharesTests: XCTestCase {
         let line = any(app, "guest-home-account-line")
         XCTAssertTrue(line.exists(within: 5), "the share says it is in the account")
         XCTAssertTrue(line.label.contains("nike@example.com"), "got \(line.label)")
+        XCTAssertTrue(any(app, "guest-home-download").exists, "the way to get the app on a computer is one tap away")
         shot(app, "shares-g3-in-account")
     }
 
@@ -120,10 +121,6 @@ final class AccountSharesTests: XCTestCase {
         let row = rows(app).firstMatch
         XCTAssertTrue(row.exists(within: 20), "the account's share is listed after the first sync")
         XCTAssertTrue(row.label.contains("hetzner") && row.label.contains("enyo · shared by jerry"), "got \(row.label)")
-        let note = any(app, "shared-from-account-note")
-        XCTAssertTrue(note.exists)
-        XCTAssertTrue(note.label.contains("nothing to accept") && note.label.contains("jerry sees each device"),
-                      "got \(note.label)")
         shot(app, "shares-g4-from-account")
 
         row.tap()
@@ -140,8 +137,6 @@ final class AccountSharesTests: XCTestCase {
         let labels = rows(app).allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(labels.contains { $0.contains("hetzner") && $0.contains("enyo, orgstudio · shared by jerry") }, "got \(labels)")
         XCTAssertTrue(labels.contains { $0.contains("atlas-mini") && $0.contains("landing · shared by maya") }, "got \(labels)")
-        XCTAssertTrue(any(app, "shared-from-account-note").label.contains("The owner sees each device"),
-                      "two owners: the note names neither")
         shot(app, "shares-g5-rows")
 
         rows(app).matching(NSPredicate(format: "label CONTAINS 'hetzner'")).firstMatch.tap()

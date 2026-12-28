@@ -24,7 +24,7 @@ final class SleepingAgentTests: XCTestCase {
         // Idle starts collapsed; expand it to reveal the sleeping agent row.
         let idleDisclosure = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
         if idleDisclosure.exists(within: 10), idleDisclosure.value as? String == "collapsed" {
-            idleDisclosure.tap()
+            idleDisclosure.tapToExpand()
         }
 
         let row = app.staticTexts["herdr-app"].firstMatch

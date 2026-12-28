@@ -232,7 +232,7 @@ struct ChatAskFormCard: View {
             }
             HStack(spacing: 7) {
                 AskFormIcon.chevronRight.view(size: 13).foregroundStyle(Palette.textDim)
-                Text("Sent · waiting for omp to record it").font(Typography.app(14.5 * textScale))
+                Text("Sent · waiting for the agent to record it").font(Typography.app(14.5 * textScale))
                     .foregroundStyle(Palette.textDim)
             }
             .accessibilityElement(children: .combine)
