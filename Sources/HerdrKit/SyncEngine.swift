@@ -31,8 +31,9 @@ public struct SyncState: Codable, Equatable, Sendable {
 /// nothing. It ends when a newer revision of the item holds its body, or when a pull is past
 /// `notAfter`, after which the service refuses it.
 ///
-/// The service returns no id for a write. So another device writing the same body before
-/// `notAfter` is taken for this send landing, and what was set here since is pushed over it.
+/// The service returns no id for a write. While protecting a local edit we count a matching
+/// write as ours. Once another device changes the value, prefer its next choice too: even
+/// a genuinely delayed send can no longer be distinguished from it choosing the old value.
 public struct ItemSend: Codable, Equatable, Sendable {
     public let id: UUID
     public let change: SyncChange
@@ -79,12 +80,6 @@ extension SyncState {
     mutating func end(_ send: ItemSend, writtenAs rev: Int?) {
         var sends = itemSends ?? []
         sends.removeAll { $0.id == send.id }
-        if let rev {
-            // That revision is taken: an older send of the item would land after it.
-            for index in sends.indices where sends[index].change.key == send.change.key {
-                sends[index].baseRev = max(sends[index].baseRev, rev)
-            }
-        }
         itemSends = sends.isEmpty ? nil : sends
         if case .setting(let value)? = send.change.body {
             setAgreed(send.change.key.id, rev == nil ? send.agreedBefore : AgreedSetting(value: value))
@@ -353,8 +348,17 @@ public actor SyncEngine {
             }
         }
         if serviceClock == nil, eligible.contains(where: ItemSend.covers) {
-            // They go with a `not_after`, so the service's clock is read first.
-            try await pull(into: &report, epoch: started)
+            // Only the clock is needed for `not_after`. Journaling a newer mirror before
+            // the app can merge it would turn unchanged local copies into edits on retry.
+            let page: SyncPage
+            do {
+                page = try await firstPage(since: state.since)
+            } catch AccountError.refused(410, "reset_required", _, _, _) {
+                try ensureCurrent(started)
+                page = try await firstPage(since: 0)
+            }
+            try ensureCurrent(started)
+            read(clock: page.nowMs)
         }
         var queue = eligible
         while !queue.isEmpty {
@@ -463,6 +467,15 @@ public actor SyncEngine {
         let updatedMs = Int(now().timeIntervalSince1970 * 1000)
         for applied in result.applied {
             guard let change = changes.first(where: { $0.key == applied.key }) else { continue }
+            // Include acknowledged deletes, even though only upserts are journaled.
+            // A delayed send could still overwrite this device's own newer edit.
+            if let indices = state.itemSends?.indices {
+                for index in indices where state.itemSends?[index].change.key == applied.key {
+                    if let base = state.itemSends?[index].baseRev, base < applied.rev {
+                        state.itemSends?[index].baseRev = applied.rev
+                    }
+                }
+            }
             if applied.rev == 0 {
                 state.items.removeAll { $0.key == applied.key }
             } else {
@@ -507,6 +520,10 @@ public actor SyncEngine {
                     state.landedMachines = (state.landedMachines ?? [:]).merging([key.id: item.rev]) { $1 }
                 }
                 sends.remove(at: landed)
+            } else {
+                // Acknowledgements advanced baseRev in apply(). A newer, different
+                // revision came from elsewhere: don't push that adopted value back.
+                sends.removeAll { $0.change.key == key && $0.baseRev < item.rev }
             }
             for index in sends.indices where sends[index].change.key == key {
                 sends[index].baseRev = max(sends[index].baseRev, item.rev)
@@ -543,11 +560,16 @@ public actor SyncEngine {
         }
     }
 
+    private func firstPage(since: Int) async throws -> SyncPage {
+        let client = session.client
+        return try await session.authorized { try await client.pull(since: since, accessToken: $0) }
+    }
+
     /// Every page from `since`, the revision to pull from next time, and the service's clock at
     /// the first page: the pages hold every write up to then.
     private func pullPages(since: Int) async throws -> ([SyncItem], Int, nowMs: Int?) {
         let client = session.client
-        var page = try await session.authorized { try await client.pull(since: since, accessToken: $0) }
+        var page = try await firstPage(since: since)
         read(clock: page.nowMs)
         let nowMs = page.nowMs
         var items = page.changes
