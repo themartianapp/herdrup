@@ -224,11 +224,11 @@ job builds the app for itself, so there are few, long shards:
 
 | Check | macserve template, device | What it runs |
 |---|---|---|
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-terminal` | UI test, iPhone 18 Pro | The terminal classes, `PagingTests`, `GramTests`, `CachedHomeTests`, `AccountSharesTests`, `PromptLogTests` |
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-app` | UI test, iPhone 18 Pro | `ChatViewTests` and every other iPhone class |
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-3` | UI test, iPhone 18 Pro | The Topics, guest and pairing classes, `HerdrUpAccountTests`, `WebAccessApprovalUITests`, `ServerUpdateUITests`, `GitHubStarPromptTests`, `ScrollTests` |
-| `mac-evidence/org-ios-sim-uitest-v1/ipad` | UI test, iPad Pro 13-inch | iPad layout/sidebar/split-view rounds: `AgentListChromeTests`, `DuoTransitionTests`, `GramColumnTests`, `SelectAgentFieldTests`, `TopicsDesignShotsTests`, plus iPad-specific cases of resize, chat/tools, topics, Gram sidebar, guest rotation/sidebar, and account |
-| `mac-evidence/org-ios-sim-script-v1/settings-stack` | script, iPhone 18 Pro + its own iPad | `Tools/ci/macserve-settings-stack.sh`: the built-version check, the optimized Settings stack regression (#416) and its crash check, the SwiftTerm UIKit API tests on iPad and iPhone |
+| `mac-evidence/full/iphone-terminal` | UI test, iPhone 18 Pro | The terminal classes, `PagingTests`, `GramTests`, `CachedHomeTests`, `AccountSharesTests`, `PromptLogTests` |
+| `mac-evidence/full/iphone-app` | UI test, iPhone 18 Pro | `ChatViewTests` and every other iPhone class |
+| `mac-evidence/full/iphone-3` | UI test, iPhone 18 Pro | The Topics, guest and pairing classes, `HerdrUpAccountTests`, `WebAccessApprovalUITests`, `ServerUpdateUITests`, `GitHubStarPromptTests`, `ScrollTests` |
+| `mac-evidence/full/ipad` | UI test, iPad Pro 13-inch | iPad layout/sidebar/split-view rounds: `AgentListChromeTests`, `DuoTransitionTests`, `GramColumnTests`, `SelectAgentFieldTests`, `TopicsDesignShotsTests`, plus iPad-specific cases of resize, chat/tools, topics, Gram sidebar, guest rotation/sidebar, and account |
+| `mac-evidence/full/settings-stack` | script, iPhone 18 Pro + its own iPad | `Tools/ci/macserve-settings-stack.sh`: the built-version check, the optimized Settings stack regression (#416) and its crash check, the SwiftTerm UIKit API tests on iPad and iPhone |
 | `mac-evidence/org-ios-sim-script-v1/desktop-refs` | script, iPhone 18 Pro + its own two iPads | `Tools/ci/macserve-desktop-refs.sh`: Herdrup Desktop's references (`DESKTOP_REFERENCE_CLASSES`, 58 tests) on the 13-inch and the 1180x820 pt iPad |
 
 The three iPhone shards are balanced by measured test time (one passing full run, 2026-12-26):
