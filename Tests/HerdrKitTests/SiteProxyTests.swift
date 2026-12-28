@@ -487,4 +487,54 @@ final class SiteProxyTests: XCTestCase {
         XCTAssertFalse(SiteProxyAccess.canUseBrowser(siteProxyCapable: true, paneID: "w1:p1", machineID: "peer-1"))
         XCTAssertFalse(SiteProxyAccess.canOpenPort(isGuest: false, siteProxyCapable: true, paneID: "peer-1/w1:p1", machineID: nil))
     }
+
+    func testSiteListReconciliationDetectsStopWithoutSwitchingSites() {
+        let flask = SiteInfo(id: "site_flask_1", paneID: "w1:p1", port: 5080, hostLabel: "localhost:5080", source: .processTree)
+        let vite = SiteInfo(id: "site_vite_1", paneID: "w1:p1", port: 5173, hostLabel: "localhost:5173", source: .processTree)
+        let flaskRestarted = SiteInfo(id: "site_flask_2", paneID: "w1:p1", port: 5080, hostLabel: "localhost:5080", source: .processTree)
+
+        // Still running -> unchanged.
+        XCTAssertEqual(
+            SiteListReconciliation.reconcile(activeSite: flask, updatedSites: [vite, flask]),
+            .unchanged(flask)
+        )
+        // Restarted on the same port -> rebound to new site ID.
+        XCTAssertEqual(
+            SiteListReconciliation.reconcile(activeSite: flask, updatedSites: [vite, flaskRestarted]),
+            .rebound(flaskRestarted)
+        )
+        // Stopped while another site is still running -> stopped (NEVER switches to vite).
+        XCTAssertEqual(
+            SiteListReconciliation.reconcile(activeSite: flask, updatedSites: [vite]),
+            .stopped(port: 5080, hostLabel: "localhost:5080")
+        )
+        // Stopped error codes recognized.
+        XCTAssertTrue(SiteLoopbackPolicy.isSiteStoppedErrorCode("site_not_found"))
+        XCTAssertTrue(SiteLoopbackPolicy.isSiteStoppedErrorCode("site_closed"))
+        XCTAssertTrue(SiteLoopbackPolicy.isSiteStoppedErrorCode("site_upstream_failed"))
+        XCTAssertFalse(SiteLoopbackPolicy.isSiteStoppedErrorCode("site_upstream_timeout"))
+    }
+
+    func testFormResubmissionPolicyAsksBeforeResendingPost() {
+        XCTAssertTrue(SiteNavigationPolicy.requiresFormResubmissionConfirmation(
+            isFormResubmitted: true,
+            isReloadOrBackForward: false,
+            httpMethod: "GET"
+        ))
+        XCTAssertTrue(SiteNavigationPolicy.requiresFormResubmissionConfirmation(
+            isFormResubmitted: false,
+            isReloadOrBackForward: true,
+            httpMethod: "POST"
+        ))
+        XCTAssertFalse(SiteNavigationPolicy.requiresFormResubmissionConfirmation(
+            isFormResubmitted: false,
+            isReloadOrBackForward: true,
+            httpMethod: "GET"
+        ))
+        XCTAssertFalse(SiteNavigationPolicy.requiresFormResubmissionConfirmation(
+            isFormResubmitted: false,
+            isReloadOrBackForward: false,
+            httpMethod: "POST"
+        ))
+    }
 }

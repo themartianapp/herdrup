@@ -26,6 +26,7 @@ final class LiveBrowserWebViewController {
     @ObservationIgnored weak var webView: WKWebView?
     @ObservationIgnored private var pendingURL: URL?
     @ObservationIgnored private var pendingHTML: (html: String, baseURL: URL?)?
+    @ObservationIgnored private var approvedFormResubmission = false
     @ObservationIgnored var onNavigationStateChanged: (() -> Void)?
     @ObservationIgnored var onViewportChanged: (() -> Void)?
 
@@ -49,6 +50,7 @@ final class LiveBrowserWebViewController {
         webView = nil
         pendingURL = nil
         pendingHTML = nil
+        approvedFormResubmission = false
         canGoBack = false
         canGoForward = false
         isLoading = false
@@ -83,6 +85,17 @@ final class LiveBrowserWebViewController {
         webView.loadHTMLString(html, baseURL: URL(string: "https://lume-clay.example/"))
     }
     #endif
+
+    func approveNextFormResubmission(andLoad request: URLRequest) {
+        approvedFormResubmission = true
+        webView?.load(request)
+    }
+
+    func consumeApprovedFormResubmission() -> Bool {
+        guard approvedFormResubmission else { return false }
+        approvedFormResubmission = false
+        return true
+    }
 
     func goBack() {
         webView?.goBack()
@@ -280,12 +293,14 @@ struct LiveBrowserWebView: UIViewRepresentable {
     /// When set, external navigations outside this loopback port are flagged instead of followed silently.
     var pinnedLoopbackPort: UInt16? = nil
     var onExternalNavigationAttempt: ((URL) -> Void)? = nil
+    var onFormResubmissionAttempt: ((URLRequest) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             controller: controller,
             pinnedLoopbackPort: pinnedLoopbackPort,
-            onExternalNavigationAttempt: onExternalNavigationAttempt
+            onExternalNavigationAttempt: onExternalNavigationAttempt,
+            onFormResubmissionAttempt: onFormResubmissionAttempt
         )
     }
 
@@ -302,7 +317,12 @@ struct LiveBrowserWebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsLinkPreview = false
+        // Pages without an explicit background colour draw on a white canvas with dark text
+        // in dark mode, matching standard browsers.
         webView.isOpaque = true
+        webView.backgroundColor = .white
+        webView.scrollView.backgroundColor = .white
+        webView.underPageBackgroundColor = .white
         context.coordinator.observeWebView(webView)
         context.coordinator.observeScrollView(webView.scrollView)
         #if DEBUG
@@ -315,12 +335,14 @@ struct LiveBrowserWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {
         context.coordinator.pinnedLoopbackPort = pinnedLoopbackPort
         context.coordinator.onExternalNavigationAttempt = onExternalNavigationAttempt
+        context.coordinator.onFormResubmissionAttempt = onFormResubmissionAttempt
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let controller: LiveBrowserWebViewController
         var pinnedLoopbackPort: UInt16?
         var onExternalNavigationAttempt: ((URL) -> Void)?
+        var onFormResubmissionAttempt: ((URLRequest) -> Void)?
         private var scrollOffsetObs: NSKeyValueObservation?
         private var zoomScaleObs: NSKeyValueObservation?
         private var urlObs: NSKeyValueObservation?
@@ -332,11 +354,13 @@ struct LiveBrowserWebView: UIViewRepresentable {
         init(
             controller: LiveBrowserWebViewController,
             pinnedLoopbackPort: UInt16?,
-            onExternalNavigationAttempt: ((URL) -> Void)?
+            onExternalNavigationAttempt: ((URL) -> Void)?,
+            onFormResubmissionAttempt: ((URLRequest) -> Void)?
         ) {
             self.controller = controller
             self.pinnedLoopbackPort = pinnedLoopbackPort
             self.onExternalNavigationAttempt = onExternalNavigationAttempt
+            self.onFormResubmissionAttempt = onFormResubmissionAttempt
         }
 
         func observeWebView(_ webView: WKWebView) {
@@ -426,6 +450,30 @@ struct LiveBrowserWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            // Never re-send a POST form on Reload or Back without asking the user first.
+            if navigationAction.targetFrame?.isMainFrame == true {
+                let isFormResubmitted = (navigationAction.navigationType == .formResubmitted)
+                let isReloadOrBackForward = (navigationAction.navigationType == .reload || navigationAction.navigationType == .backForward)
+                if SiteNavigationPolicy.requiresFormResubmissionConfirmation(
+                    isFormResubmitted: isFormResubmitted,
+                    isReloadOrBackForward: isReloadOrBackForward,
+                    httpMethod: navigationAction.request.httpMethod
+                ) {
+                    let alreadyApproved = MainActor.assumeIsolated {
+                        controller.consumeApprovedFormResubmission()
+                    }
+                    if !alreadyApproved {
+                        decisionHandler(.cancel)
+                        let request = navigationAction.request
+                        let handler = onFormResubmissionAttempt
+                        Task { @MainActor in
+                            handler?(request)
+                        }
+                        return
+                    }
+                }
+            }
+
             // If pinned to a local agent site's loopback port, do not silently follow main-frame
             // navigation to a different origin (surface it to the user instead).
             if let pinnedPort = pinnedLoopbackPort,

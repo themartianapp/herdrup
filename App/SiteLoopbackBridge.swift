@@ -47,6 +47,8 @@ final class SiteLoopbackBridge: @unchecked Sendable {
 
     /// Called on an arbitrary queue when the upstream site returns a cross-origin redirect.
     var onExternalRedirect: (@Sendable (URL) -> Void)?
+    /// Called when the upstream local site stops or refuses connections (`site_not_found`, `site_closed`, `site_upstream_failed`).
+    var onSiteStopped: (@Sendable (_ code: String) -> Void)?
     /// Called when the device switches networks so the browser tab can refresh its site list / reload.
     var onNetworkSwitched: (@Sendable () -> Void)?
 
@@ -434,6 +436,7 @@ final class SiteLoopbackBridge: @unchecked Sendable {
         let bodyBase64 = body.isEmpty ? nil : body.base64EncodedString()
         let client = self.client
         let externalRedirectHandler = self.onExternalRedirect
+        let siteStoppedHandler = self.onSiteStopped
 
         let task = Task { [weak self] in
             defer { self?.cleanupConnection(id) }
@@ -497,8 +500,11 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                         connection.cancel()
                         return
 
-                    case .error(_, let message):
+                    case .error(let code, let message):
                         if !sentHeaders {
+                            if SiteLoopbackPolicy.isSiteStoppedErrorCode(code) {
+                                siteStoppedHandler?(code)
+                            }
                             self?.sendSimpleResponse(connection, status: 502, reason: "Bad Gateway", body: message)
                         } else {
                             connection.cancel()
@@ -519,6 +525,9 @@ final class SiteLoopbackBridge: @unchecked Sendable {
                 connection.cancel()
             } catch {
                 if !sentHeaders {
+                    if let apiErr = error as? APIError, SiteLoopbackPolicy.isSiteStoppedErrorCode(apiErr.code) {
+                        siteStoppedHandler?(apiErr.code)
+                    }
                     self?.sendSimpleResponse(connection, status: 502, reason: "Bad Gateway", body: error.localizedDescription)
                 } else {
                     connection.cancel()

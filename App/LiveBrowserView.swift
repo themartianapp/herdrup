@@ -33,10 +33,19 @@ struct LiveBrowserView: View {
         let displayTarget: String
     }
 
+    private struct StoppedSiteState: Equatable {
+        let port: Int
+        let hostLabel: String
+        let path: String
+        let wasOwnerPort: Bool
+    }
+
     @State private var webController = LiveBrowserWebViewController()
     @State private var webViewSessionID = UUID()
     @State private var sites: [SiteInfo] = []
     @State private var activeSite: SiteInfo?
+    @State private var stoppedSite: StoppedSiteState?
+    @State private var pendingFormResubmission: URLRequest?
     @State private var bridge: SiteLoopbackBridge?
     @State private var addressText = ""
     @State private var addressError: String?
@@ -126,6 +135,25 @@ struct LiveBrowserView: View {
         .background(Palette.ground)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live-browser-view")
+        .alert(
+            "Send form again?",
+            isPresented: Binding(
+                get: { pendingFormResubmission != nil },
+                set: { if !$0 { pendingFormResubmission = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) {
+                pendingFormResubmission = nil
+            }
+            Button("Send again") {
+                if let req = pendingFormResubmission {
+                    pendingFormResubmission = nil
+                    webController.approveNextFormResubmission(andLoad: req)
+                }
+            }
+        } message: {
+            Text("Reloading this page will submit the form again.")
+        }
         .sheet(isPresented: $showBatchPreview) {
             CommentBatchPreviewSheet(
                 draft: $draft,
@@ -309,7 +337,9 @@ struct LiveBrowserView: View {
 
     @ViewBuilder
     private func webStage(containerSize: CGSize) -> some View {
-        if webController.crashed || (webController.loadError != nil && webController.currentURL == nil) {
+        if let stopped = stoppedSite {
+            stoppedSiteView(stopped)
+        } else if webController.crashed || (webController.loadError != nil && webController.currentURL == nil) {
             VStack(spacing: Space.stackLarge) {
                 Text(webController.loadError ?? "This page stopped responding.")
                     .font(Typography.app(TypeStyle.Empty.size))
@@ -348,11 +378,46 @@ struct LiveBrowserView: View {
                     if let safeURL = SiteLoopbackPolicy.validatedExternalRedirectURL(url.absoluteString) {
                         externalRedirectURL = safeURL
                     }
+                },
+                onFormResubmissionAttempt: { request in
+                    pendingFormResubmission = request
                 }
             )
             .id(webViewSessionID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func stoppedSiteView(_ stopped: StoppedSiteState) -> some View {
+        VStack(spacing: Space.stackLarge) {
+            Image(systemName: "bolt.slash")
+                .font(.system(size: Size.avatarGlyphPhone, weight: .medium))
+                .foregroundStyle(Palette.textDim)
+            VStack(spacing: Space.stackSmall) {
+                Text("\(stopped.hostLabel) is not running")
+                    .font(Typography.app(TypeStyle.Empty.size, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .multilineTextAlignment(.center)
+                Text("Start the server again or check the address.")
+                    .font(Typography.app(TypeStyle.CardSubtitle.size))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+            }
+            Button("Try again") {
+                Task { await retryStoppedSite(stopped) }
+            }
+            .font(Typography.app(TypeStyle.PillDetail.size, .semibold))
+            .foregroundStyle(Palette.onAccent)
+            .padding(.horizontal, Space.screenInset)
+            .frame(height: Size.control)
+            .background(Palette.brand, in: Capsule())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("live-browser-try-again")
+        }
+        .padding(Space.screenInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live-browser-site-stopped")
     }
 
     /// Floating bottom capsule bar matching `v2-W.png`: Back, Reload, Open in Safari, Comment toggle.
@@ -468,6 +533,8 @@ struct LiveBrowserView: View {
         // Switching pane/machine/guest session tears down any previous loopback listener and tunnel.
         teardownBridge()
         activeSite = nil
+        stoppedSite = nil
+        pendingFormResubmission = nil
         sites = []
         externalRedirectURL = nil
         pendingAgentURLPrompt = nil
@@ -560,10 +627,17 @@ struct LiveBrowserView: View {
                 if case .listChanged = line,
                    let updated = try? await client.siteList(target: paneID) {
                     sites = updated.sites
-                    if let current = activeSite,
-                       let replacement = updated.sites.first(where: { $0.port == current.port && $0.id != current.id }) {
-                        activeSite = replacement
-                        bridge?.updateSiteID(replacement.id, upstreamPort: replacement.port)
+                    if let current = activeSite {
+                        switch SiteListReconciliation.reconcile(activeSite: current, updatedSites: updated.sites) {
+                        case .unchanged(let same):
+                            activeSite = same
+                        case .rebound(let replacement):
+                            activeSite = replacement
+                            stoppedSite = nil
+                            bridge?.updateSiteID(replacement.id, upstreamPort: replacement.port)
+                        case .stopped(let port, let hostLabel):
+                            markActiveSiteStopped(port: port, hostLabel: hostLabel, wasOwnerPort: current.source == .ownerPort)
+                        }
                     }
                 }
             }
@@ -587,7 +661,7 @@ struct LiveBrowserView: View {
 
         let displayAgent = (openedByAgent?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "The agent"
 
-        switch SiteAddressParser.parse(input, activeLocalPort: activeSite?.port) {
+        switch SiteAddressParser.parse(input, activeLocalPort: activeSite?.port ?? stoppedSite?.port) {
         case .rejected(let reason):
             if userInitiated {
                 addressError = reason
@@ -606,6 +680,7 @@ struct LiveBrowserView: View {
             let wasLocalSite = (activeSite != nil)
             teardownBridge()
             activeSite = nil
+            stoppedSite = nil
             if wasLocalSite {
                 webController.resetForNewSession()
                 webViewSessionID = UUID()
@@ -618,6 +693,11 @@ struct LiveBrowserView: View {
             let canProxy = await client.siteProxyCapable()
             guard SiteProxyAccess.canUseBrowser(siteProxyCapable: canProxy, paneID: paneID) else {
                 addressError = "Update herdr on the machine to open local sites."
+                return
+            }
+            // Keep reusing the active local site (including an owner-typed port) when navigating within it.
+            if let current = activeSite, current.port == port, stoppedSite == nil {
+                await connectToLocalSite(current, path: path)
                 return
             }
             // Prefer an already-discovered site on this port; otherwise owner may authorize via `site.open_port`.
@@ -656,6 +736,7 @@ struct LiveBrowserView: View {
         // cookies, storage, and Back history stay intact.
         let safePath = path.hasPrefix("/") ? path : "/" + path
         if activeSite?.id == site.id,
+           stoppedSite == nil,
            let port = bridge?.boundPort,
            webController.webView != nil,
            let directURL = URL(string: "http://127.0.0.1:\(port)\(safePath)") {
@@ -666,6 +747,7 @@ struct LiveBrowserView: View {
         }
 
         teardownBridge()
+        stoppedSite = nil
         // Fresh WKWebView + fresh `.nonPersistent()` data store per local site so cookies on
         // `127.0.0.1` are never shared across two different local sites/ports.
         webController.resetForNewSession()
@@ -679,6 +761,12 @@ struct LiveBrowserView: View {
             guard let safeURL = SiteLoopbackPolicy.validatedExternalRedirectURL(url.absoluteString) else { return }
             Task { @MainActor in
                 externalRedirectURL = safeURL
+            }
+        }
+        newBridge.onSiteStopped = { _ in
+            Task { @MainActor in
+                guard activeSite?.id == site.id else { return }
+                markActiveSiteStopped(port: site.port, hostLabel: site.hostLabel, wasOwnerPort: site.source == .ownerPort)
             }
         }
         newBridge.onNetworkSwitched = {
@@ -715,6 +803,60 @@ struct LiveBrowserView: View {
             }
         }
         webController.reload()
+    }
+
+    private func currentLocalPath(for hostLabel: String) -> String {
+        if let url = webController.currentURL,
+           let port = bridge?.boundPort,
+           url.host?.lowercased() == "127.0.0.1",
+           url.port == Int(port) {
+            let p = url.path.isEmpty ? "/" : url.path
+            if !p.hasPrefix("/__herdr_start/") {
+                return p + (url.query.map { "?\($0)" } ?? "")
+            }
+        }
+        if addressText.hasPrefix(hostLabel) {
+            let rest = String(addressText.dropFirst(hostLabel.count))
+            if rest.hasPrefix("/") { return rest }
+        }
+        return "/"
+    }
+
+    private func markActiveSiteStopped(port: Int, hostLabel: String, wasOwnerPort: Bool) {
+        let lastPath = currentLocalPath(for: hostLabel)
+        teardownBridge()
+        // Keep the site's own address visible and never switch to another site over old content.
+        addressText = hostLabel + (lastPath == "/" ? "" : lastPath)
+        stoppedSite = StoppedSiteState(
+            port: port,
+            hostLabel: hostLabel,
+            path: lastPath,
+            wasOwnerPort: wasOwnerPort
+        )
+    }
+
+    private func retryStoppedSite(_ stopped: StoppedSiteState) async {
+        let canProxy = await client.siteProxyCapable()
+        guard SiteProxyAccess.canUseBrowser(siteProxyCapable: canProxy, paneID: paneID) else { return }
+        if let result = try? await client.siteList(target: paneID) {
+            sites = result.sites
+            if let match = result.sites.first(where: { $0.port == stopped.port }) {
+                await connectToLocalSite(match, path: stopped.path)
+                return
+            }
+        }
+        if stopped.wasOwnerPort,
+           SiteProxyAccess.canOpenPort(isGuest: isGuest, siteProxyCapable: canProxy, paneID: paneID),
+           let opened = try? await client.siteOpenPort(paneID: paneID, port: stopped.port) {
+            if !sites.contains(where: { $0.id == opened.site.id }) {
+                sites.append(opened.site)
+            }
+            await connectToLocalSite(opened.site, path: stopped.path)
+            return
+        }
+        // Still not running: keep its own address and stay on the honest stopped screen.
+        addressText = stopped.hostLabel + (stopped.path == "/" ? "" : stopped.path)
+        stoppedSite = stopped
     }
 
     private func teardownBridge() {

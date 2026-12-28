@@ -788,6 +788,17 @@ public struct SiteLoopbackPolicy: Sendable {
         return "\(scheme)://\(host)"
     }
 
+    /// True when an upstream `site.http.stream` error code means the target local site stopped or
+    /// is no longer listening (`SITE-API.md` §6).
+    public static func isSiteStoppedErrorCode(_ code: String) -> Bool {
+        switch code {
+        case "site_not_found", "site_closed", "site_upstream_failed":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Parsed incoming loopback HTTP/1.1 request head.
     public struct ParsedHTTPHead: Equatable, Sendable {
         public let method: String
@@ -1157,5 +1168,41 @@ public struct SiteLoopbackPolicy: Sendable {
             return "/"
         }
         return trimmed
+    }
+}
+
+// MARK: - Live Site Lifecycle & Form Resubmission Policy
+
+/// Result of reconciling an open local site against a refreshed `site.list` snapshot.
+/// Never switches to a different port/site when the open site disappears.
+public enum SiteListReconciliation: Equatable, Sendable {
+    case unchanged(SiteInfo)
+    case rebound(SiteInfo)
+    case stopped(port: Int, hostLabel: String)
+
+    public static func reconcile(activeSite: SiteInfo, updatedSites: [SiteInfo]) -> SiteListReconciliation {
+        if let exact = updatedSites.first(where: { $0.id == activeSite.id }) {
+            return .unchanged(exact)
+        }
+        if let samePort = updatedSites.first(where: { $0.port == activeSite.port }) {
+            return .rebound(samePort)
+        }
+        return .stopped(port: activeSite.port, hostLabel: activeSite.hostLabel)
+    }
+}
+
+/// Pure navigation policy helpers for `LiveBrowserWebView`.
+public enum SiteNavigationPolicy {
+    /// True when a main-frame navigation would re-send a POST form without asking the user.
+    public static func requiresFormResubmissionConfirmation(
+        isFormResubmitted: Bool,
+        isReloadOrBackForward: Bool,
+        httpMethod: String?
+    ) -> Bool {
+        if isFormResubmitted { return true }
+        if isReloadOrBackForward, httpMethod?.uppercased() == "POST" {
+            return true
+        }
+        return false
     }
 }
