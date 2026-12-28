@@ -1647,7 +1647,7 @@ struct ConnectView: View {
                     .font(connectFont(34, .bold))
                     .foregroundStyle(Palette.text)
                     .accessibilityAddTraits(.isHeader)
-                Text(sharedMachines.isEmpty ? "connect to your machine" : "your shared agents")
+                Text(sharedMachines.isEmpty ? "See and steer the coding agents on your computer" : "your shared agents")
                     .font(connectFont(16))
                     .foregroundStyle(Palette.textDim)
             }
