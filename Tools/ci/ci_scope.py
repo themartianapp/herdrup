@@ -48,6 +48,7 @@ BUILD_DIRS = (
     "PrivacyManifests/",
     "Shared/",
     "Sources/",
+    "test/",
     "Tests/",
     "Vendor/",
 )
