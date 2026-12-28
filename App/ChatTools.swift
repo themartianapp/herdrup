@@ -1,6 +1,9 @@
+import os
 import SwiftUI
 import HerdrKit
 import UniformTypeIdentifiers
+
+private let chatToolsLog = Logger(subsystem: "herdrup", category: "chat-tools")
 
 extension ChatTool {
     var icon: String {
@@ -452,7 +455,8 @@ final class ChatTools {
                 snapshotCurrentDocument()
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                failure = error.localizedDescription
+                chatToolsLog.warning("ChatTools.open failed: \(String(describing: error), privacy: .public)")
+                failure = ChatFileLoadError.plainMessage(for: error)
                 loading = false
                 downloadProgress = nil
                 snapshotCurrentDocument()
@@ -517,8 +521,9 @@ final class ChatTools {
                 loading = false
             } catch {
                 guard !Task.isCancelled, let self else { return }
+                chatToolsLog.warning("ChatTools.openMedia failed: \(String(describing: error), privacy: .public)")
                 downloadProgress = nil
-                failure = error.localizedDescription
+                failure = ChatFileLoadError.plainMessage(for: error, fallback: "This media file could not be played.")
                 loading = false
             }
         }

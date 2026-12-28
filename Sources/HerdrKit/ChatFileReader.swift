@@ -1,4 +1,15 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+#if canImport(os)
+import os
+#endif
 
 /// Safety and resource limits enforced when reading and rendering untrusted chat files.
 public struct ChatFileLimits: Equatable, Sendable {
@@ -93,6 +104,7 @@ public struct ChatFileLimits: Equatable, Sendable {
 /// Plain-language errors surfaced by `ChatFileReader` and `ChatFileViewer`.
 /// Every case produces one short, user-facing sentence suitable for the viewer's error state.
 public enum ChatFileLoadError: Error, LocalizedError, Equatable, Sendable {
+    case connectionLost
     case notFound
     case permissionDenied
     case secretFileNotAllowed
@@ -103,26 +115,43 @@ public enum ChatFileLoadError: Error, LocalizedError, Equatable, Sendable {
     case cancelled
     case readFailed(String)
 
+    public static let defaultConnectionLostMessage = "Connection lost. Check your connection and try again."
+    public static let defaultNotFoundMessage = "This file could not be found on the host."
+    public static let defaultPermissionDeniedMessage = "You do not have permission to open this file."
+    public static let defaultSecretNotAllowedMessage = "Sensitive or secret files cannot be opened."
+    public static let defaultCorruptedMessage = "This file is damaged and cannot be opened."
+    public static let defaultReadFailedMessage = "Could not read this file right now. Try again."
+
     public var errorDescription: String? {
         switch self {
+        case .connectionLost:
+            return Self.defaultConnectionLostMessage
         case .notFound:
-            return "This file could not be found on the host."
+            return Self.defaultNotFoundMessage
         case .permissionDenied:
-            return "You do not have permission to open this file."
+            return Self.defaultPermissionDeniedMessage
         case .secretFileNotAllowed:
-            return "Sensitive or secret files cannot be opened."
+            return Self.defaultSecretNotAllowedMessage
         case .tooLarge(let limitBytes, _):
             return "This file is larger than the \(ChatPreviewFooter.formatBytes(limitBytes)) preview limit."
         case .fileChanged:
             return "This file changed while it was being read."
         case .corrupted(let reason):
-            return reason.isEmpty ? "This file is damaged and could not be opened." : reason
+            let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || Self.isTechnicalErrorText(trimmed) {
+                return Self.defaultCorruptedMessage
+            }
+            return trimmed
         case .unsupportedOnLegacyHost(let kind):
             return "Update herdr on this host to preview \(kind.displayLabel.lowercased()) files."
         case .cancelled:
             return "File loading was cancelled."
         case .readFailed(let detail):
-            return detail.isEmpty ? "This file could not be read from the host." : detail
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || Self.isTechnicalErrorText(trimmed) {
+                return Self.defaultReadFailedMessage
+            }
+            return trimmed
         }
     }
 
@@ -139,11 +168,178 @@ public enum ChatFileLoadError: Error, LocalizedError, Equatable, Sendable {
     /// Whether the user can still try saving the file or reloading it.
     public var canReload: Bool {
         switch self {
-        case .fileChanged, .readFailed, .cancelled:
+        case .connectionLost, .fileChanged, .readFailed, .cancelled:
             return true
         default:
             return false
         }
+    }
+
+    /// Maps any transport, OS, API, or parser error into a plain-language `ChatFileLoadError`.
+    /// Technical details are never placed in the user-facing sentence; callers should log `error` separately.
+    public static func from(_ error: Error, limitBytes: Int = ChatFileLimits.default.maxDownloadBytes) -> ChatFileLoadError {
+        if let loadErr = error as? ChatFileLoadError {
+            switch loadErr {
+            case .readFailed(let detail) where Self.isTechnicalErrorText(detail):
+                return Self.classifyTechnicalText(detail)
+            case .corrupted(let reason) where Self.isTechnicalErrorText(reason):
+                return .corrupted("")
+            default:
+                return loadErr
+            }
+        }
+        if error is CancellationError {
+            return .cancelled
+        }
+        if let apiErr = error as? APIError {
+            return ChatFileReader.mapAPIError(apiErr, limitBytes: limitBytes)
+        }
+        if let fileErr = error as? ChatFileError {
+            return ChatFileReader.mapChatFileError(fileErr)
+        }
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .cancelled:
+                return .cancelled
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                 .internationalRoamingOff, .dataNotAllowed, .callIsActive:
+                return .connectionLost
+            default:
+                return .readFailed("")
+            }
+        }
+        if let posixErr = error as? POSIXError {
+            switch posixErr.code {
+            case .ENOENT:
+                return .notFound
+            case .EACCES, .EPERM:
+                return .permissionDenied
+            case .ECONNRESET, .EPIPE, .ETIMEDOUT, .ENETDOWN, .ENETUNREACH, .ECONNREFUSED, .ENOTCONN:
+                return .connectionLost
+            default:
+                return .readFailed("")
+            }
+        }
+        if let cocoaErr = error as? CocoaError {
+            switch cocoaErr.code {
+            case .fileNoSuchFile, .fileReadNoSuchFile:
+                return .notFound
+            case .fileReadNoPermission, .fileWriteNoPermission:
+                return .permissionDenied
+            case .userCancelled:
+                return .cancelled
+            #if canImport(Darwin)
+            case .fileReadCorruptFile, .fileReadInapplicableStringEncoding:
+                return .corrupted("")
+            #endif
+            default:
+                return .readFailed("")
+            }
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain {
+            if nsErr.code == NSURLErrorCancelled { return .cancelled }
+            return .connectionLost
+        }
+        if nsErr.domain == NSPOSIXErrorDomain {
+            switch Int32(nsErr.code) {
+            case ENOENT: return .notFound
+            case EACCES, EPERM: return .permissionDenied
+            case ECONNRESET, EPIPE, ETIMEDOUT, ENETDOWN, ENETUNREACH, ECONNREFUSED, ENOTCONN:
+                return .connectionLost
+            default: break
+            }
+        }
+        let raw = "\(nsErr.localizedDescription) \(String(describing: error))"
+        return classifyTechnicalText(raw)
+    }
+
+    /// Returns one plain, user-facing sentence for any viewer/export error.
+    /// Uses `fallback` when the underlying error is a generic read failure with no specific category.
+    public static func plainMessage(
+        for error: Error,
+        fallback: String = defaultReadFailedMessage,
+        limitBytes: Int = ChatFileLimits.default.maxDownloadBytes
+    ) -> String {
+        let mapped = from(error, limitBytes: limitBytes)
+        if case .readFailed(let detail) = mapped, detail.isEmpty || isTechnicalErrorText(detail) {
+            return fallback
+        }
+        return mapped.errorDescription ?? fallback
+    }
+
+    /// True when `text` contains technical/OS/protocol diagnostics that must stay in logs only.
+    public static func isTechnicalErrorText(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let markers = [
+            "error domain=",
+            "nsurlerrordomain",
+            "nscocoaerrordomain",
+            "nsposixerrordomain",
+            "nsosstatuserrordomain",
+            "avfoundationerrordomain",
+            "coremediaerrordomain",
+            "webkiterrordomain",
+            "archive entry \"",
+            "herdr api-bridge",
+            "ssh: rejected",
+            "ssh:",
+            "open failed",
+            "no more sessions",
+            "callerror:",
+            "typeerror:",
+            "rangeerror:",
+            "syntaxerror:",
+            "domexception",
+            "fs_read_range_unsupported",
+            "enoent",
+            "eacces",
+            "eperm",
+            "econnreset",
+            "etimedout",
+            "epipe",
+            "xl/",
+            "word/",
+            "ppt/",
+            "code=-",
+            "0x",
+        ]
+        for marker in markers {
+            if lower.contains(marker) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func classifyTechnicalText(_ raw: String) -> ChatFileLoadError {
+        let lower = raw.lowercased()
+        if lower.contains("not connected")
+            || lower.contains("connection lost")
+            || lower.contains("connection reset")
+            || lower.contains("connection refused")
+            || lower.contains("broken pipe")
+            || lower.contains("timed out")
+            || lower.contains("timeout")
+            || lower.contains("offline")
+            || lower.contains("ssh: rejected")
+            || lower.contains("open failed")
+            || lower.contains("no more sessions")
+            || lower.contains("channel closed")
+            || lower.contains("api-bridge")
+            || lower.contains("network")
+            || lower.contains("unreachable")
+        {
+            return .connectionLost
+        }
+        if lower.contains("enoent") || lower.contains("no such file") || lower.contains("not_found") {
+            return .notFound
+        }
+        if lower.contains("eacces") || lower.contains("eperm") || lower.contains("permission denied") {
+            return .permissionDenied
+        }
+        return .readFailed("")
     }
 }
 
@@ -175,7 +371,11 @@ public struct HerdrClientChatFileSource: ChatFileRangeSource {
 
     public func stat(path: String) async throws -> FileStatResult {
         do {
-            return try await client.fsStatFile(path: path, target: agent.paneID)
+            let result = try await client.fsStatFile(path: path, target: agent.paneID)
+            try ChatFileReader.verifyResolvedStat(result, cwd: agent.cwd)
+            return result
+        } catch let error as ChatFileLoadError {
+            throw error
         } catch let error as APIError {
             throw ChatFileReader.mapAPIError(error, limitBytes: ChatFileLimits.default.maxDownloadBytes)
         }
@@ -250,6 +450,25 @@ public struct ChatFileTablePreview: Equatable, Sendable {
 /// Reads chat files using `fs.stat_file` + `fs.read_range` when supported, or falls back to
 /// today's `fs.read_file` / SSH reader with today's size limits on older hosts.
 public enum ChatFileReader {
+    #if canImport(os)
+    private static let log = Logger(subsystem: "herdrup", category: "chat-file-reader")
+    #endif
+
+    private static func logTechnicalError(_ context: String, _ error: Error) {
+        #if canImport(os)
+        log.warning("\(context, privacy: .public): \(String(describing: error), privacy: .public)")
+        #endif
+    }
+
+    /// Refuses a resolved path returned by `fs.stat_file` when its real target is a secret,
+    /// hidden, traversal, or blocked system path (even if the requested path was a benign symlink).
+    public static func verifyResolvedStat(_ stat: FileStatResult, cwd: String?) throws {
+        let resolved = stat.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resolved.isEmpty && ChatFilePolicy.isBlockedChatFilePath(resolved, cwd: cwd) {
+            throw ChatFileLoadError.secretFileNotAllowed
+        }
+    }
+
     /// Reads the entire file into memory within `limits`, reporting optional progress `[0, 1]`.
     /// Set `validate: false` when downloading raw bytes for Save/Share so broken or oversized-for-preview
     /// files can still be exported (`SPEC-step2.md` §5).
@@ -274,6 +493,7 @@ public enum ChatFileReader {
                 limits: limits,
                 chunkSize: chunkSize,
                 validate: validate,
+                cwd: cwd,
                 onProgress: onProgress
             )
         }
@@ -306,7 +526,8 @@ public enum ChatFileReader {
         } catch is CancellationError {
             throw ChatFileLoadError.cancelled
         } catch {
-            throw ChatFileLoadError.readFailed(error.localizedDescription)
+            logTechnicalError("readAll.legacy", error)
+            throw ChatFileLoadError.from(error, limitBytes: ChatFileLimits.legacyLimit(for: file.kind))
         }
     }
 
@@ -316,6 +537,7 @@ public enum ChatFileReader {
         limits: ChatFileLimits,
         chunkSize: Int,
         validate: Bool,
+        cwd: String?,
         onProgress: (@Sendable (Double) -> Void)?
     ) async throws -> ChatFileLoadedBytes {
         let stat: FileStatResult
@@ -329,8 +551,11 @@ public enum ChatFileReader {
         } catch is CancellationError {
             throw ChatFileLoadError.cancelled
         } catch {
-            throw ChatFileLoadError.readFailed(error.localizedDescription)
+            logTechnicalError("readAllViaRanges.stat", error)
+            let cap = validate ? limits.maxPreviewBytes(for: file.kind, path: file.path, mime: file.mime) : limits.maxDownloadBytes
+            throw ChatFileLoadError.from(error, limitBytes: cap)
         }
+        try verifyResolvedStat(stat, cwd: cwd)
 
         let effectiveMime = stat.mime.isEmpty ? file.mime : stat.mime
         let maxBytes = validate
@@ -374,7 +599,8 @@ public enum ChatFileReader {
             } catch is CancellationError {
                 throw ChatFileLoadError.cancelled
             } catch {
-                throw ChatFileLoadError.readFailed(error.localizedDescription)
+                logTechnicalError("readAllViaRanges.readRange", error)
+                throw ChatFileLoadError.from(error, limitBytes: maxBytes)
             }
 
             if !piece.version.isEmpty && piece.version != stat.version {
@@ -439,8 +665,10 @@ public enum ChatFileReader {
             } catch is CancellationError {
                 throw ChatFileLoadError.cancelled
             } catch {
-                throw ChatFileLoadError.readFailed(error.localizedDescription)
+                logTechnicalError("readTablePreview.stat", error)
+                throw ChatFileLoadError.from(error, limitBytes: limits.maxDownloadBytes)
             }
+            try verifyResolvedStat(stat, cwd: cwd)
 
             let targetBytes = Int(min(stat.size, UInt64(previewCap)))
             let truncatedBySize = stat.size > UInt64(targetBytes)
@@ -467,7 +695,8 @@ public enum ChatFileReader {
                 } catch is CancellationError {
                     throw ChatFileLoadError.cancelled
                 } catch {
-                    throw ChatFileLoadError.readFailed(error.localizedDescription)
+                    logTechnicalError("readTablePreview.readRange", error)
+                    throw ChatFileLoadError.from(error, limitBytes: limits.maxDownloadBytes)
                 }
 
                 if !piece.version.isEmpty && piece.version != stat.version {
@@ -546,8 +775,11 @@ public enum ChatFileReader {
         } catch is CancellationError {
             throw ChatFileLoadError.cancelled
         } catch {
-            throw ChatFileLoadError.readFailed(error.localizedDescription)
+            logTechnicalError("streamToFile.stat", error)
+            let cap = validate ? limits.maxPreviewBytes(for: file.kind, path: file.path, mime: file.mime) : limits.maxDownloadBytes
+            throw ChatFileLoadError.from(error, limitBytes: cap)
         }
+        try verifyResolvedStat(stat, cwd: cwd)
 
         let effectiveMime = stat.mime.isEmpty ? file.mime : stat.mime
         let maxBytes = validate
@@ -566,7 +798,8 @@ public enum ChatFileReader {
             handle = try FileHandle(forWritingTo: destinationURL)
         } catch {
             try? fm.removeItem(at: destinationURL)
-            throw ChatFileLoadError.readFailed(error.localizedDescription)
+            logTechnicalError("streamToFile.openTemp", error)
+            throw ChatFileLoadError.from(error)
         }
 
         var succeeded = false
@@ -606,7 +839,8 @@ public enum ChatFileReader {
             } catch is CancellationError {
                 throw ChatFileLoadError.cancelled
             } catch {
-                throw ChatFileLoadError.readFailed(error.localizedDescription)
+                logTechnicalError("streamToFile.readRange", error)
+                throw ChatFileLoadError.from(error, limitBytes: maxBytes)
             }
 
             if !piece.version.isEmpty && piece.version != stat.version {
@@ -634,7 +868,8 @@ public enum ChatFileReader {
                 do {
                     try handle.write(contentsOf: chunk)
                 } catch {
-                    throw ChatFileLoadError.readFailed(error.localizedDescription)
+                    logTechnicalError("streamToFile.writeTemp", error)
+                    throw ChatFileLoadError.from(error)
                 }
                 offset += UInt64(chunk.count)
             }
@@ -678,13 +913,21 @@ public enum ChatFileReader {
         }
         let clamped = max(0, min(length, ChatFileLimits.maxRangeChunkBytes))
         do {
+            let boundVersion: String?
+            if let existing = version, !existing.isEmpty {
+                boundVersion = existing
+            } else {
+                let stat = try await source.stat(path: path)
+                try verifyResolvedStat(stat, cwd: cwd)
+                boundVersion = stat.version.isEmpty ? nil : stat.version
+            }
             let result = try await source.readRange(
                 path: path,
                 offset: offset,
                 length: clamped,
-                version: version
+                version: boundVersion
             )
-            if let expected = version, !expected.isEmpty, !result.version.isEmpty, result.version != expected {
+            if let expected = boundVersion, !expected.isEmpty, !result.version.isEmpty, result.version != expected {
                 throw ChatFileLoadError.fileChanged
             }
             guard result.data != nil else {
@@ -698,7 +941,8 @@ public enum ChatFileReader {
         } catch is CancellationError {
             throw ChatFileLoadError.cancelled
         } catch {
-            throw ChatFileLoadError.readFailed(error.localizedDescription)
+            logTechnicalError("readWindow", error)
+            throw ChatFileLoadError.from(error, limitBytes: ChatFileLimits.default.maxDownloadBytes)
         }
     }
 
@@ -1003,7 +1247,8 @@ public enum ChatFileReader {
         case "not_a_file", "invalid_params":
             return .corrupted("This path is not a readable file.")
         default:
-            return .readFailed(error.message)
+            logTechnicalError("mapAPIError(\(error.code))", error)
+            return .readFailed("")
         }
     }
 
@@ -1013,16 +1258,21 @@ public enum ChatFileReader {
             return .notFound
         case .permissionDenied, .unavailableForGuest, .unavailableForPeer:
             return .permissionDenied
-        case .secretFileNotAllowed, .hiddenFileNotAllowed, .blockedSystemPath:
+        case .secretFileNotAllowed, .hiddenFileNotAllowed, .blockedSystemPath, .symlinkNotAllowed:
             return .secretFileNotAllowed
         case .tooLarge(let limit):
             return .tooLarge(limitBytes: limit, actualBytes: nil)
         case .fileChanged:
             return .fileChanged
+        case .timedOut:
+            return .connectionLost
         case .binaryTextFile, .invalidImageContent:
             return .corrupted(error.description)
         case .cancelled:
             return .cancelled
+        case .remoteReadFailed:
+            logTechnicalError("mapChatFileError.remoteReadFailed", error)
+            return .readFailed("")
         default:
             return .readFailed(error.description)
         }

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import HerdrKit
 
@@ -568,5 +571,195 @@ final class ChatFileViewerTests: XCTestCase {
             }
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: badDest.path))
+    }
+
+    // MARK: - RealTry2 Parity Regressions
+
+    func testTechnicalTransportErrorsAreMappedToPlainSentences() async {
+        let techErrors: [Error] = [
+            NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(ECONNRESET),
+                userInfo: [NSLocalizedDescriptionKey: "ssh: rejected: connect failed (\"open failed\")"]
+            ),
+            NSError(
+                domain: NSURLErrorDomain,
+                code: NSURLErrorNotConnectedToInternet,
+                userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline. Error Domain=NSURLErrorDomain Code=-1009"]
+            ),
+            NSError(
+                domain: "HerdrBridge",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "herdr api-bridge --multi channel unavailable: no more sessions"]
+            ),
+        ]
+
+        let file = ChatFile.fromPath("reports/summary.txt", paneId: "w1:p1", hostId: "h1")
+        for err in techErrors {
+            let source = MockRangeSource(supportsRange: true, statResult: .failure(err))
+            do {
+                _ = try await ChatFileReader.readAll(file: file, source: source)
+                XCTFail("Expected error")
+            } catch let loadError as ChatFileLoadError {
+                let text = loadError.errorDescription ?? ""
+                XCTAssertFalse(text.contains("ssh:"), "Technical text leaked: \(text)")
+                XCTAssertFalse(text.contains("open failed"), "Technical text leaked: \(text)")
+                XCTAssertFalse(text.contains("NSURLErrorDomain"), "Technical text leaked: \(text)")
+                XCTAssertFalse(text.contains("api-bridge"), "Technical text leaked: \(text)")
+                XCTAssertFalse(text.contains("no more sessions"), "Technical text leaked: \(text)")
+                XCTAssertFalse(text.isEmpty)
+            } catch {
+                XCTFail("Expected ChatFileLoadError, got \(error)")
+            }
+        }
+    }
+
+    func testParseDelimitedShowsStartOfOversizedCSVInsteadOfFailing() throws {
+        var csv = "id,name,value\n"
+        for i in 1...400 {
+            csv += "\(i),row-\(i),val-\(i)\n"
+        }
+        let fullData = Data(csv.utf8)
+        let smallLimit = ChatFileLimits(maxSheetBytes: 512)
+        XCTAssertGreaterThan(fullData.count, smallLimit.maxSheetBytes)
+
+        let doc = try ChatTableParser.parseDelimited(
+            data: fullData,
+            filename: "huge.csv",
+            limits: smallLimit
+        )
+        XCTAssertTrue(doc.truncated)
+        XCTAssertNotNil(doc.truncationNote)
+        let sheet = try XCTUnwrap(doc.sheets.first)
+        XCTAssertEqual(sheet.headers, ["id", "name", "value"])
+        XCTAssertGreaterThan(sheet.rows.count, 5)
+        XCTAssertEqual(sheet.rows.last?.count, 3)
+    }
+
+    func testPercentEncodedSecretPathsAreBlocked() {
+        let encodedSecrets = [
+            "secrets%2Ejson",
+            "config/secrets%2ejson",
+            "%2Eenv",
+            "dir/%2eenv.local",
+            "keys/id%5Frsa",
+            "certs/server%2Epem",
+            "secrets.json?token=abc",
+            "secrets%2Ejson#frag",
+        ]
+        for path in encodedSecrets {
+            XCTAssertTrue(
+                ChatFile.isBlockedSecretOrHiddenPath(path),
+                "Expected percent-encoded secret path to be blocked: \(path)"
+            )
+        }
+    }
+
+    func testSymlinkToSecretFileRefusedAcrossAllRangeRoutes() async throws {
+        let secretPayload = Data("API_KEY=super-secret\n".utf8)
+        let secretStat = FileStatResult(
+            path: "/work/.env",
+            name: ".env",
+            mime: "text/plain",
+            size: UInt64(secretPayload.count),
+            modifiedUnixMs: 1_766_850_000_000,
+            version: "v-secret"
+        )
+        let source = MockRangeSource(
+            supportsRange: true,
+            statResult: .success(secretStat),
+            rangeHandler: { _, _, _, _ in
+                FileRangeResult(
+                    offset: 0,
+                    bytesBase64: secretPayload.base64EncodedString(),
+                    eof: true,
+                    size: UInt64(secretPayload.count),
+                    version: "v-secret"
+                )
+            }
+        )
+
+        let textLink = ChatFile.fromPath("public-report.txt", paneId: "w1:p1", hostId: "h1")
+        let csvLink = ChatFile.fromPath("public-table.csv", paneId: "w1:p1", hostId: "h1")
+
+        // 1. readAll (preview & export)
+        for validate in [true, false] {
+            do {
+                _ = try await ChatFileReader.readAll(file: textLink, source: source, validate: validate)
+                XCTFail("Expected secretFileNotAllowed for readAll(validate: \(validate))")
+            } catch let error as ChatFileLoadError {
+                XCTAssertEqual(error, .secretFileNotAllowed)
+            }
+        }
+
+        // 2. readTablePreview
+        do {
+            _ = try await ChatFileReader.readTablePreview(file: csvLink, source: source)
+            XCTFail("Expected secretFileNotAllowed for readTablePreview")
+        } catch let error as ChatFileLoadError {
+            XCTAssertEqual(error, .secretFileNotAllowed)
+        }
+
+        // 3. streamToFile
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("herdr-sec-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dest = dir.appendingPathComponent("out.txt")
+        do {
+            _ = try await ChatFileReader.streamToFile(file: textLink, source: source, destinationURL: dest)
+            XCTFail("Expected secretFileNotAllowed for streamToFile")
+        } catch let error as ChatFileLoadError {
+            XCTAssertEqual(error, .secretFileNotAllowed)
+        }
+
+        // 4. readWindow without a pre-checked version must stat and refuse
+        do {
+            _ = try await ChatFileReader.readWindow(
+                path: textLink.path,
+                source: source,
+                offset: 0,
+                length: 64,
+                version: nil
+            )
+            XCTFail("Expected secretFileNotAllowed for readWindow")
+        } catch let error as ChatFileLoadError {
+            XCTAssertEqual(error, .secretFileNotAllowed)
+        }
+    }
+
+    func testPlainErrorCategoriesAreDistinctAndFreeOfTechnicalText() {
+        let connectionErr = ChatFileLoadError.from(URLError(.networkConnectionLost))
+        XCTAssertEqual(connectionErr, .connectionLost)
+        XCTAssertEqual(connectionErr.errorDescription, ChatFileLoadError.defaultConnectionLostMessage)
+
+        let goneErr = ChatFileLoadError.from(POSIXError(.ENOENT))
+        XCTAssertEqual(goneErr, .notFound)
+        XCTAssertEqual(goneErr.errorDescription, ChatFileLoadError.defaultNotFoundMessage)
+
+        let deniedErr = ChatFileLoadError.from(POSIXError(.EACCES))
+        XCTAssertEqual(deniedErr, .permissionDenied)
+        XCTAssertEqual(deniedErr.errorDescription, ChatFileLoadError.defaultPermissionDeniedMessage)
+
+        let tooLargeErr = ChatFileLoadError.tooLarge(limitBytes: 10 * 1024 * 1024, actualBytes: 20 * 1024 * 1024)
+        XCTAssertTrue((tooLargeErr.errorDescription ?? "").contains("preview limit"))
+
+        let damagedErr = ChatFileLoadError.from(ChatFileLoadError.corrupted("Archive entry \"xl/sheet1.xml\" failed 0xdead"))
+        XCTAssertEqual(damagedErr.errorDescription, ChatFileLoadError.defaultCorruptedMessage)
+
+        let genericFallback = ChatFileLoadError.plainMessage(
+            for: NSError(domain: "NSCocoaErrorDomain", code: 512, userInfo: [NSLocalizedDescriptionKey: "Error Domain=NSCocoaErrorDomain Code=512"]),
+            fallback: "This file could not be saved."
+        )
+        XCTAssertEqual(genericFallback, "This file could not be saved.")
+
+        let distinctMessages = Set([
+            connectionErr.errorDescription ?? "",
+            goneErr.errorDescription ?? "",
+            deniedErr.errorDescription ?? "",
+            ChatFileLoadError.secretFileNotAllowed.errorDescription ?? "",
+            tooLargeErr.errorDescription ?? "",
+            damagedErr.errorDescription ?? "",
+        ])
+        XCTAssertEqual(distinctMessages.count, 6)
     }
 }

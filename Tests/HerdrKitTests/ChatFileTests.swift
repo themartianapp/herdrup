@@ -654,4 +654,25 @@ final class ChatFileTests: XCTestCase {
             }
         }
     }
+
+    func testChatFileOverFsReadFileRefusesSymlinkResolvedToSecret() async throws {
+        let payload = Data("SECRET_TOKEN=xyz\n".utf8)
+        let pong = #"{"id":"1","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"guest_tools":true,"fs_read_file":true}}}"#
+        let secretReply = """
+        {"id":"2","result":{"type":"file_read","path":"/workspace/repo/.env","name":".env","size":\(payload.count),"data_base64":"\(payload.base64EncodedString())"}}
+        """
+        let transport = ScriptedFsReadTransport(actsAsGuest: false) { method, _ in
+            if method == "ping" { return pong }
+            return secretReply
+        }
+        let client = HerdrClient(transport: transport)
+        let agent = try makeAgent(paneID: "w1:p1", cwd: "/workspace/repo")
+
+        do {
+            _ = try await client.chatFile(path: "public-notes.md", agent: agent)
+            XCTFail("Expected secretFileNotAllowed when fs.read_file resolves to .env")
+        } catch let err as ChatFileError {
+            XCTAssertEqual(err, .secretFileNotAllowed)
+        }
+    }
 }

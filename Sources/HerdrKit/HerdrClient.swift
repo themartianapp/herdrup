@@ -322,6 +322,10 @@ public actor HerdrClient {
         } catch let error as APIError {
             throw Self.mapFsReadFileError(error, limit: spec.maxBytes)
         }
+        let resolvedPath = response.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resolvedPath.isEmpty && ChatFilePolicy.isBlockedChatFilePath(resolvedPath, cwd: agent.cwd) {
+            throw ChatFileError.secretFileNotAllowed
+        }
         guard let data = response.data else {
             throw ChatFileError.remoteReadFailed("invalid base64 file payload")
         }

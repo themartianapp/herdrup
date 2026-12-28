@@ -1,7 +1,10 @@
 import HerdrKit
+import os
 import SwiftUI
 import UIKit
 import WebKit
+
+private let liveBrowserWebLog = Logger(subsystem: "herdrup", category: "live-browser-web")
 
 /// Controls a clean `.nonPersistent()` `WKWebView` for the Step 4 Live Browser (`herdrup#1554`, `herdrup#1555`).
 ///
@@ -508,8 +511,10 @@ struct LiveBrowserWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             let nsErr = error as NSError
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+            liveBrowserWebLog.warning("WKWebView didFail: \(String(describing: error), privacy: .public)")
+            let msg = ChatFileLoadError.plainMessage(for: error, fallback: "This page couldn't be loaded.")
             Task { @MainActor in
-                controller.recordFailure(error.localizedDescription)
+                controller.recordFailure(msg)
             }
         }
 
@@ -517,8 +522,10 @@ struct LiveBrowserWebView: UIViewRepresentable {
             let nsErr = error as NSError
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
             if nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102 { return }
+            liveBrowserWebLog.warning("WKWebView didFailProvisionalNavigation: \(String(describing: error), privacy: .public)")
+            let msg = ChatFileLoadError.plainMessage(for: error, fallback: "This page couldn't be loaded.")
             Task { @MainActor in
-                controller.recordFailure(error.localizedDescription)
+                controller.recordFailure(msg)
             }
         }
 

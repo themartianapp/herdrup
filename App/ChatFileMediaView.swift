@@ -1,8 +1,11 @@
 import AVFoundation
 import AVKit
 import HerdrKit
+import os
 import SwiftUI
 import UniformTypeIdentifiers
+
+private let chatFileMediaLog = Logger(subsystem: "herdrup", category: "chat-file-media")
 
 // MARK: - Range-Streaming AVAssetResourceLoaderDelegate
 
@@ -133,6 +136,7 @@ final class ChatFileRangeResourceLoader: NSObject, AVAssetResourceLoaderDelegate
             return existing
         }
         let fresh = try await source.stat(path: path)
+        try ChatFileReader.verifyResolvedStat(fresh, cwd: nil)
         lock.withLock { cachedStat = fresh }
         return fresh
     }
@@ -228,7 +232,13 @@ final class ChatFileMediaController {
 
         self.statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             if item.status == .failed {
-                let msg = item.error?.localizedDescription ?? "This media file could not be played."
+                let msg: String
+                if let err = item.error {
+                    chatFileMediaLog.warning("AVPlayerItem failed: \(String(describing: err), privacy: .public)")
+                    msg = ChatFileLoadError.plainMessage(for: err, fallback: "This media file could not be played.")
+                } else {
+                    msg = "This media file could not be played."
+                }
                 Task { @MainActor [weak self] in
                     self?.failureMessage = msg
                 }

@@ -453,6 +453,27 @@ out.flush()
     }
 
     static func isSecretFilename(_ base: String) -> Bool {
+        if isSecretFilenameLiteral(base) {
+            return true
+        }
+        if let decoded = base.removingPercentEncoding, decoded != base {
+            if isSecretFilenameLiteral(decoded) {
+                return true
+            }
+            if decoded.contains("/") || decoded.contains("\\") {
+                let normalized = decoded.replacingOccurrences(of: "\\", with: "/")
+                for part in normalized.split(separator: "/", omittingEmptySubsequences: true) {
+                    let s = String(part)
+                    if isSecretFilenameLiteral(s) || secretFolderNames.contains(s.lowercased()) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isSecretFilenameLiteral(_ base: String) -> Bool {
         let lower = base.lowercased()
         if lower == ".env" || lower.hasPrefix(".env.") {
             return true
@@ -478,11 +499,35 @@ out.flush()
         return false
     }
 
+    /// Strips any trailing `#fragment` or `?query` from a path-like string.
+    static func stripQueryAndFragment(_ s: String) -> String {
+        var out = s
+        if let hash = out.firstIndex(of: "#") {
+            out = String(out[..<hash])
+        }
+        if let q = out.firstIndex(of: "?") {
+            out = String(out[..<q])
+        }
+        return out
+    }
+
     /// Central client-side guard used by the start page, reply cards, remembered tabs,
     /// `ChatFileViewer`, and `ChatFileReader` (including Save/Share) so secret or hidden
     /// files are never listed, opened, or exported.
     static func isBlockedChatFilePath(_ rawPath: String, cwd: String? = nil) -> Bool {
-        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = stripQueryAndFragment(rawPath.trimmingCharacters(in: .whitespacesAndNewlines))
+        if isBlockedPathCandidate(trimmed, cwd: cwd) {
+            return true
+        }
+        if let decoded = trimmed.removingPercentEncoding, decoded != trimmed {
+            if isBlockedPathCandidate(decoded, cwd: cwd) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isBlockedPathCandidate(_ trimmed: String, cwd: String?) -> Bool {
         guard !trimmed.isEmpty,
               trimmed.utf8.count <= maxPathBytes,
               !hasControlOrBidiChars(trimmed),

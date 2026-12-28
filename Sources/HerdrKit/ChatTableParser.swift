@@ -38,19 +38,37 @@ public enum ChatTableParser {
         filename: String,
         limits: ChatFileLimits = .default
     ) throws -> ChatTableDocument {
-        guard data.count <= limits.maxSheetBytes else {
-            throw ChatFileLoadError.tooLarge(limitBytes: limits.maxSheetBytes, actualBytes: UInt64(data.count))
+        let truncatedBySize = data.count > limits.maxSheetBytes
+        let slice: Data
+        if truncatedBySize {
+            let prefix = data.prefix(max(1, limits.maxSheetBytes))
+            if let lastNL = prefix.lastIndex(of: 0x0A) {
+                slice = prefix.prefix(upTo: prefix.index(after: lastNL))
+            } else if let lastCR = prefix.lastIndex(of: 0x0D) {
+                slice = prefix.prefix(upTo: prefix.index(after: lastCR))
+            } else {
+                slice = prefix
+            }
+        } else {
+            slice = data
         }
-        if data.contains(0) {
+        if slice.contains(0) {
             throw ChatFileLoadError.corrupted("This table file contains binary data and could not be opened.")
         }
-        var text = String(decoding: data, as: UTF8.self)
+        var text = String(decoding: slice, as: UTF8.self)
         if text.hasPrefix("\u{FEFF}") {
             text.removeFirst()
         }
         let ext = ChatFileKind.fileExtension(for: filename)
         let delimiter: Character = (ext == "tsv") ? "\t" : detectDelimiter(in: text)
-        return parse(text: text, sheetName: ChatFile.displayTitle(fromFilename: filename), delimiter: delimiter, limits: limits)
+        let doc = parse(text: text, sheetName: ChatFile.displayTitle(fromFilename: filename), delimiter: delimiter, limits: limits)
+        if truncatedBySize {
+            let rowCount = doc.sheets.first?.rows.count ?? 0
+            let totalLabel = ChatPreviewFooter.formatBytes(data.count)
+            let note = "Showing the first \(rowCount) rows of \(totalLabel). Save to view the full file."
+            return ChatTableDocument(sheets: doc.sheets, truncated: true, truncationNote: note)
+        }
+        return doc
     }
 
     public static func parse(

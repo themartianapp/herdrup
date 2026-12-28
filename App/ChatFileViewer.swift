@@ -1,8 +1,11 @@
 import HerdrKit
 import ImageIO
+import os
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+private let chatFileViewerLog = Logger(subsystem: "herdrup", category: "chat-file-viewer")
 
 @MainActor @Observable
 private final class ChatFileViewerState {
@@ -110,7 +113,8 @@ struct ChatFileViewer: View {
             defaultFilename: file.filename
         ) { result in
             if case .failure(let error) = result {
-                state.exportError = error.localizedDescription
+                chatFileViewerLog.warning("fileExporter failed: \(String(describing: error), privacy: .public)")
+                state.exportError = ChatFileLoadError.plainMessage(for: error, fallback: "This file could not be saved.")
             }
         }
         .alert(
@@ -399,12 +403,13 @@ struct ChatFileViewer: View {
                     let controller = ChatFileMediaController(localURL: url, isVideo: file.kind == .video)
                     state.loadState = .media(controller)
                 } catch {
-                    state.loadState = .failed(.readFailed("Could not prepare media for playback: \(error.localizedDescription)"))
+                    chatFileViewerLog.warning("media staging failed: \(String(describing: error), privacy: .public)")
+                    state.loadState = .failed(ChatFileLoadError.from(error))
                 }
                 return
             }
             guard let src = effectiveSource else {
-                state.loadState = .failed(.readFailed("No host connection is available for this file."))
+                state.loadState = .failed(.connectionLost)
                 return
             }
             if await src.supportsRangeRead {
@@ -423,7 +428,8 @@ struct ChatFileViewer: View {
             } catch let error as ChatFileLoadError {
                 state.loadState = .failed(error)
             } catch {
-                state.loadState = .failed(.readFailed(error.localizedDescription))
+                chatFileViewerLog.warning("media legacy load failed: \(String(describing: error), privacy: .public)")
+                state.loadState = .failed(ChatFileLoadError.from(error))
             }
             return
         }
@@ -465,15 +471,16 @@ struct ChatFileViewer: View {
                 state.loadState = .failed(error)
                 return
             } catch {
+                chatFileViewerLog.warning("preloaded validation failed: \(String(describing: error), privacy: .public)")
                 state.rawBytes = preloadedData
-                state.loadState = .failed(.corrupted("This file could not be opened: \(error.localizedDescription)"))
+                state.loadState = .failed(.corrupted(""))
                 return
             }
             data = preloadedData
             effectiveMime = file.mime
         } else {
             guard let src = effectiveSource else {
-                state.loadState = .failed(.readFailed("No host connection is available for this file."))
+                state.loadState = .failed(.connectionLost)
                 return
             }
             let box = state
@@ -497,7 +504,8 @@ struct ChatFileViewer: View {
                 state.loadState = .failed(error)
                 return
             } catch {
-                state.loadState = .failed(.readFailed(error.localizedDescription))
+                chatFileViewerLog.warning("readAll failed: \(String(describing: error), privacy: .public)")
+                state.loadState = .failed(ChatFileLoadError.from(error))
                 return
             }
         }
@@ -528,14 +536,15 @@ struct ChatFileViewer: View {
                 state.rawBytes = preloadedData
                 state.loadState = .failed(error)
             } catch {
+                chatFileViewerLog.warning("preloaded table parse failed: \(String(describing: error), privacy: .public)")
                 state.rawBytes = preloadedData
-                state.loadState = .failed(.corrupted("This table file could not be parsed: \(error.localizedDescription)"))
+                state.loadState = .failed(.corrupted(""))
             }
             return
         }
 
         guard let src = effectiveSource else {
-            state.loadState = .failed(.readFailed("No host connection is available for this file."))
+            state.loadState = .failed(.connectionLost)
             return
         }
         let box = state
@@ -561,7 +570,8 @@ struct ChatFileViewer: View {
         } catch let error as ChatFileLoadError {
             state.loadState = .failed(error)
         } catch {
-            state.loadState = .failed(.readFailed(error.localizedDescription))
+            chatFileViewerLog.warning("readTablePreview failed: \(String(describing: error), privacy: .public)")
+            state.loadState = .failed(ChatFileLoadError.from(error))
         }
     }
 
@@ -596,7 +606,8 @@ struct ChatFileViewer: View {
         } catch let error as ChatFileLoadError {
             state.loadState = .failed(error)
         } catch {
-            state.loadState = .failed(.readFailed(error.localizedDescription))
+            chatFileViewerLog.warning("streamToFile failed: \(String(describing: error), privacy: .public)")
+            state.loadState = .failed(ChatFileLoadError.from(error))
         }
     }
 
@@ -624,7 +635,8 @@ struct ChatFileViewer: View {
                 } catch let error as ChatFileLoadError {
                     state.loadState = .failed(error)
                 } catch {
-                    state.loadState = .failed(.corrupted("This table file could not be parsed: \(error.localizedDescription)"))
+                    chatFileViewerLog.warning("table parse failed: \(String(describing: error), privacy: .public)")
+                    state.loadState = .failed(.corrupted(""))
                 }
             } else {
                 await stageForQuickLook(data)
@@ -687,7 +699,8 @@ struct ChatFileViewer: View {
             state.stagedURL = url
             state.loadState = .quickLook(url)
         } catch {
-            state.loadState = .failed(.readFailed("Could not prepare file for preview: \(error.localizedDescription)"))
+            chatFileViewerLog.warning("stageForQuickLook failed: \(String(describing: error), privacy: .public)")
+            state.loadState = .failed(ChatFileLoadError.from(error))
         }
     }
 
@@ -863,7 +876,8 @@ struct ChatFileViewer: View {
         } catch let error as ChatFileLoadError {
             state.exportError = error.errorDescription ?? "This file could not be saved."
         } catch {
-            state.exportError = error.localizedDescription
+            chatFileViewerLog.warning("downloadForExport failed: \(String(describing: error), privacy: .public)")
+            state.exportError = ChatFileLoadError.plainMessage(for: error, fallback: "This file could not be saved.")
         }
     }
 

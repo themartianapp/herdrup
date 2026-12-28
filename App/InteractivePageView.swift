@@ -1,8 +1,11 @@
 import Darwin
 import HerdrKit
+import os
 import SwiftUI
 import UIKit
 import WebKit
+
+private let interactivePageLog = Logger(subsystem: "herdrup", category: "interactive-page")
 
 /// Async byte loader for an interactive page's entry file and sibling assets.
 struct InteractivePageAssetLoader: Sendable {
@@ -23,6 +26,9 @@ struct InteractivePageAssetLoader: Sendable {
             do {
                 if await source.supportsRangeRead {
                     let stat = try await source.stat(path: resolvedPath)
+                    if !stat.path.isEmpty && ChatFile.isBlockedSecretOrHiddenPath(stat.path) {
+                        throw InteractivePageError.secretFileNotAllowed
+                    }
                     guard stat.size <= UInt64(maxBytes) else {
                         throw InteractivePageError.assetTooLarge(limit: maxBytes)
                     }
@@ -574,11 +580,10 @@ struct InteractivePageWebView: UIViewRepresentable {
                 Task { @MainActor in
                     guard let web, let coordinator, !coordinator.isTornDown else { return }
                     guard let list else {
-                        let detail = error?.localizedDescription ?? ""
-                        let msg = detail.isEmpty
-                            ? "This page couldn't be displayed safely, so it wasn't shown."
-                            : "This page couldn't be displayed safely (\(detail)), so it wasn't shown."
-                        coordinator.failClosed(msg)
+                        if let error {
+                            interactivePageLog.warning("WKContentRuleList compile failed: \(String(describing: error), privacy: .public)")
+                        }
+                        coordinator.failClosed("This page couldn't be displayed safely, so it wasn't shown.")
                         return
                     }
                     web.configuration.userContentController.add(list)
@@ -765,8 +770,8 @@ struct InteractivePageWebView: UIViewRepresentable {
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
             if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
-            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            let msg = detail.isEmpty ? "This page couldn't be loaded." : "This page couldn't be loaded: \(detail)"
+            interactivePageLog.warning("InteractivePage load error: \(String(describing: error), privacy: .public)")
+            let msg = ChatFileLoadError.plainMessage(for: error, fallback: "This page couldn't be loaded.")
             onStateChange?(.loadError(msg))
         }
 
