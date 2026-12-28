@@ -16,6 +16,35 @@ import XCTest
 @MainActor
 final class LiveBrowserSecurityTests: XCTestCase {
 
+    func testGuestPanelDoesNotRevealThePreviousTargetsFilesOrSite() throws {
+        let models = GuestTargetModels(target: "first")
+        let site = try XCTUnwrap(URL(string: "http://localhost:5173/orders"))
+        models.tools.selection = .files
+        models.tools.fileQuery = "orders"
+        models.tools.browserShareURL = site
+
+        // Refreshing the same grant must leave the guest's work alone.
+        XCTAssertFalse(models.rebind(to: "first"))
+        XCTAssertEqual(models.tools.browserShareURL, site)
+        XCTAssertEqual(models.tools.fileQuery, "orders")
+        XCTAssertTrue(models.tools.panel.isOpen)
+
+        XCTAssertTrue(models.rebind(to: "second"))
+        XCTAssertFalse(models.tools.panel.isOpen)
+        models.tools.panel.reopenPanel()
+        XCTAssertTrue(models.tools.panel.tabs.isEmpty)
+        XCTAssertNil(models.tools.browserShareURL)
+        XCTAssertTrue(models.tools.fileQuery.isEmpty)
+
+        // Losing access also discards the panel without a change of target.
+        models.tools.selection = .prompts
+        models.tools.browserShareURL = site
+        models.discardTools()
+        XCTAssertFalse(models.tools.panel.isOpen)
+        XCTAssertTrue(models.tools.panel.tabs.isEmpty)
+        XCTAssertNil(models.tools.browserShareURL)
+    }
+
     /// Serves static HTML or a redirect over `site.http.stream`.
     private final class MockSiteProxyClient: SiteProxyClient {
         let htmlByPath: [String: String]

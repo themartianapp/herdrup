@@ -549,7 +549,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     var isGuest: Bool = false
     var onToggleFullSize: (() -> Void)? = nil
     var onSaveMemory: (() -> Void)? = nil
-    var onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Void)? = nil
+    var onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Bool)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
     @Environment(\.gramDownloads) private var downloads

@@ -92,7 +92,11 @@ struct GuestPaneView: View {
     /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
     /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
     /// prompt history) for this granted agent.
-    @State private var guestToolsCapable = false
+    @State private var guestToolsAdvertised = false
+    private var guestToolsCapable: Bool {
+        guestToolsAdvertised && availability != .lost && availability != .removedFromFolder
+            && targetModels.target == displayAccess.agentTarget
+    }
     /// The Topics tab's first appearance in this mount has applied Settings' Topics default.
     @State private var topicsDefaulted = false
     /// The guest picked a tab themselves this mount: a default that arrives later (Chat or
@@ -155,7 +159,7 @@ struct GuestPaneView: View {
     @State private var showingPromptHistory = false
     @State private var paneWidth: CGFloat = 0
     @State private var topChromeHeight: CGFloat = 0
-    @State private var tools = ChatTools()
+    private var tools: ChatTools { targetModels.tools }
     @AppStorage("ui.chatToolsWidth") private var preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault)
     @GestureState private var resizingTools: CGFloat?
     @State private var toolsDividerHovered = false
@@ -514,7 +518,7 @@ struct GuestPaneView: View {
             transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
             transcriptCodexCapable = capabilities?.transcriptCodex ?? false
             topicsCapable = capabilities?.agentTopics ?? false
-            guestToolsCapable = capabilities?.guestTools ?? false
+            guestToolsAdvertised = capabilities?.guestTools ?? false
         }
         // Whether the shared omp agent offers topics (#758), on `TopicsDiscoveryBackoff`'s
         // schedule (`topics_unsupported` stops; `topics_unreachable` backs off 60 s to 10 min).
@@ -640,22 +644,16 @@ struct GuestPaneView: View {
                 ReplyListener.shared.handleChatHidden()
             }
         }
-        .onChange(of: guestToolsCapable) { _, capable in
-            if !capable {
-                tools.selection = nil
-            } else {
+        .onChange(of: guestToolsAdvertised) { _, advertised in
+            if advertised {
                 restoreToolsIfNeeded()
+            } else {
+                discardGuestTools()
             }
         }
         .onChange(of: canDockTools) { _, dockable in
             if dockable {
                 restoreToolsIfNeeded()
-            }
-        }
-        .onChange(of: availability) { _, state in
-            if state == .lost || state == .removedFromFolder {
-                ChatToolsMemory.store.remove(toolsMemoryKey)
-                SidePanelMemory.remove(toolsMemoryKey)
             }
         }
         .composerAttachPicker(
@@ -729,11 +727,19 @@ struct GuestPaneView: View {
             .accessibilityAction { reset() }
     }
 
+    private func discardGuestTools() {
+        targetModels.discardTools()
+        ChatToolsMemory.store.remove(toolsMemoryKey)
+        SidePanelMemory.remove(toolsMemoryKey)
+    }
+
     private func saveSidePanelMemory() {
+        guard guestToolsCapable else { return }
         SidePanelMemory.save(tools.panel, for: toolsMemoryKey)
     }
 
     private func toggleSidePanel() {
+        guard guestToolsCapable else { return }
         if toolsVisible {
             showTool(nil)
             return
@@ -761,6 +767,7 @@ struct GuestPaneView: View {
     }
 
     private func showTool(_ tool: ChatTool?) {
+        guard guestToolsCapable else { return }
         if findOpen { toggleFind() }
         if tool != nil { replyFocused = false }
         ChatToolsMemory.store.setUserTab(tool, for: toolsMemoryKey)
@@ -828,7 +835,9 @@ struct GuestPaneView: View {
                        isGuest: true,
                        onToggleFullSize: togglePanelFullSize,
                        onSaveMemory: saveSidePanelMemory,
-                       onSendComment: { text, commentAttachments in
+                       onSendComment: { [panel = tools] text, commentAttachments in
+            guard panel === tools, toolsVisible, targetModels.target == currentAccess.agentTarget,
+                  canAttach, !dictating else { return false }
             if toolsCoverChat { dismissCoveringTools() }
             var omittedPictures = false
             if !commentAttachments.isEmpty {
@@ -859,6 +868,7 @@ struct GuestPaneView: View {
             }
             reply = reply.isEmpty ? text : reply + "\n\n" + text
             replyFocused = true
+            return true
         },
                        select: showTool,
                        jump: { id in
@@ -873,6 +883,7 @@ struct GuestPaneView: View {
         }) {
             terminalArea
         }
+        .id(ObjectIdentifier(tools))
     }
 
     // MARK: - Tabs
@@ -1605,7 +1616,6 @@ struct GuestPaneView: View {
         }
         chatDefaulted = false
         topicsDefaulted = false
-        tools.selection = nil
         if findOpen { toggleFind() }
         terminalAtTail = true
         terminalHistoryPaging = .hidden
@@ -1701,6 +1711,7 @@ struct GuestPaneView: View {
         guard availability != .lost, next != availability else { return }
         let resuming = next == .running && availability != .connecting
         availability = next
+        if next == .lost || next == .removedFromFolder { discardGuestTools() }
         if resuming { streamGen += 1 }
     }
 
@@ -1978,12 +1989,13 @@ struct GuestPaneView: View {
     #endif
 }
 
-/// Owns the target-bound `ChatModel` and `TopicsModel` for `GuestPaneView`, replacing them
+/// Owns the target-bound chat, topics and tools for `GuestPaneView`, replacing them
 /// when the shared agent moves to a new `agentTarget` while keeping the pane's unsent draft,
 /// staged attachments, and uploader alive.
 @MainActor
-private final class GuestTargetModels: ObservableObject {
+final class GuestTargetModels: ObservableObject {
     private(set) var target: String
+    @Published private(set) var tools = ChatTools()
     private(set) var chat: ChatModel
     private(set) var topics: TopicsModel
     private var topicsCancellable: AnyCancellable?
@@ -1995,9 +2007,14 @@ private final class GuestTargetModels: ObservableObject {
         observeChildren()
     }
 
+    func discardTools() {
+        tools.cancelDownload()
+        tools = ChatTools()
+    }
+
     func rebind(to nextTarget: String) -> Bool {
         guard nextTarget != target else { return false }
-        objectWillChange.send()
+        discardTools()
         target = nextTarget
         chat = ChatModel(target: nextTarget)
         topics = TopicsModel(target: nextTarget)

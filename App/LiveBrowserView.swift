@@ -28,7 +28,7 @@ struct LiveBrowserView: View {
     @Binding var requestedSite: SiteInfo?
     @Binding var openedByAgent: String?
     @Binding var shareURL: URL?
-    let onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Void)?
+    let onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Bool)?
 
     private struct AgentURLPrompt: Equatable {
         let agentName: String
@@ -161,16 +161,7 @@ struct LiveBrowserView: View {
         .sheet(isPresented: $showBatchPreview) {
             CommentBatchPreviewSheet(
                 draft: $draft,
-                onSend: {
-                    guard let onSendComment else { return }
-                    let message = draft.formattedMessage()
-                    let attachments = draft.attachments
-                    showBatchPreview = false
-                    draft.clear()
-                    commentMode = false
-                    nonceTracker.clear()
-                    onSendComment(message, attachments)
-                },
+                onSend: sendDraft,
                 onDismiss: { showBatchPreview = false }
             )
         }
@@ -990,17 +981,17 @@ struct LiveBrowserView: View {
         pendingTarget = nil
         pendingNote = ""
         guard sendOrReview, !draft.isEmpty else { return }
-        if wasEmptyBatch {
-            // Single comment with Send goes out directly without opening the batch review sheet.
-            guard let onSendComment else { return }
-            let message = draft.formattedMessage()
-            let attachments = draft.attachments
-            draft.clear()
-            commentMode = false
-            nonceTracker.clear()
-            onSendComment(message, attachments)
-        } else {
+        if wasEmptyBatch { sendDraft() } else { showBatchPreview = true }
+    }
+
+    private func sendDraft() {
+        guard onSendComment?(draft.formattedMessage(), draft.attachments) == true else {
             showBatchPreview = true
+            return
         }
+        showBatchPreview = false
+        draft.clear()
+        commentMode = false
+        nonceTracker.clear()
     }
 }

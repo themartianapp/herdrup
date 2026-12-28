@@ -8739,6 +8739,7 @@ struct TerminalPaneContent: View {
                        onToggleFullSize: togglePanelFullSize,
                        onSaveMemory: saveSidePanelMemory,
                        onSendComment: { text, attachments in
+            guard !sending, !autoDelivering, !loadingReplyAttachment, !replyDictating else { return false }
             if toolsCoverChat { dismissCoveringTools() }
             var stagedFiles: [ComposerAttachment] = []
             for att in attachments {
@@ -8754,6 +8755,7 @@ struct TerminalPaneContent: View {
             }
             reply = reply.isEmpty ? text : reply + "\n\n" + text
             replyFocused = true
+            return true
         },
                        select: showTool,
                        jump: { id in
