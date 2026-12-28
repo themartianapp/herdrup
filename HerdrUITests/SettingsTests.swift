@@ -959,7 +959,8 @@ final class SettingsTests: XCTestCase {
 
     func testCappedVoiceCommandWarnsBeforeAgentChoice() {
         let app = XCUIApplication.launched(mock: "folders", environment: ["HERDR_DICTATION_LIMIT": "open herdr iop"])
-        XCTAssertTrue(app.staticTexts["herdr-app"].firstMatch.exists(within: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["agent-folder-herdr"].exists(within: 15),
+                      "the two agents in the closed Herdr folder should be available")
         pressVoiceShortcut(app)
         let note = app.staticTexts["voice-command-picker-note"].firstMatch
         XCTAssertTrue(note.exists(within: 5))
