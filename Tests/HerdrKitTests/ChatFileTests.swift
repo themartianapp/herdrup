@@ -316,6 +316,23 @@ final class ChatFileTests: XCTestCase {
 
     // MARK: - Ambiguous Path, Hidden, Secret, System, and Type Denials
 
+    /// The names of the desktop app's shared list (internal/filepolicy/secret_filenames.json):
+    /// what one app blocks, the other must block too.
+    func testSecretFilenamesMatchTheDesktopList() {
+        let secret = [
+            "tokens.json", "api-keys.json", "auth.yaml", "master.passwd", "users.passwd", "service-account-prod.json",
+            "service_account_dev.yml", "serviceaccount.json", "serviceaccount-prod.json", "credentials",
+            "credentials.toml", "secrets.ini", "private_key.txt", "id_ed25519", "id_rsa.pub", "server.pem", "tls.key",
+            ".env", ".env.local", "prod.env", ".envrc", ".git-credentials", ".pgpass", ".pypirc", "authorized_keys",
+        ]
+        for name in secret {
+            XCTAssertTrue(ChatFilePolicy.isSecretFilename(name), "\(name) must be blocked")
+        }
+        for name in ["README.md", "environment.md", "credentials.md", "tokenizer.py", "keyboard.swift"] {
+            XCTAssertFalse(ChatFilePolicy.isSecretFilename(name), "\(name) must open")
+        }
+    }
+
     func testRejectsAmbiguousAndUnsafePathsBeforeTransportCall() async throws {
         let transport = ScriptedChatFileTransport { _, _, _ in
             XCTFail("unsafe path must be rejected before transport call")
@@ -347,11 +364,11 @@ final class ChatFileTests: XCTestCase {
             ("a/../b.txt", .pathTraversalNotAllowed),
             (".", .invalidPath),
             ("/", .notRegularFile),
-            (".env", .hiddenFileNotAllowed),
+            (".env", .secretFileNotAllowed),
             (".git/config", .hiddenFileNotAllowed),
             ("src/.hidden.swift", .hiddenFileNotAllowed),
             ("/root/.ssh/config", .hiddenFileNotAllowed),
-            ("/workspace/repo/.env", .hiddenFileNotAllowed),
+            ("/workspace/repo/.env", .secretFileNotAllowed),
             ("id_rsa", .secretFileNotAllowed),
             ("id_ed25519.pub", .secretFileNotAllowed),
             ("credentials.json", .secretFileNotAllowed),

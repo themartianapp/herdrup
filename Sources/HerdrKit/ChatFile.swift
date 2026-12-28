@@ -789,7 +789,7 @@ out.flush()
     ]
 
     private static let secretExtensions: Set<String> = [
-        "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "secret", "secrets", "env",
+        "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "passwd", "secret", "secrets", "env",
     ]
 
     private static let secretDataExtensions: Set<String> = [
