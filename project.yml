@@ -143,9 +143,13 @@ targets:
       # only when the user enables DJI Mic in Settings › Voice). Linked explicitly like
       # the other Apple frameworks below.
       - sdk: CoreBluetooth.framework
-      # QuickLook backs the Gram page's file preview (`.quickLookPreview`). Linked
-      # explicitly so the SwiftUI modifier resolves regardless of auto-linking.
+      # QuickLook backs the Gram page's file preview (`.quickLookPreview`) and Office
+      # document previews in `ChatFileQuickLookView`. Linked explicitly so the SwiftUI
+      # modifier and UIViewControllerRepresentable resolve regardless of auto-linking.
       - sdk: QuickLook.framework
+      # PDFKit backs the in-panel PDF viewer (`ChatFilePDFView`) and PDF thumbnails
+      # (`ChatFileThumbnail`). Linked explicitly like the other Apple frameworks.
+      - sdk: PDFKit.framework
       # PhotosUI backs the Gram attachment picker's Photo/Video source (`PhotosPicker`
       # / `.photosPicker`). Linked explicitly for the same reason as QuickLook above.
       - sdk: PhotosUI.framework
@@ -381,6 +385,10 @@ targets:
       - path: HerdrFontTests
       # Brings a host that Xcode started in the background to the front; shared, one copy.
       - path: HerdrInAppTests/HostApp.swift
+      # Shared invented attack pages + sample calculator for InteractivePageSandboxTests.
+      - path: test/attack-pages
+        buildPhase: resources
+        type: folder
     dependencies:
       - target: Herdr
     settings:

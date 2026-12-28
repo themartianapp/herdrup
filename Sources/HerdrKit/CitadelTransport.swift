@@ -918,6 +918,15 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
         )
     }
 
+    /// Opens a duplex WebSocket channel (`site.ws.open`) over `herdr remote-api-bridge`
+    /// using the same `SharedFirstLink` placement and sliced writes as `GramUploadChannel`.
+    public nonisolated func openSiteWSChannel(_ openLine: String) -> SiteWSChannel {
+        SiteWSChannel(
+            link: backend.openStreamLink(Self.inputStreamBridgeCommand(session: credentials.session)),
+            openLine: openLine
+        )
+    }
+
     /// Closes every request channel and the SSH connection this transport shares with
     /// every `forSession` sibling. Idempotent.
     public func close() async {

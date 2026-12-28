@@ -1,5 +1,9 @@
+import os
 import SwiftUI
 import HerdrKit
+import UniformTypeIdentifiers
+
+private let chatToolsLog = Logger(subsystem: "herdrup", category: "chat-tools")
 
 extension ChatTool {
     var icon: String {
@@ -23,17 +27,185 @@ extension ChatTool {
     #endif
 }
 
+/// Step 2 side panel state remembered per agent (tabs, active tab, width, sheet height),
+/// persisted across app launches in UserDefaults (bounded, metadata only, no contents/tokens)
+/// and cleared when a machine is removed.
+@MainActor enum SidePanelMemory {
+    private static let storageKey = "herdr.sidePanelMemory.v1"
+
+    static var store: SidePanelMemoryStore = loadInitial()
+
+    private static func loadInitial() -> SidePanelMemoryStore {
+        #if DEBUG
+        if ScreenshotMock.mode != nil { return SidePanelMemoryStore() }
+        #endif
+        guard let data = UserDefaults.standard.data(forKey: storageKey) else {
+            return SidePanelMemoryStore()
+        }
+        return SidePanelMemoryStore(snapshotData: data)
+    }
+
+    static func persist() {
+        #if DEBUG
+        if ScreenshotMock.mode != nil { return }
+        #endif
+        if let data = store.encodeSnapshot() {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+
+    static func save(_ state: SidePanelState, for key: ChatToolsAgentKey) {
+        store.save(state, for: key)
+        persist()
+    }
+
+    static func prune(machine: String, livePaneIDs: Set<String>, keeping protectedPaneID: String? = nil) {
+        let before = store.count
+        store.prune(machine: machine, livePaneIDs: livePaneIDs, keeping: protectedPaneID)
+        if store.count != before {
+            persist()
+        }
+    }
+
+    static func remove(_ key: ChatToolsAgentKey) {
+        store.remove(key)
+        persist()
+    }
+
+    static func removeMachine(hostKey: String) {
+        store.removeMachine(exactOrPrefix: hostKey)
+        persist()
+    }
+
+    static func removeGuestMachine(accessID: String) {
+        store.removeMachine(exact: "guest:\(accessID)")
+        persist()
+    }
+
+    #if DEBUG
+    static func resetForUITest() {
+        store = SidePanelMemoryStore()
+        UserDefaults.standard.removeObject(forKey: storageKey)
+    }
+    #endif
+}
+
 /// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
 /// machine. Switching tabs, folding the phone and restoring the app never re-read a file.
 @MainActor @Observable
 final class ChatTools {
+    /// Step 2 side panel state (single row of content-named tabs, start page, full size, width, detent).
+    var panel = SidePanelState()
+    /// Server-provided "Made in this chat" list when `agent_files` is advertised; `nil` uses transcript fallback.
+    private(set) var serverFiles: [ChatFile]?
+    /// Running local sites discovered for this agent pane via `site.list` / `site.list_changed`.
+    private(set) var runningSites: [SiteInfo] = []
+    private(set) var loadingFiles = false
+    private(set) var filesRevision: UInt64 = 0
+    /// Contextual controls reported by the active `ChatFileViewer` for the floating bottom bar.
+    var viewerControls: [ViewerControl] = []
+    /// Current shareable URL when the Step 4 Browser tab is active.
+    var browserShareURL: URL?
+    @ObservationIgnored private var fallbackFilesCache: (revision: Int, paneID: String, hostID: String, files: [ChatFile])?
+
     var selection: ChatTool? {
-        didSet { if let selection { lastSelection = selection } }
+        get {
+            guard panel.isOpen else { return nil }
+            return panel.activeTab?.legacyTool ?? storedLastSelection
+        }
+        set {
+            if let newValue {
+                storedLastSelection = newValue
+                panel.openTool(newValue)
+            } else {
+                panel.closePanel()
+            }
+        }
     }
-    private(set) var lastSelection: ChatTool = .files
-    var hasPreviewContent: Bool { path != nil || inlineMedia != nil }
+    private var storedLastSelection: ChatTool = .files
+    var lastSelection: ChatTool {
+        panel.activeTab?.legacyTool ?? storedLastSelection
+    }
+    var hasPreviewContent: Bool { path != nil || inlineMedia != nil || panel.tabs.contains(where: { $0.file != nil }) }
     func restoreLastSelection(_ tab: ChatTool) {
-        lastSelection = tab
+        storedLastSelection = tab
+    }
+
+    func openChatFile(_ file: ChatFile, cwd: String? = nil) {
+        guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: cwd) else { return }
+        viewerControls = []
+        storedLastSelection = .preview
+        panel.openFile(file, cwd: cwd)
+    }
+
+    func fallbackFiles(from model: ChatModel, paneID: String, hostID: String, cwd: String = "") -> [ChatFile] {
+        let rev = model.turnsRevision
+        if let cached = fallbackFilesCache,
+           cached.revision == rev,
+           cached.paneID == paneID,
+           cached.hostID == hostID {
+            return cached.files
+        }
+        let extracted = ChatFile.extractFromTurns(
+            model.turns,
+            paneId: paneID,
+            hostId: hostID,
+            cwd: cwd
+        ).filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd.isEmpty ? nil : cwd) }
+        fallbackFilesCache = (rev, paneID, hostID, extracted)
+        return extracted
+    }
+
+    func refreshAgentFiles(client: HerdrClient, paneID: String, hostID: String, cwd: String? = nil) async {
+        #if DEBUG
+        if let fixture = SidePanelFixture.current {
+            serverFiles = fixture.files.filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd) }
+            loadingFiles = false
+            return
+        }
+        #endif
+        guard await client.agentFilesCapable() else {
+            serverFiles = nil
+            return
+        }
+        loadingFiles = true
+        defer { loadingFiles = false }
+        if let page = try? await client.agentFiles(target: paneID) {
+            serverFiles = page.files
+                .map { ChatFile(item: $0, paneId: paneID, hostId: hostID) }
+                .filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd) }
+            filesRevision = page.revision
+        }
+    }
+
+    func refreshRunningSites(client: HerdrClient, paneID: String, machineID: String?) async {
+        #if DEBUG
+        if SidePanelFixture.current != nil {
+            runningSites = []
+            return
+        }
+        #endif
+        guard !paneID.isEmpty,
+              SiteProxyAccess.canUseBrowser(
+                siteProxyCapable: await client.siteProxyCapable(),
+                paneID: paneID,
+                machineID: machineID
+              )
+        else {
+            runningSites = []
+            return
+        }
+        if let result = try? await client.siteList(target: paneID) {
+            runningSites = result.sites
+        }
+    }
+
+    /// True when the active file tab is backed by a legacy `ChatTools.open` / `openMedia` payload.
+    func hasLegacyPreview(for file: ChatFile) -> Bool {
+        if let media = inlineMedia, media.name == file.path || media.name == file.title {
+            return true
+        }
+        return path == file.path && (!versions.isEmpty || loading || failure != nil)
     }
     var fileQuery = ""
     var filesViewMode: ChatFilesViewMode = .grid
@@ -180,6 +352,9 @@ final class ChatTools {
     func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
               attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil,
               isGuest: Bool = false) {
+        if attachment == nil && ChatFile.isBlockedSecretOrHiddenPath(path, cwd: agent?.cwd) {
+            return
+        }
         request?.cancel()
         snapshotCurrentDocument()
         replaceInlineMedia(with: nil)
@@ -190,6 +365,19 @@ final class ChatTools {
             directory = agent?.cwd
         }
         registerDocument(id: targetID, path: path)
+        let chatFile = ChatFile(
+            id: ChatFile.stableID(paneId: agent?.paneID ?? "", path: path),
+            title: SidePanelTab.fallbackTitle(for: path),
+            path: path,
+            kind: ChatFileKind.classify(path: path, mime: attachment?.message.file?.mime),
+            mime: attachment?.message.file?.mime ?? ChatFileKind.defaultMime(for: path),
+            size: attachment?.message.file.map { Int($0.size) },
+            namedAt: Int64(Date().timeIntervalSince1970 * 1000),
+            exists: true,
+            paneId: agent?.paneID ?? "",
+            hostId: ""
+        )
+        panel.openFile(chatFile)
         self.attachment = attachment
         failure = nil
         versionID = nil
@@ -267,7 +455,8 @@ final class ChatTools {
                 snapshotCurrentDocument()
             } catch {
                 guard !Task.isCancelled, let self else { return }
-                failure = error.localizedDescription
+                chatToolsLog.warning("ChatTools.open failed: \(String(describing: error), privacy: .public)")
+                failure = ChatFileLoadError.plainMessage(for: error)
                 loading = false
                 downloadProgress = nil
                 snapshotCurrentDocument()
@@ -285,6 +474,19 @@ final class ChatTools {
         versionID = nil
         path = file.name
         directory = agent?.cwd
+        let mediaFile = ChatFile(
+            id: ChatFile.stableID(paneId: agent?.paneID ?? "", path: file.name),
+            title: SidePanelTab.fallbackTitle(for: file.name),
+            path: file.name,
+            kind: ChatFileKind.classify(path: file.name, mime: file.mime),
+            mime: file.mime,
+            size: Int(file.size),
+            namedAt: Int64(Date().timeIntervalSince1970 * 1000),
+            exists: true,
+            paneId: agent?.paneID ?? "",
+            hostId: ""
+        )
+        panel.openFile(mediaFile)
         attachment = (message, downloads)
         failure = nil
         downloadProgress = nil
@@ -319,8 +521,9 @@ final class ChatTools {
                 loading = false
             } catch {
                 guard !Task.isCancelled, let self else { return }
+                chatToolsLog.warning("ChatTools.openMedia failed: \(String(describing: error), privacy: .public)")
                 downloadProgress = nil
-                failure = error.localizedDescription
+                failure = ChatFileLoadError.plainMessage(for: error, fallback: "This media file could not be played.")
                 loading = false
             }
         }
@@ -331,6 +534,7 @@ final class ChatTools {
 
 private typealias Space = DesignTokens.Space
 private typealias Size = DesignTokens.Size
+private typealias Radius = DesignTokens.Radius
 private typealias TypeStyle = DesignTokens.Text
 
 struct ChatToolsPanel<Terminal: View>: View {
@@ -338,10 +542,14 @@ struct ChatToolsPanel<Terminal: View>: View {
     let model: ChatModel
     let client: HerdrClient
     let agent: AgentInfo?
+    let paneID: String
+    let hostID: String
     let isDocked: Bool
     let isPlaybackAllowed: Bool
     var isGuest: Bool = false
-    @Namespace private var toolSelection
+    var onToggleFullSize: (() -> Void)? = nil
+    var onSaveMemory: (() -> Void)? = nil
+    var onSendComment: ((_ text: String, _ attachments: [CommentAttachment]) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let select: (ChatTool?) -> Void
     @Environment(\.gramDownloads) private var downloads
@@ -349,109 +557,544 @@ struct ChatToolsPanel<Terminal: View>: View {
     let reuse: (String) -> Void
     @ViewBuilder let terminal: () -> Terminal
 
+    @State private var saveTrigger = 0
+    @State private var shareTrigger = 0
+    @State private var showLegacyExporter = false
+    @State private var legacyExportData = Data()
+    @State private var legacyExportFilename = "file"
+    @State private var legacyShareURL: URL?
+    @State private var showLegacyShareSheet = false
+    @State private var siteProxyCapable = false
+
+    private var sourceProvider: @Sendable (ChatFile) -> (any ChatFileRangeSource)? {
+        let client = self.client
+        let agent = self.agent
+        return { _ in
+            guard let agent else { return nil }
+            return HerdrClientChatFileSource(client: client, agent: agent)
+        }
+    }
+
+    private var resolvedFiles: [ChatFile] {
+        let cwd = agent?.cwd
+        let raw: [ChatFile]
+        if let serverFiles = tools.serverFiles {
+            raw = serverFiles
+        } else {
+            raw = tools.fallbackFiles(from: model, paneID: paneID, hostID: hostID, cwd: cwd ?? "")
+        }
+        return raw.filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd) }
+    }
+
     var body: some View {
-        let panelShape = RoundedRectangle(cornerRadius: DesignTokens.Radius.group, style: .continuous)
+        let panelShape = RoundedRectangle(cornerRadius: Radius.group, style: .continuous)
         VStack(spacing: 0) {
-            HStack(spacing: Space.stackLarge) {
-                HStack(spacing: 0) {
-                    ForEach(ChatTool.allCases, id: \.self) { tool in
-                        let active = tools.lastSelection == tool
-                        Button { select(tool) } label: {
-                            Image(systemName: tool.icon)
-                                .font(.system(size: Size.icon, weight: .medium))
-                                .foregroundStyle(active ? Palette.text : Palette.textDim)
-                                .frame(width: Size.switchWidth, height: Size.control)
-                                .background {
-                                    if active {
-                                        Capsule().fill(Palette.text.opacity(0.12))
-                                            .matchedGeometryEffect(id: "chat-tool-selection", in: toolSelection)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(tool.rawValue)
-                        .accessibilityAddTraits(active ? .isSelected : [])
-                        .accessibilityIdentifier("chat-tool-" + tool.rawValue.lowercased())
-                        .help(tool.rawValue)
-                    }
-                }
-                .animation(reduceMotion ? nil : AppMotion.sidebar(reduceMotion: false), value: tools.lastSelection)
-                .padding(Space.stackTight)
-                .gramGlass(Capsule(), interactive: false)
-
-                Text(tools.lastSelection.rawValue)
-                    .font(Typography.app(TypeStyle.PillName.size, .semibold))
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("chat-tools-title")
-
-                Spacer(minLength: 0)
-
-                Button { select(nil) } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: Size.icon, weight: .medium))
-                        .frame(width: Size.control, height: Size.control)
-                        .gramGlass(Circle())
-                }
-                .accessibilityLabel("Close chat tools")
-                .accessibilityIdentifier("chat-tools-close")
-                .help("Close chat tools")
-            }
-            .buttonStyle(.plain)
-            .frame(minHeight: Size.topBarRow)
-            .padding(.horizontal, Space.stackLarge)
-            .padding(.top, Space.stackSmall)
-            .padding(.bottom, Space.stackMedium)
-            Divider()
-            Group {
-                // The outgoing view remains on screen for the slide. Keep its actual
-                // document, prompt list or terminal visible through the last frame.
-                switch tools.lastSelection {
-                case .terminal: terminal().background(Palette.groundMachine)
-                case .preview: preview
-                case .prompts:
-                    ChatToolHistory(tools: tools, model: model, client: client, jump: jump, reuse: reuse)
-                case .files:
-                    ChatToolFiles(client: client, agent: agent, isGuest: isGuest, query: $tools.fileQuery, viewMode: $tools.filesViewMode) { message in
-                        guard let file = message.file else { return }
-                        // Media plays in the Preview tab whether the panel sits beside the chat
-                        // or covers it; it never jumps to a full-screen viewer.
-                        if ChatMediaKind.classify(name: file.name, mime: file.mime) != nil {
-                            select(.preview)
-                            tools.openMedia(message, agent: agent, client: client, downloads: downloads, isGuest: isGuest)
-                        } else {
-                            select(.preview)
-                            tools.open(file.name, agent: agent, client: client, attachment: (message, downloads), isGuest: isGuest)
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            topBar
+            Rectangle()
+                .fill(Palette.hairlineQuiet)
+                .frame(height: Size.hairline)
+            contentArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .foregroundStyle(Palette.text)
         .background(Palette.ground)
         .modifier(ChatToolsPanelChrome(isDocked: isDocked, shape: panelShape))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tools-panel")
+        .environment(\.openChatFile) { file in
+            tools.openChatFile(file, cwd: agent?.cwd)
+            onSaveMemory?()
+        }
+        .environment(\.chatFileSourceProvider, sourceProvider)
         .gramFileViewer($tools.nativePreview)
+        .fileExporter(
+            isPresented: $showLegacyExporter,
+            document: ChatFileExportDocument(data: legacyExportData),
+            contentType: UTType(filenameExtension: (legacyExportFilename as NSString).pathExtension) ?? .data,
+            defaultFilename: legacyExportFilename
+        ) { _ in }
+        .sheet(isPresented: $showLegacyShareSheet, onDismiss: {
+            if let url = legacyShareURL, tools.inlineMedia?.url != url {
+                ChatFileTempStore.discard(url)
+            }
+            legacyShareURL = nil
+        }) {
+            if let url = legacyShareURL {
+                ChatFileShareSheet(url: url)
+            }
+        }
+        .background { keyboardShortcuts }
+        .task(id: paneID) {
+            // Guest tools use the granted conversation and files, not host-wide discovery.
+            guard !isGuest else { return }
+            await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID, cwd: agent?.cwd)
+            await tools.refreshRunningSites(client: client, paneID: paneID, machineID: agent?.machineID)
+        }
+        .task(id: "\(hostID)|\(paneID)|side-panel-events") {
+            await listenForSidePanelEvents()
+        }
+        .task(id: "\(hostID)|\(paneID)|start-sites|\(tools.panel.isStartPage)|\(siteProxyCapable)") {
+            await watchStartPageSites()
+        }
+    }
+
+    // MARK: - Top bar (single row of tabs + plus, share / full size / close on the right)
+
+    private var topBar: some View {
+        let showStartHeader = tools.panel.tabs.isEmpty && tools.panel.isStartPage
+        return HStack(spacing: Space.stackMedium) {
+            if showStartHeader {
+                Text("Made in this chat")
+                    .font(Typography.app(TypeStyle.BarTitle.size, .semibold))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("chat-tools-title")
+                Spacer(minLength: 0)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.stackSmall) {
+                        ForEach(tools.panel.tabs) { tab in
+                            tabPill(tab)
+                        }
+                        plusButton
+                    }
+                    .padding(.vertical, Space.stackTight)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 30)
+                        .onEnded { value in
+                            guard !isDocked, abs(value.translation.width) > abs(value.translation.height) * 1.5 else { return }
+                            if value.translation.width < -30 {
+                                if tools.panel.selectNextTab() { onSaveMemory?() }
+                            } else if value.translation.width > 30 {
+                                if tools.panel.selectPreviousTab() { onSaveMemory?() }
+                            }
+                        }
+                )
+            }
+
+            HStack(spacing: Space.stackSmall) {
+                if let activeFile = tools.panel.activeTab?.file,
+                   !ChatFile.isBlockedSecretOrHiddenPath(activeFile.path, cwd: agent?.cwd) {
+                    if tools.hasLegacyPreview(for: activeFile),
+                       tools.versions.count > 1 || (tools.failure != nil && !tools.versions.isEmpty) {
+                        Menu {
+                            ForEach(tools.versions) { version in
+                                Button {
+                                    tools.versionID = version.id
+                                } label: {
+                                    let title = version.date.formatted(date: .abbreviated, time: .standard)
+                                    if tools.versionID == version.id {
+                                        Label(title, systemImage: "checkmark")
+                                    } else {
+                                        Text(title)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: Size.icon - 2, weight: .medium))
+                                .foregroundStyle(Palette.textDim)
+                                .frame(width: Size.control, height: Size.control)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Saved versions")
+                        .accessibilityIdentifier("side-panel-versions")
+                        .help("Saved versions")
+                    }
+
+                    Button {
+                        triggerActiveFileExport(activeFile, share: false)
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: Size.control, height: Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Save \(activeFile.title)")
+                    .accessibilityIdentifier("side-panel-save")
+                    .help("Save")
+
+                    Button {
+                        triggerActiveFileExport(activeFile, share: true)
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: Size.control, height: Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Share \(activeFile.title)")
+                    .accessibilityIdentifier("side-panel-share")
+                    .help("Share")
+                } else if tools.panel.activeTab == .browser, let url = tools.browserShareURL {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: Size.control, height: Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Share page")
+                    .accessibilityIdentifier("side-panel-share")
+                    .help("Share")
+                }
+
+                if let onToggleFullSize {
+                    Button(action: onToggleFullSize) {
+                        Image(systemName: tools.panel.isFullSize
+                              ? "arrow.down.right.and.arrow.up.left"
+                              : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: Size.control, height: Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(tools.panel.isFullSize ? "Exit full size" : "Full size")
+                    .accessibilityIdentifier("side-panel-fullsize")
+                    .help(tools.panel.isFullSize ? "Exit full size" : "Full size")
+                }
+
+                Button { select(nil) } label: {
+                    Image(systemName: isDocked ? "sidebar.right" : "xmark")
+                        .font(.system(size: Size.icon - 2, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: Size.control, height: Size.control)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close panel")
+                .accessibilityIdentifier("chat-tools-close")
+                .help("Close panel")
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: Size.topBarRow)
+        .padding(.horizontal, Space.stackLarge)
+        .padding(.vertical, Space.stackSmall)
+    }
+
+    private func tabPill(_ tab: SidePanelTab) -> some View {
+        let active = tools.panel.selection == .tab(tab.id)
+        return HStack(spacing: Space.stackSmall) {
+            Button {
+                tools.panel.selectTab(tab.id)
+                if case .file(let file) = tab, let doc = tools.openDocuments.first(where: { $0.path == file.path }) {
+                    tools.selectDocument(doc.id)
+                }
+                onSaveMemory?()
+            } label: {
+                HStack(spacing: Space.stackSmall) {
+                    Image(systemName: tab.systemImage)
+                        .font(.system(size: TypeStyle.PillDetail.size, weight: .medium))
+                        .foregroundStyle(active ? Palette.text : Palette.textDim)
+                    Text(tab.title)
+                        .font(Typography.app(TypeStyle.PillDetail.size, active ? .semibold : .regular))
+                        .foregroundStyle(active ? Palette.text : Palette.textDim)
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(tab.title)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier("side-panel-tab-" + tab.id)
+
+            if active {
+                Button {
+                    tools.panel.closeTab(tab.id)
+                    onSaveMemory?()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: TypeStyle.MarkerPill.size, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: Size.statusBadge, height: Size.statusBadge)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close \(tab.title)")
+                .accessibilityIdentifier("side-panel-close-tab-" + tab.id)
+            }
+        }
+        .padding(.leading, Space.stackLarge)
+        .padding(.trailing, active ? Space.stackSmall : Space.stackLarge)
+        .frame(minHeight: Size.control)
+        .background(
+            active ? Palette.surfaceRaised : Color.clear,
+            in: Capsule()
+        )
+    }
+
+    private var plusButton: some View {
+        let active = tools.panel.isStartPage
+        return Button {
+            tools.panel.openStartPage()
+            onSaveMemory?()
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: Size.icon - 2, weight: .medium))
+                .foregroundStyle(active ? Palette.text : Palette.textDim)
+                .frame(width: Size.control, height: Size.control)
+                .background(active ? Palette.surfaceRaised : Color.clear, in: Circle())
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Made in this chat")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("side-panel-plus")
+        .help("Made in this chat")
+    }
+
+    // MARK: - Content area
+
+    @ViewBuilder
+    private var contentArea: some View {
+        if tools.panel.isStartPage {
+            SidePanelStartPage(
+                files: resolvedFiles,
+                showHeadingInBody: !tools.panel.tabs.isEmpty,
+                isLoading: tools.loadingFiles,
+                onOpenFile: { file in
+                    tools.openChatFile(file)
+                    onSaveMemory?()
+                },
+                onOpenTool: { tool in
+                    tools.panel.openTool(tool)
+                    onSaveMemory?()
+                },
+                showsBrowser: siteProxyCapable,
+                onOpenBrowser: {
+                    tools.panel.openBrowser()
+                    onSaveMemory?()
+                },
+                sites: tools.runningSites,
+                onOpenSite: { site in
+                    tools.panel.openBrowser(site: site)
+                    onSaveMemory?()
+                }
+            )
+        } else if let activeTab = tools.panel.activeTab {
+            switch activeTab {
+            case .file(let file):
+                fileStage(file)
+            case .browser:
+                LiveBrowserView(
+                    client: client,
+                    paneID: paneID,
+                    isGuest: isGuest,
+                    requestedURL: $tools.panel.browserRequestedURL,
+                    requestedSite: $tools.panel.browserRequestedSite,
+                    openedByAgent: $tools.panel.browserOpenedByAgent,
+                    shareURL: $tools.browserShareURL,
+                    onSendComment: onSendComment
+                )
+                .id(paneID)
+            case .terminal:
+                terminal().background(Palette.groundMachine)
+            case .prompts:
+                ChatToolHistory(tools: tools, model: model, client: client, jump: jump, reuse: reuse)
+            case .files:
+                ChatToolFiles(client: client, agent: agent, isGuest: isGuest, query: $tools.fileQuery, viewMode: $tools.filesViewMode) { message in
+                    guard let file = message.file else { return }
+                    if ChatMediaKind.classify(name: file.name, mime: file.mime) != nil {
+                        tools.openMedia(message, agent: agent, client: client, downloads: downloads, isGuest: isGuest)
+                    } else {
+                        tools.open(file.name, agent: agent, client: client, attachment: (message, downloads), isGuest: isGuest)
+                    }
+                    onSaveMemory?()
+                }
+            }
+        }
+    }
+
+    private func triggerActiveFileExport(_ file: ChatFile, share: Bool) {
+        if tools.hasLegacyPreview(for: file) {
+            if let mediaURL = tools.inlineMedia?.url {
+                if share {
+                    legacyShareURL = mediaURL
+                    showLegacyShareSheet = true
+                } else if let data = try? Data(contentsOf: mediaURL) {
+                    legacyExportData = data
+                    legacyExportFilename = file.filename
+                    showLegacyExporter = true
+                }
+                return
+            }
+            if let version = tools.versions.first(where: { $0.id == tools.versionID }) ?? tools.versions.first {
+                if share {
+                    if let url = try? ChatFileTempStore.writeTemp(data: version.data, filename: file.filename) {
+                        legacyShareURL = url
+                        showLegacyShareSheet = true
+                    }
+                } else {
+                    legacyExportData = version.data
+                    legacyExportFilename = file.filename
+                    showLegacyExporter = true
+                }
+            }
+            return
+        }
+        if share {
+            shareTrigger += 1
+        } else {
+            saveTrigger += 1
+        }
+    }
+
+    @ViewBuilder
+    private func fileStage(_ file: ChatFile) -> some View {
+        if tools.hasLegacyPreview(for: file) {
+            preview
+        } else {
+            #if DEBUG
+            let fixtureData = SidePanelFixture.current?.preloadedData(for: file)
+            #else
+            let fixtureData: Data? = nil
+            #endif
+            DocumentCommentStage(
+                file: file,
+                viewerControls: tools.viewerControls,
+                onSendComment: onSendComment
+            ) {
+                ChatFileViewer(
+                    file: file,
+                    controls: $tools.viewerControls,
+                    preloadedData: fixtureData,
+                    agentWorkingDirectory: agent?.workingDirectory,
+                    reloadTrigger: tools.panel.openGeneration(for: file.id),
+                    saveTrigger: saveTrigger,
+                    shareTrigger: shareTrigger
+                )
+                .id(file.id)
+            }
+        }
+    }
+
+    // MARK: - Keyboard shortcuts (iPad hardware keyboard)
+
+    @ViewBuilder
+    private var keyboardShortcuts: some View {
+        Group {
+            Button("") {
+                tools.panel.openStartPage()
+                onSaveMemory?()
+            }
+            .keyboardShortcut("t", modifiers: .command)
+
+            Button("") {
+                if let active = tools.panel.activeTab {
+                    tools.panel.closeTab(active.id)
+                    onSaveMemory?()
+                } else {
+                    select(nil)
+                }
+            }
+            .keyboardShortcut("w", modifiers: .command)
+
+            Button("") {
+                if tools.panel.selectPreviousTab() { onSaveMemory?() }
+            }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+
+            Button("") {
+                if tools.panel.selectNextTab() { onSaveMemory?() }
+            }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+
+            Button("") {
+                if tools.panel.isFullSize, let onToggleFullSize {
+                    onToggleFullSize()
+                } else if !isDocked {
+                    select(nil)
+                }
+            }
+            .keyboardShortcut(.escape, modifiers: [])
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - Live server events (`agent.files_changed`, `pane.tool_requested`)
+
+    private func listenForSidePanelEvents() async {
+        guard !isGuest else { return }
+        #if DEBUG
+        if SidePanelFixture.current != nil {
+            siteProxyCapable = true
+            return
+        }
+        #endif
+        let canProxySites = SiteProxyAccess.canUseBrowser(
+            siteProxyCapable: await client.siteProxyCapable(),
+            paneID: paneID,
+            machineID: agent?.machineID
+        )
+        siteProxyCapable = canProxySites
+        guard !paneID.isEmpty else { return }
+        let includeFiles = await client.agentFilesCapable()
+        let stream = client.subscribeSidePanelEvents(paneID: paneID, includeAgentFiles: includeFiles)
+        do {
+            for try await line in stream {
+                if Task.isCancelled { break }
+                switch line {
+                case .filesChanged(let event):
+                    if event.paneID == paneID, event.revision != tools.filesRevision {
+                        await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID, cwd: agent?.cwd)
+                    }
+                case .toolRequested(let request):
+                    if request.paneID == nil || request.paneID == paneID {
+                        let browserAllowed = SiteProxyAccess.canUseBrowser(
+                            siteProxyCapable: await client.siteProxyCapable(),
+                            paneID: paneID,
+                            machineID: agent?.machineID
+                        )
+                        siteProxyCapable = browserAllowed
+                        tools.panel.applyToolRequest(
+                            request,
+                            paneId: paneID,
+                            hostId: hostID,
+                            agentName: agent?.name,
+                            allowBrowser: browserAllowed
+                        )
+                        onSaveMemory?()
+                    }
+                case .started, .other:
+                    break
+                }
+            }
+        } catch {
+            // Older servers that do not support these subscription types simply fall back to local extraction.
+        }
+    }
+
+    private func watchStartPageSites() async {
+        guard !isGuest, tools.panel.isStartPage, siteProxyCapable, !paneID.isEmpty else { return }
+        #if DEBUG
+        if SidePanelFixture.current != nil { return }
+        #endif
+        await tools.refreshRunningSites(client: client, paneID: paneID, machineID: agent?.machineID)
+        let stream = client.subscribeSiteListChanged(paneID: paneID)
+        do {
+            for try await line in stream {
+                if Task.isCancelled { break }
+                if case .listChanged = line {
+                    await tools.refreshRunningSites(client: client, paneID: paneID, machineID: agent?.machineID)
+                }
+            }
+        } catch {
+            // Older servers without `site.list_changed` keep the initial snapshot.
+        }
     }
 
     @ViewBuilder private var preview: some View {
         if let media = tools.inlineMedia, let player = tools.mediaPlayer {
             ChatMediaPreview(media: media, controller: player, isPlaybackAllowed: isPlaybackAllowed) {
-                select(.files)
+                tools.panel.openTool(.files)
+                onSaveMemory?()
             }
             .id(media.id)
         } else if let path = tools.path {
-            let isHTML = ChatPreviewKind.classify(path: path).showsBrowserBar
-            let isMediaAttachment = tools.attachment?.message.file.flatMap {
-                ChatMediaKind.classify(name: $0.name, mime: $0.mime)
-            } != nil
             VStack(spacing: 0) {
-                if !isMediaAttachment {
-                    openDocumentTabs(activePath: path, isHTML: isHTML)
-                }
                 if let version = tools.versions.first(where: { $0.id == tools.versionID }) {
                     if version.id != tools.versions.first?.id || tools.failure != nil {
                         Text("Saved preview · \(version.date.formatted())")
@@ -476,74 +1119,30 @@ struct ChatToolsPanel<Terminal: View>: View {
                 }
             }
         } else {
-            VStack(spacing: Space.stackMedium) {
-                Text("Tap a filename in chat to preview it here.").multilineTextAlignment(.center)
-                Button("Browse Gram files") { select(.files) }.buttonStyle(.plain)
-                    .padding(Space.stackLarge).gramGlass(Capsule())
-            }
-            .font(Typography.app(TypeStyle.PillName.size))
-            .padding(Space.screenInset)
-        }
-    }
-
-    /// Open-document tab strip (3C): filename tabs with 2pt active bottom underline,
-    /// plus the version history menu when a reloaded file has earlier snapshots.
-    private func openDocumentTabs(activePath: String, isHTML: Bool) -> some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(tools.openDocuments) { doc in
-                        let active = doc.id == tools.activeDocumentID
-                        Button { tools.selectDocument(doc.id) } label: {
-                            Text(doc.displayName)
-                                .font(Typography.app(TypeStyle.CardSubtitle.size, .medium))
-                                .foregroundStyle(active ? Palette.text : Palette.textDim)
-                                .lineLimit(1)
-                                .padding(.horizontal, 10)
-                                .frame(height: 32)
-                                .overlay(alignment: .bottom) {
-                                    Rectangle()
-                                        .fill(active ? Palette.text : .clear)
-                                        .frame(height: 2)
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(doc.path)
-                        .accessibilityAddTraits(active ? .isSelected : [])
-                        .accessibilityIdentifier(active && !isHTML ? "chat-preview-path" : "chat-preview-tab-" + doc.displayName)
-                    }
+            SidePanelStartPage(
+                files: resolvedFiles,
+                showHeadingInBody: !tools.panel.tabs.isEmpty,
+                isLoading: tools.loadingFiles,
+                onOpenFile: { file in
+                    tools.openChatFile(file)
+                    onSaveMemory?()
+                },
+                onOpenTool: { tool in
+                    tools.panel.openTool(tool)
+                    onSaveMemory?()
+                },
+                showsBrowser: siteProxyCapable,
+                onOpenBrowser: {
+                    tools.panel.openBrowser()
+                    onSaveMemory?()
+                },
+                sites: tools.runningSites,
+                onOpenSite: { site in
+                    tools.panel.openBrowser(site: site)
+                    onSaveMemory?()
                 }
-                .padding(.horizontal, 10)
-            }
-            if tools.versions.count > 1 || (tools.failure != nil && !tools.versions.isEmpty) {
-                Menu {
-                    ForEach(tools.versions) { version in
-                        Button {
-                            tools.versionID = version.id
-                        } label: {
-                            let title = version.date.formatted(date: .abbreviated, time: .standard)
-                            if tools.versionID == version.id { Label(title, systemImage: "checkmark") }
-                            else { Text(title) }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Palette.textDim)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Versions opened here")
-                .disabled(tools.loading)
-                .padding(.trailing, Space.stackSmall)
-            }
+            )
         }
-        .buttonStyle(.plain)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Palette.hairlineQuiet).frame(height: Size.hairline)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-preview-doctabs")
     }
 }
 
