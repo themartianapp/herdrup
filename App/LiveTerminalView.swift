@@ -812,6 +812,13 @@ struct LiveTerminalView: UIViewRepresentable {
         var shouldAllowBecomeFirstResponder: (() -> Bool)?
         var onDidBecomeFirstResponder: (() -> Void)?
         var onDidResignFirstResponder: (() -> Void)?
+        var onSelectionChanged: (() -> Void)?
+
+        override func selectionChanged(source: Terminal) {
+            super.selectionChanged(source: source)
+            onSelectionChanged?()
+        }
+
         /// Keeps the software keyboard down while this view is first responder: an empty
         /// input view takes the keyboard's place. A tap that may still become a double tap
         /// needs the responder for Copy, but not the keyboard, whose resize would clear the
@@ -1132,6 +1139,12 @@ struct LiveTerminalView: UIViewRepresentable {
         private var keyboardSweepDeadlineTask: Task<Void, Never>?
         /// The newest fit proposed during the sweep. Only this one is ever sent.
         private var deferredKeyboardTarget: (cols: Int, rows: Int)?
+        /// The tap that just moved the focus here may still become a double tap, or its word
+        /// is still selected. The keyboard over the reply field and the one over the terminal
+        /// can differ in height (iPad), so that tap also changes the row count, and SwiftTerm
+        /// clears the selection on every resize. The new grid waits in
+        /// `deferredKeyboardTarget` until the tap proves single or its selection ends.
+        private var tapHoldsGrid = false
         /// How much of the screen the software keyboard covered after the last keyboard
         /// notification. A notification that leaves it unchanged (focus moving between
         /// the terminal and the composer, an input-mode switch) cannot resize the pane.
@@ -1989,6 +2002,16 @@ struct LiveTerminalView: UIViewRepresentable {
                 self.focusSync.noteFocusRequested(at: CACurrentMediaTime())
                 self.onTerminalFocusRequest?()
             }
+            view.onSelectionChanged = { [weak self] in
+                guard self?.tapHoldsGrid == true else { return }
+                // Two rendered frames later, so the picture that covers the resize no longer
+                // shows the highlight that just went away.
+                Task { @MainActor in
+                    await DisplayFrame.next()
+                    await DisplayFrame.next()
+                    self?.releaseTapGrid()
+                }
+            }
             view.onDidResignFirstResponder = { [weak self] in
                 guard let self else { return }
                 self.view?.keyboardHeld = false
@@ -2488,6 +2511,7 @@ struct LiveTerminalView: UIViewRepresentable {
                 view.keyboardHeld = true
                 _ = view.becomeFirstResponder()
             } else {
+                if !view.isFirstResponder { tapHoldsGrid = true }
                 onTerminalFocusRequest?()
             }
             // Publishes because this recognizer has NO failure requirement, so it fires on tap 1
@@ -2526,6 +2550,7 @@ struct LiveTerminalView: UIViewRepresentable {
             // them: pub=clearTapEntry means the recognizer fired and something below refused,
             // pub=focusTap still means the recognizer itself never recognized.
             publishSelectionProbe("clearTapEntry(state=\(gr.state.rawValue) requires=\(clearTapRequirementCount))")
+            releaseTapGrid()   // the tap was single; with a word selected, clearing it releases
             guard !stopped, foreground, gr.state == .ended, let view else { return }
             // A double tap leaves the keyboard held, so a later tap that only stopped a scroll
             // gets here too; that one stays suppressed.
@@ -2806,6 +2831,7 @@ struct LiveTerminalView: UIViewRepresentable {
             view?.shouldAllowBecomeFirstResponder = nil
             view?.onDidBecomeFirstResponder = nil
             view?.onDidResignFirstResponder = nil
+            view?.onSelectionChanged = nil
             if let inputBox { MainActor.assumeIsolated { inputBox.detach(owner: inputBoxOwner) } }
             surface?.onGeometryWillChange = nil
             view?.terminalDelegate = nil    // stop further SwiftTerm callbacks (sizeChanged)
@@ -2829,6 +2855,7 @@ struct LiveTerminalView: UIViewRepresentable {
             keyboardSweepDeadlineTask?.cancel()
             keyboardSweepDeadlineTask = nil
             deferredKeyboardTarget = nil
+            tapHoldsGrid = false
             pendingHostInputFrameTask?.cancel()
             pendingHostInputFrameTask = nil
             pendingHostInputFrame = nil
@@ -3660,6 +3687,13 @@ struct LiveTerminalView: UIViewRepresentable {
                 noteKeyboardSweepProposal(cols: cols, rows: rows)
                 return
             }
+            if tapHoldsGrid {
+                // Another layout pass at the held size changes nothing; any other size is a
+                // different event, and the pane must follow it.
+                if let held = deferredKeyboardTarget, held.cols == cols, held.rows == rows { return }
+                tapHoldsGrid = false
+                deferredKeyboardTarget = nil
+            }
             let cell = cellPixels()
             let priorChange = desiredTargetChangedAt
             let target = TerminalGeometryTarget(cols: cols, rows: rows,
@@ -3710,6 +3744,8 @@ struct LiveTerminalView: UIViewRepresentable {
             let keyboardMoved = coveredHeight.map { abs($0 - keyboardCoveredHeight) >= 1 } ?? true
             if let coveredHeight { keyboardCoveredHeight = coveredHeight }
             guard !stopped, foreground else { return }
+            // A keyboard that moves once the word is selected is no longer that tap's doing.
+            if keyboardMoved, view?.hasActiveSelection == true { tapHoldsGrid = false }
             keyboardSweepActive = true
             // On iPhone the software keyboard is full-width and a keyboard that moves
             // always changes the pane's safe-area height. Anchor NOW, before the first
@@ -3800,6 +3836,11 @@ struct LiveTerminalView: UIViewRepresentable {
                 evaluatePresentationReveal()
                 return
             }
+            if tapHoldsGrid, target.cols == view?.getTerminal().cols {
+                // The old grid stays live meanwhile: a cover would hide the word and new output.
+                finishPresentation()
+                return
+            }
             deferredKeyboardTarget = nil
             requestGeometry(cols: target.cols, rows: target.rows)
             // ALWAYS re-evaluate, even though `requestGeometry` usually does: it returns
@@ -3807,6 +3848,16 @@ struct LiveTerminalView: UIViewRepresentable {
             // return is exactly the case where a reveal deferred during the sweep has
             // nothing left to wake it.
             evaluatePresentationReveal()
+        }
+
+        /// Sends the grid `tapHoldsGrid` kept back, once no selection needs the old one.
+        private func releaseTapGrid() {
+            guard tapHoldsGrid, view?.hasActiveSelection != true else { return }
+            tapHoldsGrid = false
+            // A sweep still running commits it at its own end.
+            guard !keyboardSweepActive, let target = deferredKeyboardTarget else { return }
+            deferredKeyboardTarget = nil
+            requestGeometry(cols: target.cols, rows: target.rows)
         }
 
         /// The single serialized drain. At most one `set_pty_size` in flight, and a

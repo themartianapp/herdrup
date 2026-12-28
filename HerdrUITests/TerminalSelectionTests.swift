@@ -731,6 +731,8 @@ final class TerminalSelectionTests: TerminalInteractionTestCase {
     /// A pane that mounts while the reply field's keyboard is up (a refresh, a switch from
     /// Chat) knows it: a double tap keeps the keyboard up and its word selected (#1592).
     /// The pane used to take the keyboard for down, and put it away on the first tap.
+    /// On iPad the focus move also changes the pane's height; the new rows wait for the
+    /// selection to end.
     func testDoubleTapOnAPaneMountedUnderTheKeyboardKeepsBoth() throws {
         launch("resize")
         command("natural") { $0["naturalFit"] as? Bool == true }
@@ -741,17 +743,37 @@ final class TerminalSelectionTests: TerminalInteractionTestCase {
         wait { $0["opens"] as? Int == 2 && $0["covered"] as? Bool == false && $0["top"] != nil }
         settled()
         XCTAssertTrue(app.keyboards.element.exists, "premise: a refresh leaves the keyboard up")
+        let rowHeight = terminal.frame.height / CGFloat(try XCTUnwrap(probe()["rows"] as? Int))
 
-        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.07, dy: 0.30)).doubleTap()
+        // Inside a word on iPhone and iPad: column 9, the space after RECORDnnn, is what a
+        // smaller fraction hits on the wider iPad grid.
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.30)).doubleTap()
         let selection = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == %@ AND label BEGINSWITH %@", "terminal-selection-probe", "sel=1")).firstMatch
         let selected = selection.exists(within: 10)
         attach("double-tap-under-the-keyboard")
         XCTAssertTrue(app.keyboards.element.exists, "a double tap must not put the keyboard away")
         XCTAssertTrue(selected, "the double tap selected nothing")
+        XCTAssertGreaterThan(value(of: "len", in: selection.label) ?? 0, 1,
+                             "the double tap missed its word. probe[\(selection.label)]")
         let lost = poll(3, every: 0.25) { tealPixelCount(terminal.screenshot()) < 60 }
         XCTAssertFalse(lost, "the selected word lost its highlight. Receipt: \(probe())")
         XCTAssertTrue(app.keyboards.element.exists, "the keyboard must stay up")
+
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.75)).tap()
+        XCTAssertTrue(poll(5, every: 0.25) { tealPixelCount(terminal.screenshot()) < 20 },
+                      "a single tap clears the selection")
+        let height = terminal.frame.height
+        wait {
+            guard let rows = $0["rows"] as? Int, rows == $0["commitRows"] as? Int else { return false }
+            let unused = height - CGFloat(rows) * rowHeight
+            return unused < rowHeight && unused > -rowHeight && $0["covered"] as? Bool == false
+        }
+        XCTAssertTrue(app.keyboards.element.exists, "a single tap keeps the keyboard up")
+        let sent = probe()["input"] as? String
+        app.typeText("k")
+        wait { $0["input"] as? String != sent }
+        attach("single-tap-under-the-keyboard")
     }
 
     /// Pull an integer field out of the probe label, e.g. `ydisp=176` -> 176.
