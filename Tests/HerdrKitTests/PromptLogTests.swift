@@ -553,6 +553,38 @@ final class PromptLogTests: XCTestCase {
         XCTAssertEqual(reads.emptyText(for: machines), "Loading…")
     }
 
+    /// herdrup#1596: a failed `machine.status` may hide a saved machine, so it is not "no prompts".
+    func testUnreadSavedMachinesAreAFailureNotNoPrompts() {
+        let machines = [GuestMachine(alias: nil, label: "studio"), GuestMachine(alias: "pi", label: "pi")]
+        var reads = PromptLogReads()
+        reads.recordSavedMachines(answered: false)
+        reads.record(alias: nil, answered: true)
+        reads.record(alias: "pi", answered: true)
+        XCTAssertEqual(reads.emptyText(for: machines), "Couldn't load prompts")
+        reads.record(alias: "pi", answered: false)
+        XCTAssertEqual(reads.failureNote(for: machines), "Couldn't load prompts: pi")
+
+        // A server that stops and starts offering prompt history has not named them since.
+        reads.reset()
+        XCTAssertEqual(reads.failureNote(for: machines), "Couldn't load prompts")
+
+        reads.recordSavedMachines(answered: true)
+        XCTAssertEqual(reads.emptyText(for: machines), "Loading…")
+        reads.record(alias: nil, answered: true)
+        reads.record(alias: "pi", answered: true)
+        XCTAssertEqual(reads.emptyText(for: machines), "No recent prompts")
+    }
+
+    /// herdrup#1595: a failure on opening the sheet must not wait out the unsupported mark.
+    func testAFailedReprobeIsAskedAgainByTheNextPoll() {
+        var filter = PromptLogPeerFilter(reprobeInterval: 600)
+        filter.recordUnsupported(alias: "pi", at: 0)
+        filter.recordUnsupported(alias: "air", at: 0)
+        filter.recordFailed(alias: "pi")
+        XCTAssertTrue(filter.shouldQuery(alias: "pi", now: 30))
+        XCTAssertFalse(filter.shouldQuery(alias: "air", now: 30))
+    }
+
     func testPeerFilterSkipsUnsupportedPeersAndLimitsLocalRefresh() {
         var filter = PromptLogPeerFilter(reprobeInterval: 600)
         let t0: TimeInterval = 10_000

@@ -2468,7 +2468,6 @@ struct TerminalHomeView: View {
     /// Session-scoped prompt history store; observed only by the clock button and its sheet.
     @State private var promptLog = PromptLogStore()
     @AppStorage(PromptLogPreference.includeGuestsKey) private var promptLogIncludeGuests = false
-    @State private var promptLogSavedMachines: [SavedMachineStatus] = []
     /// Gram's Inbox/Saved selection, owned HERE rather than inside `GramView` because on regular
     /// width the selector is rendered in the split view's sidebar — a sibling column of the page
     /// it drives. Shared by both layouts, so the phone's header toggle and the sidebar rows read
@@ -3863,13 +3862,11 @@ struct TerminalHomeView: View {
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
         .task(id: scenePhase != .background) {
             guard scenePhase != .background else { return }
-            if let saved = try? await client.machineStatuses() {
-                promptLogSavedMachines = saved
-            }
+            await promptLog.readSavedMachines(client: client)
             await refreshPromptLog()
             // A failed capability ping is not a "no": the live loop's backstop asks again.
             guard promptLog.maySupport, !Task.isCancelled else { return }
-            await promptLog.runLiveLoop(client: client)
+            await promptLog.runLiveLoop(client: client) { promptLogMachines() }
         }
         .onChange(of: promptLogIncludeGuests) { _, includeGuests in
             Task {
@@ -4444,7 +4441,7 @@ struct TerminalHomeView: View {
     private func promptLogMachines() -> [GuestMachine] {
         GuestMachine.directory(
             localLabel: host.isEmpty ? "This machine" : host,
-            savedMachines: promptLogSavedMachines,
+            savedMachines: promptLog.savedMachines,
             agentPeers: PeerSummary.peerSummaries(from: agents)
         )
     }
@@ -13320,6 +13317,9 @@ struct MockTransport: HerdrTransport {
         if requestLine.contains("gram.delete") { return MockWireFixtures.gramOk }
         if requestLine.contains("agent.prompt") { return Self.agentPrompted }
         if requestLine.contains("pane.set_pty_size") { return MockWireFixtures.panePtySize }
+        if requestLine.contains(#""method":"machine.status""#) {
+            return #"{"id":"mock","result":{"type":"machine_status","machines":{}}}"#
+        }
         return #"{"id":"mock","result":{}}"#
     }
 
