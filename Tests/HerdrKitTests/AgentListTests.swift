@@ -604,6 +604,14 @@ final class AgentListTests: XCTestCase {
         XCTAssertTrue(list.isQuiet)
     }
 
+    func testOnlyASingleIdleAgentCountsAsOneIdleAgent() throws {
+        let idle = try agent(pane: "p1", status: "idle")
+        XCTAssertTrue(AgentList(agents: [idle]).isOneIdleAgent)
+        XCTAssertFalse(AgentList(agents: []).isOneIdleAgent)
+        XCTAssertFalse(AgentList(agents: [idle, try agent(pane: "p2", status: "idle")]).isOneIdleAgent)
+        XCTAssertFalse(AgentList(agents: [try agent(pane: "p1", status: "working")]).isOneIdleAgent)
+    }
+
     /// The unrecognised group must never start collapsed — sorting it high is
     /// pointless if the section is shut by default.
     func testOnlyTheIdleGroupStartsCollapsed() {

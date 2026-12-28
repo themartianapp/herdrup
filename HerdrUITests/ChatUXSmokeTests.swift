@@ -23,7 +23,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let agent = app.staticTexts["herdr-app"].firstMatch
         if !agent.exists {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
-            if idle.exists(within: 5) { idle.tap() }
+            if idle.exists(within: 5) { idle.tapToExpand() }
         }
         XCTAssertTrue(agent.exists(within: 12), app.debugDescription)
         agent.tap()
@@ -311,7 +311,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let row = app.staticTexts[name].firstMatch
         if !row.exists(within: 3) {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
-            if idle.exists(within: 3) { idle.tap() }
+            if idle.exists(within: 3) { idle.tapToExpand() }
         }
         XCTAssertTrue(row.exists(within: 8), "Expected agent \(name) in list:\n\(app.debugDescription)")
         row.tap()
@@ -639,6 +639,40 @@ final class ChatUXSmokeTests: XCTestCase {
         alert.buttons["Retry"].tap()
         XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == "Draft Recovered words press enter" })
         record(app, "Dictation - recovered", fullScreen: true)
+    }
+
+    /// A cloud recording that runs into the two-minute limit still types what it heard, and says
+    /// that the rest is missing.
+    func testDictationStoppedAtTheLimitKeepsTheTextAndSaysSo() {
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1",
+                                       "HERDR_DICTATION_LIMIT": "Check the latest build"])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(field.exists(within: 10))
+        field.tap()
+        field.typeText("Draft")
+        app.buttons.matching(identifier: "composer-dictation").firstMatch.tap()
+        let alert = app.alerts["Dictation"]
+        XCTAssertTrue(alert.staticTexts["Recording stopped at the two-minute limit."].exists(within: 15))
+        XCTAssertFalse(alert.buttons["Retry"].exists, "the text arrived, so there is nothing to retry")
+        record(app, "Dictation - two-minute limit", fullScreen: true)
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == "Draft Check the latest build" })
+    }
+
+    /// The same limit in a dictation the voice shortcut started: its command still runs, and the
+    /// island says that recording stopped, without an alert over the composer.
+    func testVoiceShortcutDictationStoppedAtTheLimitStillSends() {
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1",
+                                       "HERDR_DICTATION_LIMIT": "Check the latest build press enter"])
+        XCTAssertTrue(app.textViews["terminal-reply-input"].exists(within: 10))
+        app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [.command, .shift])
+        let notice = app.staticTexts["voice-command-notice"].firstMatch
+        XCTAssertTrue(notice.exists(within: 15))
+        XCTAssertEqual(notice.label, "Recording stopped at the two-minute limit.")
+        XCTAssertFalse(app.alerts["Dictation"].exists)
+        let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Check the latest build"))
+        XCTAssertTrue(sent.firstMatch.exists(within: 10), "\"press enter\" should still send the message")
+        record(app, "Dictation - two-minute limit, voice shortcut", fullScreen: true)
     }
 
     func testGrowingDraftLeavesTheLastLineReachable() {
@@ -1031,7 +1065,7 @@ final class ChatUXSmokeTests: XCTestCase {
         // while the chat follows its tail that moves every line up between a frame read and
         // the screenshot (iPad run 41642629325 job 126092602640: chat open at 17.6 s, the
         // line read as bare background, 0.068, at 50.6 s).
-        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1"])
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1", "HERDR_MOCK_CHAT_SHOW_DETAILS": "1"])
         let header = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
                                                       "chat-thought", "Check the table")).firstMatch
         XCTAssertTrue(header.exists(within: 10), app.debugDescription)
@@ -1398,7 +1432,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let accent: UInt32 = 0xBB9AF7, codeText: UInt32 = 0xA9B1D6, codeBackground: UInt32 = 0x16161E
         let string: UInt32 = 0x9ECE6A, comment: UInt32 = 0x51597D, function: UInt32 = 0x7AA2F7
         let number: UInt32 = 0xFF9E64, type: UInt32 = 0x0DB9D7
-        let app = launch(longSession: true, environment: ["HERDR_CHAT_UX_COLOURS": "1"])
+        let app = launch(longSession: true, environment: ["HERDR_CHAT_UX_COLOURS": "1", "HERDR_MOCK_CHAT_SHOW_DETAILS": "1"])
         let heading = app.staticTexts["Why the list jumps"]
         XCTAssertTrue(heading.exists(within: 12), app.debugDescription)
         bringIntoView(heading, in: app, "the heading")

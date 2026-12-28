@@ -40,6 +40,10 @@ final class ServerUpdateModel {
     private(set) var runningVersion: String?
     private(set) var capabilities: ServerCapabilities?
     private(set) var capabilitiesKnown = false
+    /// True when the connected daemon is ordinary `herdrdev/herdr` (no `gram.list` / fork
+    /// features). Suppresses the `tooOld` update card and Settings badge; Machines shows
+    /// one quiet link instead.
+    var ordinaryHerdr = false
     private(set) var check: ServerUpdateCheckState = .unknown
     private(set) var flow: ServerUpdateFlow = .idle
     /// The server's last attempt when it is a `restart_later` download, as of the last refresh.
@@ -75,7 +79,8 @@ final class ServerUpdateModel {
 
     var card: ServerUpdateCard {
         ServerUpdateCard.make(capabilities: capabilities, capabilitiesKnown: capabilitiesKnown, check: check,
-                              flow: flow, pendingRestart: pendingRestart, missingBefore: missingBefore)
+                              flow: flow, pendingRestart: pendingRestart, missingBefore: missingBefore,
+                              ordinaryHerdr: ordinaryHerdr)
     }
 
     var showsBadge: Bool { card.showsBadge(seen: seenKey) }
@@ -128,6 +133,9 @@ final class ServerUpdateModel {
             runningVersion = pong.version
             capabilities = pong.capabilities
             capabilitiesKnown = true
+            if pong.capabilities?.indicatesFork == true {
+                ordinaryHerdr = false
+            }
         } catch {
             return false
         }

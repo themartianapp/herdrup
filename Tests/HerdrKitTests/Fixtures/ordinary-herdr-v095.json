@@ -1,0 +1,17 @@
+{
+  "source": "herdrdev/herdr v0.9.5 official Linux release binary (invented names, paths and IDs)",
+  "api_bridge_stderr": "unknown command: api-bridge\nrun 'herdr --help' for usage\n",
+  "api_bridge_exit_code": 2,
+  "remote_bridge_daemon_down_stderr": "Error: Custom { kind: NotFound, error: \"failed to connect to remote Herdr API socket /var/tmp/demo/herdr.sock: No such file or directory (os error 2)\" }\n",
+  "remote_bridge_daemon_down_exit_code": 1,
+  "ping": "{\"id\":\"1\",\"result\":{\"type\":\"pong\",\"version\":\"0.9.5\",\"protocol\":22,\"capabilities\":{\"live_handoff\":true,\"detached_server_daemon\":false,\"endpoint_protocol_generation\":1,\"surface_interest\":true,\"health_check\":true,\"ssh_agent_registration\":true}}}",
+  "ping_after_fork_update": "{\"id\":\"2\",\"result\":{\"type\":\"pong\",\"version\":\"0.9.5-preview.2026-12-27-abcdef123456\",\"protocol\":22,\"capabilities\":{\"live_handoff\":true,\"api_bridge_multi\":true,\"events_v2\":true,\"pane_input_stream\":true,\"agent_transcript\":true,\"server_update\":true}}}",
+  "agent_list": "{\"id\":\"3\",\"result\":{\"type\":\"agent_list\",\"agents\":[{\"terminal_id\":\"term_demo_0001\",\"agent\":\"claude\",\"name\":\"notes-helper\",\"agent_status\":\"idle\",\"workspace_id\":\"w1\",\"tab_id\":\"w1:t1\",\"pane_id\":\"w1:p1\",\"focused\":true,\"state_change_seq\":1,\"cwd\":\"/Users/alex/projects/notes\",\"foreground_cwd\":\"/Users/alex/projects/notes\",\"revision\":1}]}}",
+  "pane_list": "{\"id\":\"4\",\"result\":{\"type\":\"pane_list\",\"panes\":[{\"pane_id\":\"w1:p1\",\"terminal_id\":\"term_demo_0001\",\"workspace_id\":\"w1\",\"tab_id\":\"w1:t1\",\"focused\":true,\"cwd\":\"/Users/alex/projects/notes\",\"foreground_cwd\":\"/Users/alex/projects/notes\",\"agent_status\":\"idle\",\"scroll\":{\"offset_from_bottom\":0,\"max_offset_from_bottom\":0,\"viewport_rows\":40},\"revision\":1}]}}",
+  "pane_read": "{\"id\":\"5\",\"result\":{\"type\":\"pane_read\",\"read\":{\"pane_id\":\"w1:p1\",\"workspace_id\":\"w1\",\"tab_id\":\"w1:t1\",\"source\":\"recent\",\"format\":\"ansi\",\"text\":\"echo hello_ordinary\\nhello_ordinary\",\"revision\":1,\"truncated\":false}}}",
+  "pane_send_text": "{\"id\":\"6\",\"result\":{\"type\":\"ok\"}}",
+  "pane_stream_error": "{\"id\":\"7\",\"error\":{\"code\":\"invalid_request\",\"message\":\"invalid request: unknown variant `pane.stream`, expected one of `ping`, `agent.list`, `pane.list`, `pane.read`, `pane.send_text`, `pane.send_keys` at line 1 column 59\"}}",
+  "gram_list_error": "{\"id\":\"8\",\"error\":{\"code\":\"invalid_request\",\"message\":\"invalid request: unknown variant `gram.list`, expected one of `ping`, `agent.list`, `pane.list`, `pane.read`, `pane.send_text`, `pane.send_keys` at line 1 column 53\"}}",
+  "agent_transcript_error": "{\"id\":\"9\",\"error\":{\"code\":\"invalid_request\",\"message\":\"invalid request: unknown variant `agent.transcript`, expected one of `ping`, `agent.list`, `pane.list`, `pane.read`, `pane.send_text`, `pane.send_keys` at line 1 column 63\"}}",
+  "server_update_check_error": "{\"id\":\"10\",\"error\":{\"code\":\"invalid_request\",\"message\":\"invalid request: unknown variant `server.update_check`, expected one of `ping`, `agent.list`, `pane.list`, `pane.read`, `pane.send_text`, `pane.send_keys` at line 1 column 67\"}}"
+}

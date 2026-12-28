@@ -82,8 +82,8 @@ final class InAppGuestShellTests: InAppTestCase {
 
         assertHolds(await waitUntilGone(id: "guest-home-title", timeout: 5),
                       "leaving should close guest home")
-        assertFound(await waitForLabel("Scan pairing code", timeout: 5),
-                        "with no machines left the phone should be back on onboarding")
+        assertFound(await waitForID("connect-your-computer", timeout: 5),
+                    "with no machines left the phone should be back on the first screen")
         XCTAssertNil(node(id: "shared-machine-row"), "the share should be gone")
     }
 }
