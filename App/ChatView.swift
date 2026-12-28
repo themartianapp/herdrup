@@ -1399,7 +1399,7 @@ extension View {
 
 /// A presentation around the pane covers it, handed down by the views that own it, each ORing
 /// its own into what it received: `RootView` (an invite or a pairing code) and then
-/// `TerminalHomeView` (the New agent or Gestures sheet, the fork notice, a roster sheet or
+/// `TerminalHomeView` (the New agent or Gestures sheet, a roster sheet or
 /// dialog). The pane reads its own presenters' reports (`ChatCoveredKey`), but no preference
 /// reaches it from above.
 private struct ChatCoveredAboveKey: EnvironmentKey {

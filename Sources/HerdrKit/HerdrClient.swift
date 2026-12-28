@@ -663,6 +663,37 @@ public actor HerdrClient {
         return try await call("agent.read", params, as: PaneReadResult.self).read
     }
 
+    struct PaneReadParams: Encodable {
+        let paneID: String
+        let source: ReadSource
+        let format: ReadFormat
+        let lines: UInt32?
+
+        enum CodingKeys: String, CodingKey {
+            case paneID = "pane_id"
+            case source, format, lines
+        }
+    }
+
+    /// Reads any pane (`pane.read`, works for both agent panes and plain shells, including
+    /// on ordinary `herdrdev/herdr` v0.9.5).
+    public func paneRead(
+        pane: String,
+        source: ReadSource = .recent,
+        format: ReadFormat = .ansi,
+        lines: UInt32? = nil
+    ) async throws -> PaneRead {
+        if format == .ansi && source == .detection {
+            throw APIError(
+                code: "herdrkit_invalid_read",
+                message: "source=detection ignores format=ansi and returns plain text; "
+                    + "use .visible or .recent for styled output"
+            )
+        }
+        let params = PaneReadParams(paneID: pane, source: source, format: format, lines: lines)
+        return try await call("pane.read", params, as: PaneReadResult.self).read
+    }
+
     struct PromptParams: Encodable {
         let target: String
         let text: String

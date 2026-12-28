@@ -189,6 +189,7 @@ struct PaneKeepAliveContainer: View {
     /// run its own `EdgeSwipeBack`. A plain value compared by `PaneKeepAliveSlot`, never an
     /// environment value: this container is rebuilt on every keyboard frame.
     var sidebarOwnsLeadingEdge = false
+    var ordinaryHerdr = false
 
     var body: some View {
         ZStack {
@@ -209,7 +210,8 @@ struct PaneKeepAliveContainer: View {
                     sessionTerminals: sessionTerminals,
                     agentGroups: agentGroups,
                     toolsMachineScope: toolsMachineScope,
-                    sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
+                    sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge,
+                    ordinaryHerdr: ordinaryHerdr)
                     .equatable()
                     // STABLE identity — the pane id, NEVER a swipe-varying `currentID`. So a
                     // swipe or an LRU reorder flips visibility without giving the subtree a new
@@ -272,6 +274,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
     let agentGroups: AgentGroupsStore?
     let toolsMachineScope: String
     let sidebarOwnsLeadingEdge: Bool
+    let ordinaryHerdr: Bool
 
     var body: some View {
         TerminalPaneContent(
@@ -289,7 +292,8 @@ private struct PaneKeepAliveSlot: View, Equatable {
             sessionTerminals: sessionTerminals,
             agentGroups: agentGroups,
             toolsMachineScope: toolsMachineScope,
-            sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge)
+            sidebarOwnsLeadingEdge: sidebarOwnsLeadingEdge,
+            ordinaryHerdr: ordinaryHerdr)
     }
 
     nonisolated static func == (lhs: PaneKeepAliveSlot, rhs: PaneKeepAliveSlot) -> Bool {
@@ -308,6 +312,7 @@ private struct PaneKeepAliveSlot: View, Equatable {
                 && lhs.agentGroups === rhs.agentGroups
                 && lhs.toolsMachineScope == rhs.toolsMachineScope
                 && lhs.sidebarOwnsLeadingEdge == rhs.sidebarOwnsLeadingEdge
+                && lhs.ordinaryHerdr == rhs.ordinaryHerdr
         }
     }
 }

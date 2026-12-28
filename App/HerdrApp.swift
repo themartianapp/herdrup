@@ -606,8 +606,6 @@ struct RootView: View {
                 Palette.ground.ignoresSafeArea()
                 PairingCommandGuidance().padding(24)
             }
-        case .forkNotice:
-            ForkNoticeView(onDismiss: {})
         case .list:
             if mockDisconnected {
                 ConnectView { _ in mockDisconnected = false }
@@ -646,6 +644,9 @@ struct RootView: View {
             TerminalHomeView(client: HerdrClient(transport: ServerUpdateMockTransport()), onDisconnect: {},
                              host: ServerUpdateMock.host, onTrustHostKey: { _ in false },
                              livePaneIDs: MockWireFixtures.demoLivePaneIDs)
+        case .ordinaryHerdr:
+            TerminalHomeView(client: HerdrClient(transport: OrdinaryHerdrMockTransport()), onDisconnect: {},
+                             host: OrdinaryHerdrMock.host, onTrustHostKey: { _ in false })
         case .desktopReference:
             // Herdrup Desktop's reference screenshots (herdrup-desktop#16): no animation, so
             // every capture of a state is the same picture. See DesktopReferenceMock.
@@ -2691,15 +2692,12 @@ struct TerminalHomeView: View {
         return true
         #endif
     }
-    /// Shown once per connect when the daemon lacks the fork features (probe ==
-    /// .notFork). Advisory, dismissable — the base daemon still lists/controls agents.
-    @State private var showForkNotice = false
-    /// Set when the probe returns .notFork WHILE a cover (e.g. the first-run gestures
-    /// sheet) is up — draining it from the sheet's onDismiss serializes the notice
-    /// with `activeCover`, so the two presentations are never armed at once.
-    @State private var pendingForkNotice = false
-    /// A presentation of this home is up (`coversChat`: its sheets, the fork notice, a roster
-    /// dialog, the section bar's prompt history), so the pane under it shows no reply as seen;
+    /// True when the connected daemon is ordinary `herdrdev/herdr` (`probeFork() == .notFork`).
+    /// No full-screen notice is shown; fork-only tabs, settings and menu actions stay hidden,
+    /// and Settings › Machines offers a single quiet link to the HerdrUp version.
+    @State private var isOrdinaryHerdr = false
+    /// A presentation of this home is up (`coversChat`: its sheets, a roster dialog,
+    /// the section bar's prompt history), so the pane under it shows no reply as seen;
     /// ORed into the `chatCoveredAbove` it receives (`RootView`'s) and handed down.
     @State private var panesCovered = false
 
@@ -2960,15 +2958,15 @@ struct TerminalHomeView: View {
                       initialReply: "", siblings: siblings))
     }
 
+    private var visibleTabs: [HomeTab] {
+        isOrdinaryHerdr ? [.agents, .settings] : HomeTab.allCases
+    }
+
     /// A tapped gram push selects the Gram tab. Like `applyDeepLink`, it is consumed on
     /// the onChange path (app already up) AND post-load (a cold-launch tap set the flag
     /// before this view existed). Leaving it armed lets a later trigger re-invoke it.
     private func openGramIfPending() {
-        guard !isDemo else { return }
-        guard push.pendingGram else { return }
-        // The fork notice (a fullScreenCover) is up: don't switch under it; its
-        // onDismiss re-invokes this once it's gone.
-        if showForkNotice { return }
+        guard !isDemo, push.pendingGram, !isOrdinaryHerdr else { return }
         // A modal sheet is up, OR a spawned pane is queued to open: DEFER, do not
         // consume. Consuming here would dismiss the sheet out from under the user (e.g.
         // mid new-agent entry) and swallow the tap. Leave the push armed; the sheet's
@@ -3417,7 +3415,8 @@ struct TerminalHomeView: View {
                             toolsMachineScope: toolsMachineScope,
                             // While the sidebar floats over the pane, its leading pull strip owns
                             // the window's left edge, so the front pane must not also run EdgeSwipeBack.
-                            sidebarOwnsLeadingEdge: hSizeClass == .regular && sidebarOverlays)
+                            sidebarOwnsLeadingEdge: hSizeClass == .regular && sidebarOverlays,
+                            ordinaryHerdr: isOrdinaryHerdr)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -3432,21 +3431,23 @@ struct TerminalHomeView: View {
                     .tabItem { Label(HomeTab.agents.label, systemImage: HomeTab.agents.icon) }
                     .toolbar(hSizeClass == .regular || frontID != nil ? .hidden : .visible, for: .tabBar)
 
-                    GramView(client: client, unread: gramUnread,
-                             showingSaved: $gramShowingSaved,
-                             refreshToken: gramRefreshToken,
-                             readAllToken: gramReadAllToken,
-                             searchText: $gramSearch,
-                             newestToken: gramNewestToken,
-                             roster: orderedSiblings,
-                             promptLog: promptLog,
-                             promptLogOpener: promptLogOpener,
-                             isTabActive: selectedTab == .gram)
-                        .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
-                        .tag(HomeTab.gram)
-                        .tabItem { Label(HomeTab.gram.label, systemImage: HomeTab.gram.icon) }
-                        .modifier(GramUnreadBadge(unread: gramUnread))
-                        .toolbar(hSizeClass == .regular ? .hidden : .visible, for: .tabBar)
+                    if !isOrdinaryHerdr {
+                        GramView(client: client, unread: gramUnread,
+                                 showingSaved: $gramShowingSaved,
+                                 refreshToken: gramRefreshToken,
+                                 readAllToken: gramReadAllToken,
+                                 searchText: $gramSearch,
+                                 newestToken: gramNewestToken,
+                                 roster: orderedSiblings,
+                                 promptLog: promptLog,
+                                 promptLogOpener: promptLogOpener,
+                                 isTabActive: selectedTab == .gram)
+                            .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
+                            .tag(HomeTab.gram)
+                            .tabItem { Label(HomeTab.gram.label, systemImage: HomeTab.gram.icon) }
+                            .modifier(GramUnreadBadge(unread: gramUnread))
+                            .toolbar(hSizeClass == .regular ? .hidden : .visible, for: .tabBar)
+                    }
 
                     SettingsView(
                         mode: .owner(client),
@@ -3459,7 +3460,8 @@ struct TerminalHomeView: View {
                         routeRequest: settingsRoute,
                         serverUpdate: serverUpdate,
                         promptLog: promptLog,
-                        promptLogOpener: promptLogOpener)
+                        promptLogOpener: promptLogOpener,
+                        ordinaryHerdr: isOrdinaryHerdr)
                         .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
                         .tag(HomeTab.settings)
                         .badge(settingsBadge)
@@ -3517,7 +3519,8 @@ struct TerminalHomeView: View {
             sidebarSelection: Binding(get: { settingsAnchor }, set: {
                 settingsAnchor = $0
                 setSidebarOverlay(false)
-            }))
+            }),
+            ordinaryHerdr: isOrdinaryHerdr)
     }
 
     /// Gram's sidebar column, as the design draws it: the shared section bar (Back, the small
@@ -3709,7 +3712,7 @@ struct TerminalHomeView: View {
     private var sidebarTabBar: some View {
         GramUnreadContent(unread: gramUnread) { count in
             HStack(spacing: 0) {
-                ForEach(HomeTab.allCases, id: \.self) { tab in
+                ForEach(visibleTabs, id: \.self) { tab in
                     sidebarTabItem(tab, badge: tabBadgeCount(for: tab, gram: count))
                 }
             }
@@ -3939,7 +3942,7 @@ struct TerminalHomeView: View {
         // TabView re-runs a tab's .task / .onAppear every time that tab re-appears, so
         // keeping these here fires load / fork-probe / first-run / deep-links ONCE per
         // connect (this view is .id(session)-scoped) rather than on every tab switch —
-        // which otherwise re-showed the fork notice and cancelled an in-flight load.
+        // which otherwise probed again and cancelled an in-flight load.
         //
         // Load the agent list on connect, then keep it LIVE with a periodic refresh.
         // Without the poll the list was fetched only once per connect (plus after a
@@ -4033,14 +4036,16 @@ struct TerminalHomeView: View {
             guard !isDemo else { return }
             LiveActivityController.shared.update(LiveActivityController.state(from: list))
         }
-        // If the daemon lacks the fork features, surface the advisory notice. Only a
-        // DEFINITIVE not-fork flips it — network/other errors stay quiet (see
-        // probeFork). If a cover is already up (e.g. the first-run gestures sheet the
-        // onAppear below opens), DEFER — the sheet's onDismiss drains it.
+        // Detect ordinary `herdrdev/herdr` quietly: no full-screen notice. What ordinary
+        // herdr lacks stays hidden, and Settings › Machines offers a single quiet link.
         .task {
             guard !isDemo else { return }
-            guard await client.probeFork() == .notFork else { return }
-            if activeCover == nil { showForkNotice = true } else { pendingForkNotice = true }
+            let ordinary = await client.probeFork() == .notFork
+            isOrdinaryHerdr = ordinary
+            serverUpdate?.ordinaryHerdr = ordinary
+            if ordinary && selectedTab == .gram {
+                selectedTab = .agents
+            }
         }
         .onAppear {
             guard !isDemo else { return }
@@ -4129,12 +4134,6 @@ struct TerminalHomeView: View {
             } else {
                 openGramIfPending()
             }
-            // A fork notice deferred behind this sheet fires now — but only if nothing
-            // else claimed the foreground, so the fullScreenCover never races the sheet.
-            if pendingForkNotice && activeCover == nil {
-                pendingForkNotice = false
-                showForkNotice = true
-            }
         }) { cover in
             Group {
                 switch cover {
@@ -4157,17 +4156,7 @@ struct TerminalHomeView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
-        // Advisory full-screen notice when the daemon lacks the fork features.
-        // Dismissable — it never blocks basic use. onDismiss drains anything that
-        // arrived WHILE it was up (a gram push / pane deep-link deferred against it),
-        // so those never armed a competing presentation over the cover.
-        .fullScreenCover(isPresented: $showForkNotice, onDismiss: {
-            openGramIfPending()
-            applyDeepLink()
-        }) {
-            ForkNoticeView(onDismiss: { showForkNotice = false })
-        }
-        .coversChat(activeCover != nil || showForkNotice)
+        .coversChat(activeCover != nil)
         .onChange(of: agents, initial: true) { _, roster in
             avatars.client = client
             avatars.update(agents: roster)
@@ -4199,18 +4188,23 @@ struct TerminalHomeView: View {
     private func attachServerUpdate() {
         let key = "\(hostKey)#\(session ?? "")"
         #if DEBUG
-        // Screenshot fixtures are drawn without the card, except the update mock's.
+        // Screenshot fixtures are drawn without the card, except the update and ordinary-herdr mocks.
         if let mock = ScreenshotMock.mode {
-            guard mock == .serverUpdate else { return }
+            guard mock == .serverUpdate || mock == .ordinaryHerdr else { return }
             if serverUpdate == nil { ServerUpdateModel.reset(host: key) }
             let model = ServerUpdateModel.forHost(key, displayName: host)
-            model.follower = ServerUpdateMock.follower
+            if mock == .serverUpdate {
+                model.follower = ServerUpdateMock.follower
+            } else {
+                model.ordinaryHerdr = isOrdinaryHerdr
+            }
             serverUpdate = model
             model.attach(client: client)
             return
         }
         #endif
         let model = ServerUpdateModel.forHost(key, displayName: host)
+        model.ordinaryHerdr = isOrdinaryHerdr
         serverUpdate = model
         model.attach(client: client)
     }
@@ -5618,8 +5612,10 @@ struct TerminalHomeView: View {
             // Restart = close the agent's session and reopen it with
             // --resume in place (keeps the pane). It interrupts a busy
             // agent's turn, so it routes through a confirmation.
-            StableMenuItem("Restart agent", systemImage: "arrow.clockwise") {
-                restartCandidate = row
+            if !isOrdinaryHerdr {
+                StableMenuItem("Restart agent", systemImage: "arrow.clockwise") {
+                    restartCandidate = row
+                }
             }
             // The Topics switch (owner only: guests have no agents list), for omp agents on a
             // daemon with `agent_topics_switch`. It restarts the agent, so it confirms first; a
@@ -5703,8 +5699,10 @@ struct TerminalHomeView: View {
             // resumed later (`agent.archive`, issue #173). It confirms first
             // (`archiveCandidate`); the daemon REJECTS archiving a mid-turn agent
             // unless forced, so a working agent surfaces that error.
-            StableMenuItem("Archive", systemImage: "archivebox") {
-                archiveCandidate = row
+            if !isOrdinaryHerdr {
+                StableMenuItem("Archive", systemImage: "archivebox") {
+                    archiveCandidate = row
+                }
             }
             // Stop = close the pane (`pane.close`, the only stop RPC — its
             // inverse is start), then reload. Destructive, so last, and confirmed
@@ -6041,19 +6039,19 @@ struct TerminalHomeView: View {
     private static var herdrInstallCommand: String { HerdrSetup.installCommand }
 
     /// Shown in place of the raw stderr when the connect failed because herdr is not
-    /// installed (`herdrMissing`). Mirrors `ForkNoticeView`'s language and reuses the
+    /// installed (`herdrMissing`). Reuses the
     /// Gram setup card's command-box + Copy idiom, plus the shared install link.
     @ViewBuilder private var herdrInstallGuidance: some View {
         Image(systemName: "arrow.triangle.branch")
             .font(.system(size: 34, weight: .regular))
             .foregroundStyle(Palette.waiting)
         VStack(spacing: 8) {
-            Text(herdrIncompatibleBuild ? "herdr here is too old" : "herdr isn't installed here")
+            Text(herdrIncompatibleBuild ? "herdr here needs an update" : "herdr isn't installed here")
                 .font(Typography.app(20, .bold)).foregroundStyle(Palette.text)
                 .multilineTextAlignment(.center)
             Text(herdrIncompatibleBuild
-                 ? "herdrup runs the herdr daemon on your machine over SSH. The herdr on this host can't run the app bridge. It's too old, or isn't the jerryfane/herdr fork. Update or install the fork, then reconnect."
-                 : "herdrup runs the herdr daemon on your machine over SSH. It isn't installed yet. Install the jerryfane/herdr fork, then reconnect.")
+                 ? "The herdr on this computer can't talk to the app yet. Update it, then reconnect."
+                 : "The app needs herdr on this computer to show your agents. Install it, then reconnect.")
                 .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -7401,6 +7399,7 @@ struct TerminalPaneContent: View {
     private let sessionTerminals: SessionTerminalsStore?
     private let agentGroups: AgentGroupsStore?
     private let toolsMachineScope: String
+    private let ordinaryHerdr: Bool
     /// The reply bar's text. While the page draws, read only by the composer (`ComposerDraftText`).
     @State private var replyDraft: ComposerDraftText
     private var reply: String {
@@ -7773,7 +7772,8 @@ struct TerminalPaneContent: View {
          sessionTerminals: SessionTerminalsStore? = nil,
          agentGroups: AgentGroupsStore? = nil,
          toolsMachineScope: String = "",
-         sidebarOwnsLeadingEdge: Bool = false) {
+         sidebarOwnsLeadingEdge: Bool = false,
+         ordinaryHerdr: Bool = false) {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -7787,6 +7787,7 @@ struct TerminalPaneContent: View {
         self.agentGroups = agentGroups
         self.toolsMachineScope = toolsMachineScope
         self.sidebarOwnsLeadingEdge = sidebarOwnsLeadingEdge
+        self.ordinaryHerdr = ordinaryHerdr
         _agent = State(initialValue: agent)
         _localWakePhase = State(initialValue: agent?.isHibernated == true
             ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
@@ -8936,7 +8937,7 @@ struct TerminalPaneContent: View {
                 .disabled(creatingMenuTerminal)
                 .accessibilityIdentifier("terminal-new-shell")
             }
-            if agent != nil {
+            if agent != nil, !ordinaryHerdr {
                 Button {
                     guestShare.isSharing = true
                 } label: { Label("Share with someone", systemImage: "person.badge.plus") }
@@ -8945,11 +8946,13 @@ struct TerminalPaneContent: View {
             if agent != nil, avatars?.canEdit == true {
                 AgentAvatarMenuButton { editingAvatar = true }
             }
-            Button {
-                mute.toggle(paneID)
-            } label: {
-                Label(mute.isMuted(paneID) ? "Unmute notifications" : "Mute notifications",
-                      systemImage: mute.isMuted(paneID) ? "bell" : "bell.slash")
+            if !ordinaryHerdr {
+                Button {
+                    mute.toggle(paneID)
+                } label: {
+                    Label(mute.isMuted(paneID) ? "Unmute notifications" : "Mute notifications",
+                          systemImage: mute.isMuted(paneID) ? "bell" : "bell.slash")
+                }
             }
             Button(role: .destructive) {
                 Task {
@@ -10515,6 +10518,9 @@ struct SettingsView: View {
     /// Prompt history store and opener for the compact Settings top bar.
     var promptLog: PromptLogStore? = nil
     var promptLogOpener: PromptLogOpener? = nil
+    /// True when connected to ordinary `herdrdev/herdr`: fork-only sections stay hidden and
+    /// Machines shows one quiet link offering the HerdrUp version as an extra.
+    var ordinaryHerdr: Bool = false
 
     @AppStorage("notify.needsInput") private var notifyNeedsInput = true
     @AppStorage("notify.dies") private var notifyDies = true
@@ -10810,7 +10816,9 @@ struct SettingsView: View {
             } else {
                 machineCard
                 suggestionsGroup
-                herdGroup
+                if !ordinaryHerdr {
+                    herdGroup
+                }
             }
             herdrupAccountGroup
             preferencesGroup
@@ -10908,8 +10916,12 @@ struct SettingsView: View {
                 ServerUpdateCardView(model: serverUpdate, host: host)
             }
             connectionSection
-            federationSection
-            federationFooter
+            if ordinaryHerdr {
+                ordinaryHerdrExtraLine
+            } else {
+                federationSection
+                federationFooter
+            }
         }
     }
 
@@ -11117,8 +11129,10 @@ struct SettingsView: View {
     /// version in the footer), once `server.staged_update` has answered — nil on a daemon too
     /// old to report it. The version is static across commits, so the sha names the build.
     private var machineVersionLine: String? {
-        guard let running = stagedUpdate?.runningVersion else { return nil }
-        return stagedUpdate?.runningSha.map { "herdr \(running) · \($0)" } ?? "herdr \(running)"
+        if let running = stagedUpdate?.runningVersion {
+            return stagedUpdate?.runningSha.map { "herdr \(running) · \($0)" } ?? "herdr \(running)"
+        }
+        return serverUpdate?.runningVersion.map { "herdr \($0)" }
     }
 
     /// The avatar disc look (`AgentIdentity`) for a machine: `agentGradient.default` and the
@@ -11320,21 +11334,23 @@ struct SettingsView: View {
                                              (label: "Always", value: PredictionEngine.Mode.always.rawValue),
                                              (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
             }
-            glyphDivider
-            // "Agents open in": Chat (default), Topics or Terminal (#481). The page's switch
-            // overrides it per agent for the session; an agent without topics opens Topics as Chat.
-            glyphRow("Agents open in", systemImage: "bubble.left.and.bubble.right",
-                     subtitle: "For omp and Antigravity. Other agents always open in the terminal.") {
-                SettingsMenuPicker("Agents open in", identifier: "settings-omp-opens-in",
-                                   selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
-                                   choices: [(label: "Topics", value: ChatPreference.topics),
-                                             (label: "Chat", value: ChatPreference.chat),
-                                             (label: "Terminal", value: ChatPreference.terminal)])
+            if !ordinaryHerdr {
+                glyphDivider
+                // "Agents open in": Chat (default), Topics or Terminal (#481). The page's switch
+                // overrides it per agent for the session; an agent without topics opens Topics as Chat.
+                glyphRow("Agents open in", systemImage: "bubble.left.and.bubble.right",
+                         subtitle: "For omp and Antigravity. Other agents always open in the terminal.") {
+                    SettingsMenuPicker("Agents open in", identifier: "settings-omp-opens-in",
+                                       selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
+                                       choices: [(label: "Topics", value: ChatPreference.topics),
+                                                 (label: "Chat", value: ChatPreference.chat),
+                                                 (label: "Terminal", value: ChatPreference.terminal)])
+                }
+                glyphDivider
+                previewsRow
+                glyphDivider
+                includeGuestPromptsRow
             }
-            glyphDivider
-            previewsRow
-            glyphDivider
-            includeGuestPromptsRow
         }
     }
 
@@ -11654,6 +11670,27 @@ struct SettingsView: View {
         .onChange(of: serverUpdate?.completedUpdates ?? 0) { _, _ in
             Task { stagedUpdate = try? await ownerClient?.stagedUpdate() }
         }
+    }
+
+    /// One quiet line in Machines offering the HerdrUp version of herdr as an extra when
+    /// connected to ordinary `herdrdev/herdr`. Never alters anything on the host; tapping
+    /// opens the existing install link.
+    private var ordinaryHerdrExtraLine: some View {
+        Link(destination: InstallInstructionsLink.url) {
+            HStack(spacing: DesignTokens.Space.stackMedium) {
+                Text("Want Chat, Gram, and push? Get the HerdrUp version of herdr")
+                    .font(Typography.app(13))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: DesignTokens.Space.stackMedium)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.brand)
+            }
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+            .padding(.top, DesignTokens.Space.stackLarge)
+        }
+        .accessibilityIdentifier("settings-ordinary-herdr-link")
     }
 
     /// The herd's reach under Federation: "2 machines · 14 agents · some slow".
@@ -13037,7 +13074,7 @@ struct HtmlPreviewHarness: View {
 /// env `HERDR_SCREENSHOT_MOCK=<mode>` (one of the names `mode` parses; anything else is
 /// `list`), or the `-herdrScreenshotMock` launch argument, which also gives `list`.
 enum ScreenshotMock {
-    case onboarding, pairingGuidance, forkNotice, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets
+    case onboarding, pairingGuidance, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets, ordinaryHerdr
     case guestAccept, guest, guestPane, guestPaused, guestBlocked, guestOldHost
     // A guest's machine with several shared agents, one of them unavailable.
     case guestMachine
@@ -13083,7 +13120,6 @@ enum ScreenshotMock {
         case "control": return .control
         case "onboarding": return .onboarding
         case "pairing-guidance": return .pairingGuidance
-        case "fork-notice": return .forkNotice
         case "rosterstress": return .rosterStress
         case "liveevents": return .liveEvents
         case "archivedclose": return .archivedClose
@@ -13092,6 +13128,7 @@ enum ScreenshotMock {
         case "cachedhome": return .cachedHome
         case "folders": return .folders
         case "serverupdate": return .serverUpdate
+        case "ordinaryherdr": return .ordinaryHerdr
         case "desktopref": return .desktopReference
         case "liveevents-legacy": return .liveEventsLegacy
         case "rosterlive": return .rosterLive

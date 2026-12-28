@@ -46,21 +46,6 @@ final class OnboardingTests: XCTestCase {
                       "the first screen should give the command that starts herdr after pairing")
     }
 
-    /// Installing the fork doesn't restart a server that is already running, so the
-    /// "missing features" notice must give the restart commands, not only "install it".
-    func testForkNoticeGivesTheRestartCommands() {
-        let app = XCUIApplication.launched(mock: "fork-notice")
-
-        let stop = app.buttons["Copy command: herdr server stop"]
-        XCTAssertTrue(stop.exists(within: 8),
-                      "the fork notice should give the command that stops the old server")
-        XCTAssertTrue(app.buttons["Copy command: herdr"].exists,
-                      "the fork notice should give the command that starts herdr again")
-        stop.tap()
-        XCTAssertTrue(app.buttons["Copied"].exists(within: 2),
-                      "tapping the restart command should confirm the clipboard write")
-    }
-
     func testScannerExplainsBothCleanQRAlternatives() {
         let app = XCUIApplication.launched(mock: "pairing-guidance")
 
