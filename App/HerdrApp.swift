@@ -2654,7 +2654,6 @@ struct TerminalHomeView: View {
     /// Session-scoped prompt history store; observed only by the clock button and its sheet.
     @State private var promptLog = PromptLogStore()
     @AppStorage(PromptLogPreference.includeGuestsKey) private var promptLogIncludeGuests = false
-    @State private var promptLogSavedMachines: [SavedMachineStatus] = []
     /// Gram's Inbox/Saved selection, owned HERE rather than inside `GramView` because on regular
     /// width the selector is rendered in the split view's sidebar — a sibling column of the page
     /// it drives. Shared by both layouts, so the phone's header toggle and the sidebar rows read
@@ -4065,13 +4064,11 @@ struct TerminalHomeView: View {
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
         .task(id: scenePhase != .background) {
             guard !isDemo, scenePhase != .background else { return }
-            if let saved = try? await client.machineStatuses() {
-                promptLogSavedMachines = saved
-            }
+            await promptLog.readSavedMachines(client: client)
             await refreshPromptLog()
             // A failed capability ping is not a "no": the live loop's backstop asks again.
             guard promptLog.maySupport, !Task.isCancelled else { return }
-            await promptLog.runLiveLoop(client: client)
+            await promptLog.runLiveLoop(client: client) { promptLogMachines() }
         }
         .onChange(of: promptLogIncludeGuests) { _, includeGuests in
             Task {
@@ -4635,7 +4632,7 @@ struct TerminalHomeView: View {
     private func promptLogMachines() -> [GuestMachine] {
         GuestMachine.directory(
             localLabel: host.isEmpty ? "This machine" : host,
-            savedMachines: promptLogSavedMachines,
+            savedMachines: promptLog.savedMachines,
             agentPeers: PeerSummary.peerSummaries(from: agents)
         )
     }
@@ -13579,6 +13576,7 @@ struct MockTransport: HerdrTransport {
             else if Self.gramImageCount > 0 { list = Self.gramListWithImages }
             else if Self.gramExpiresSaved { list = await Self.gramListExpiringSaved() }
             else if Self.gramHtml { list = Self.gramListWithHtml }
+            else if Self.gramQuote { list = Self.gramListWithQuote }
             else if Self.gramWarmArrival.isEnabled, Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine) {
                 let stage = Self.gramWarmArrival.nextStage()
                 if stage == .delayedArrival {
@@ -14114,6 +14112,16 @@ struct MockTransport: HerdrTransport {
 
     static var gramListWithHtml: String {
         MockWireFixtures.gramList.replacingOccurrences(of: #""messages":["#, with: #""messages":["# + MockWireFixtures.gramHtmlRow + ",")
+    }
+
+    /// `HERDR_MOCK_GRAM_QUOTE=1`: `gram.list` answers `gramList` with `gramQuoteRow` above its
+    /// newest message: a reply whose quoted original was deleted.
+    static var gramQuote: Bool {
+        UITestConfig.environment["HERDR_MOCK_GRAM_QUOTE"] == "1"
+    }
+
+    static var gramListWithQuote: String {
+        MockWireFixtures.gramList.replacingOccurrences(of: #""messages":["#, with: #""messages":["# + MockWireFixtures.gramQuoteRow + ",")
     }
 
     /// `HERDR_MOCK_GRAM_IMAGES=N`: `gram.list` answers `gramList` with N image messages (each

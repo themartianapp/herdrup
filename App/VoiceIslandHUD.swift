@@ -58,9 +58,10 @@ struct VoiceIslandHUD: View {
                 .transition(appearTransition)
             }
         }
-        // The open card covers the status bar's row (its header sits level with the island), as a
-        // system island does; the waiting pill fits between the clock and the icons.
-        .statusBarHidden(content.map { !isCompact($0) } ?? false)
+        // On a phone with an island the open card covers the status bar's row (its header sits
+        // level with the island), as a system island does; the waiting pill fits between the clock
+        // and the icons. On iPad, Mac and Home-button phones the card floats below the bar.
+        .statusBarHidden(Self.openCardHidesStatusBar && (content.map { !isCompact($0) } ?? false))
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: content?.step)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: opened)
         .onChange(of: content?.step) { _, step in
@@ -71,15 +72,23 @@ struct VoiceIslandHUD: View {
 
     // MARK: - Geometry
 
+    private static let idiom: DynamicIslandGeometry.Idiom = {
+        switch UIDevice.current.userInterfaceIdiom {
+        case .phone: return .phone
+        case .mac: return .mac
+        default: return .pad
+        }
+    }()
+
+    private static let openCardHidesStatusBar: Bool = {
+        let screen = UIScreen.main.nativeBounds
+        return DynamicIslandGeometry.openCardHidesStatusBar(idiom: idiom, screenWidth: Double(screen.width),
+                                                            screenHeight: Double(screen.height))
+    }()
+
     private static func layout(for proxy: GeometryProxy) -> DynamicIslandGeometry.Layout {
         let width = Double(proxy.size.width)
         let top = Double(proxy.safeAreaInsets.top)
-        let idiom: DynamicIslandGeometry.Idiom
-        switch UIDevice.current.userInterfaceIdiom {
-        case .phone: idiom = .phone
-        case .mac: idiom = .mac
-        default: idiom = .pad
-        }
         let island = DynamicIslandGeometry.island(idiom: idiom, isPortrait: proxy.size.height > proxy.size.width,
                                                   topSafeAreaInset: top, screenWidth: width)
         return DynamicIslandGeometry.layout(island: island, screenWidth: width, topSafeAreaInset: top,

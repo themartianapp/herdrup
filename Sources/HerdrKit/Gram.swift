@@ -831,6 +831,40 @@ public struct GramReplyJumpState: Equatable, Sendable {
         return Plan(targetID: targetID, renderLimit: nextLimit, clearsSearch: clearsSearch)
     }
 
+    /// How a tap on a quoted reply ended (`find`).
+    public enum SearchResult: Equatable, Sendable {
+        case found(Plan)
+        /// Every message the server has is loaded, and the original is not among them.
+        case unavailable
+        /// `maxPages` older pages did not hold it, and more remain.
+        case notFoundYet
+        /// An older page did not load.
+        case failed
+    }
+
+    /// Looks for a quoted original: in what is loaded, then in at most `maxPages` older pages.
+    /// Nil only when the task was cancelled; every other end is one the reader must see.
+    ///
+    /// `plan` is `planJump` over the messages loaded now; `loadOlder` returns whether the list grew.
+    @MainActor
+    public static func find(
+        maxPages: Int,
+        plan: @MainActor () -> Plan?,
+        hasOlder: @MainActor () -> Bool,
+        loadOlder: @MainActor () async -> Bool
+    ) async -> SearchResult? {
+        var pages = 0
+        while !Task.isCancelled {
+            if let plan = plan() { return .found(plan) }
+            guard hasOlder() else { return .unavailable }
+            guard pages < maxPages else { return .notFoundYet }
+            pages += 1
+            let grew = await loadOlder()
+            if !grew, hasOlder(), !Task.isCancelled { return .failed }
+        }
+        return nil
+    }
+
     /// Consumes and returns `pendingTargetID` once the scroll task starts so remounting
     /// the feed (e.g. returning from Saved) never replays an already-executed jump.
     public mutating func consumePendingTarget() -> String? {

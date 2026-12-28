@@ -71,6 +71,28 @@ struct ScreenPixels {
         scale = CGFloat(width) / shot.image.size.width
     }
 
+    /// How much of what is drawn inside `rect` (in points) `other` shows too: the share of the
+    /// pixels unlike the rect's top-left one that are the same in both. 0 when nothing is drawn.
+    func shareDrawn(in rect: CGRect, alsoIn other: ScreenPixels) -> Double {
+        func differs(_ a: [UInt8], _ i: Int, _ b: [UInt8], _ j: Int) -> Bool {
+            (0..<3).contains { abs(Int(a[i + $0]) - Int(b[j + $0])) > 40 }
+        }
+        guard width == other.width, height == other.height else { return 0 }
+        let x0 = Int(rect.minX * scale), x1 = min(width, Int(rect.maxX * scale))
+        let y0 = Int(rect.minY * scale), y1 = min(height, Int(rect.maxY * scale))
+        let ground = (y0 * width + x0) * 4
+        var drawn = 0, kept = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let i = (y * width + x) * 4
+                guard differs(bytes, i, bytes, ground) else { continue }
+                drawn += 1
+                if !differs(bytes, i, other.bytes, i) { kept += 1 }
+            }
+        }
+        return drawn == 0 ? 0 : Double(kept) / Double(drawn)
+    }
+
     /// How many pixels inside `rect` (in points) are within `tolerance` per channel of `hex`.
     func count(_ hex: UInt32, in rect: CGRect, tolerance: Int = 14) -> Int {
         let r = Int((hex >> 16) & 0xFF), g = Int((hex >> 8) & 0xFF), b = Int(hex & 0xFF)

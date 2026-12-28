@@ -28,6 +28,8 @@ final class AccountServiceStub: URLProtocol {
         var body: String
         var delay: TimeInterval = 0
         var headers: [String: String] = [:]
+        /// Set: the request got this far, then its connection failed with this instead of an answer.
+        var failure: URLError.Code?
 
         static func json(_ status: Int, _ object: [String: Any], delay: TimeInterval = 0) -> Reply {
             let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
@@ -87,6 +89,10 @@ final class AccountServiceStub: URLProtocol {
         let finish = { [self] in
             stopLock.lock(); let isStopped = stopped; stopLock.unlock()
             if isStopped { return }
+            if let failure = reply.failure {
+                client?.urlProtocol(self, didFailWithError: URLError(failure))
+                return
+            }
             let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
                                            headerFields: reply.headers.merging(["Content-Type": "application/json"]) { $1 })!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

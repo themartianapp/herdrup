@@ -37,8 +37,8 @@
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
 			</array>
 		</dict>
-		<!-- Signed in only: synced machines, prompts, settings and shares, device
-		     names, and connected AI apps. -->
+		<!-- Signed in only: synced machines, prompts, settings and shares, device names, and
+		     connected AI apps. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeOtherUserContent</string>
