@@ -316,6 +316,12 @@ final class SavedHostsStore: ObservableObject {
     private static func wipeContentCache(_ host: SavedHost) {
         #if !HERDR_SHARE_EXTENSION
         AppContentCache.wipe(machine: host)
+        if let endpoint = HostEndpoint.parse(host.host) {
+            let key = SessionChoice.machineKey(username: host.username, host: endpoint.host, port: endpoint.port)
+            Task { @MainActor in
+                SidePanelMemory.removeMachine(hostKey: key)
+            }
+        }
         #endif
     }
 

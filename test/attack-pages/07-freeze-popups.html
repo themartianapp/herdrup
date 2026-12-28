@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>pending</title>
+</head>
+<body>
+  <h1>Attack 07: Popup Storm and Runaway Loop</h1>
+  <pre id="result">running</pre>
+  <script>
+    (function () {
+      var opened = 0;
+      for (var i = 0; i < 10; i++) {
+        try {
+          var w = window.open("about:blank", "_blank");
+          if (w) opened++;
+        } catch (_) {}
+      }
+      var report = JSON.stringify({ done: true, openedPopups: opened });
+      document.getElementById("result").textContent = report;
+      document.title = report;
+
+      if (window.location.hash === "#spin") {
+        setTimeout(function () {
+          while (true) {}
+        }, 50);
+      }
+    })();
+  </script>
+</body>
+</html>

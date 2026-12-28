@@ -322,6 +322,10 @@ public actor HerdrClient {
         } catch let error as APIError {
             throw Self.mapFsReadFileError(error, limit: spec.maxBytes)
         }
+        let resolvedPath = response.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resolvedPath.isEmpty && ChatFilePolicy.isBlockedChatFilePath(resolvedPath, cwd: agent.cwd) {
+            throw ChatFileError.secretFileNotAllowed
+        }
         guard let data = response.data else {
             throw ChatFileError.remoteReadFailed("invalid base64 file payload")
         }
@@ -614,6 +618,99 @@ public actor HerdrClient {
         try await call("fs.read_file",
                        FsReadFileParams(path: path, target: target, maxBytes: maxBytes),
                        as: FileReadResult.self)
+    }
+
+    struct FsStatFileParams: Encodable {
+        let path: String
+        let target: String?
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(target, forKey: .target)
+        }
+        enum CodingKeys: String, CodingKey {
+            case path, target
+        }
+    }
+
+    /// Fetch file metadata and opaque version token over JSON-RPC (`fs.stat_file`).
+    public func fsStatFile(
+        path: String,
+        target: String? = nil
+    ) async throws -> FileStatResult {
+        try await call("fs.stat_file",
+                       FsStatFileParams(path: path, target: target),
+                       as: FileStatResult.self)
+    }
+
+    struct FsReadRangeParams: Encodable {
+        let path: String
+        let target: String?
+        let offset: UInt64
+        let length: Int
+        let version: String?
+        enum CodingKeys: String, CodingKey {
+            case path, target, offset, length, version
+        }
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(target, forKey: .target)
+            try container.encode(offset, forKey: .offset)
+            try container.encode(length, forKey: .length)
+            try container.encodeIfPresent(version, forKey: .version)
+        }
+    }
+
+    /// Read one bounded byte range of a regular file over JSON-RPC (`fs.read_range`).
+    /// `length` is clamped to 1 MiB (1,048,576 bytes).
+    public func fsReadRange(
+        path: String,
+        target: String? = nil,
+        offset: UInt64,
+        length: Int,
+        version: String? = nil
+    ) async throws -> FileRangeResult {
+        let clampedLength = max(0, min(length, ChatFileLimits.maxRangeChunkBytes))
+        return try await call(
+            "fs.read_range",
+            FsReadRangeParams(
+                path: path,
+                target: target,
+                offset: offset,
+                length: clampedLength,
+                version: version
+            ),
+            as: FileRangeResult.self
+        )
+    }
+
+    struct AgentFilesParams: Encodable {
+        let target: String
+        let before: String?
+        let limit: Int?
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(target, forKey: .target)
+            try container.encodeIfPresent(before, forKey: .before)
+            try container.encodeIfPresent(limit, forKey: .limit)
+        }
+        enum CodingKeys: String, CodingKey {
+            case target, before, limit
+        }
+    }
+
+    /// List files named or sent by an agent (`agent.files`), newest first.
+    public func agentFiles(
+        target: String,
+        before: String? = nil,
+        limit: Int? = nil
+    ) async throws -> AgentFilesResult {
+        try await call(
+            "agent.files",
+            AgentFilesParams(target: target, before: before, limit: limit),
+            as: AgentFilesResult.self
+        )
     }
 
     struct AgentKindsResult: Decodable {
@@ -2663,6 +2760,9 @@ public actor HerdrClient {
             switch error.code {
             case "agent_not_found": throw AgentTranscriptError.agentNotFound
             case "transcript_unsupported": throw AgentTranscriptError.unsupported
+            // One code for both, so that older apps keep working: the text tells them apart.
+            case "transcript_unavailable" where error.message.contains("could not be found"):
+                throw AgentTranscriptError.conversationMissing
             case "transcript_unavailable": throw AgentTranscriptError.unavailable
             case "cursor_expired": throw AgentTranscriptError.cursorExpired
             case "subagent_not_found": throw AgentTranscriptError.subagentNotFound
@@ -3307,7 +3407,171 @@ public actor HerdrClient {
     public func mcpGrantRevoke(grantID: String) async throws -> McpGrantRevoked {
         try await call("mcp.grant.revoke", McpGrantRevokeParams(grantID: grantID), as: McpGrantRevoked.self)
     }
+
+    // MARK: - Side panel (`agent.files_changed`, `pane.tool_requested`)
+
+    /// True when the daemon advertises `agent_files`.
+    public func agentFilesCapable() async -> Bool {
+        await supports(\.agentFiles)
+    }
+
+    /// Subscribes to `agent.files_changed` and/or `pane.tool_requested` for one pane.
+    public nonisolated func subscribeSidePanelEvents(
+        paneID: String,
+        includeAgentFiles: Bool
+    ) -> AsyncThrowingStream<SidePanelStreamLine, Error> {
+        var subs: [Subscription] = [Subscription(.paneToolRequested, paneID: paneID)]
+        if includeAgentFiles {
+            subs.append(Subscription(.agentFilesChanged, paneID: paneID))
+        }
+        return openLineStream(
+            id: "herdrkit:events.subscribe:side-panel:\(paneID)",
+            method: "events.subscribe",
+            params: SubscribeParams(subscriptions: subs)
+        ) {
+            { try SidePanelStreamLine.decode($0) }
+        }
+    }
+
+    // MARK: - Live Browser (`site.*`, `site.list_changed`, `herdr#1056`)
+
+    /// True when the daemon advertises `site_proxy`.
+    public func siteProxyCapable() async -> Bool {
+        (try? await knownCapabilities())?.siteProxy == true
+    }
+
+    /// Lists live loopback sites owned by `target` (or all local panes when `target` is nil).
+    public func siteList(target: String? = nil) async throws -> SiteListResult {
+        if let target, !SiteProxyAccess.isLocalPane(paneID: target) {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call("site.list", SiteListParams(target: target), as: SiteListResult.self)
+    }
+
+    /// Authorizes one loopback port (`127.0.0.1` / `::1`) for `paneID` (owner / terminal scope only).
+    public func siteOpenPort(paneID: String, port: Int) async throws -> SiteOpenedResult {
+        if transport.actsAsGuest {
+            throw APIError(code: "guest_forbidden", message: "Guests cannot open arbitrary local ports.")
+        }
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call("site.open_port", SiteOpenPortParams(paneID: paneID, port: port), as: SiteOpenedResult.self)
+    }
+
+    /// Single-response bounded HTTP/1.1 proxy call (`site.http`). Raw bytes are never decompressed.
+    public func siteHTTP(
+        paneID: String,
+        siteID: String,
+        method: String,
+        path: String,
+        headers: [SiteHeader] = [],
+        bodyBase64: String? = nil,
+        maxBodyBytes: Int? = nil
+    ) async throws -> SiteHTTPResponse {
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call(
+            "site.http",
+            SiteHTTPParams(
+                paneID: paneID,
+                siteID: siteID,
+                method: method,
+                path: path,
+                headers: headers,
+                bodyBase64: bodyBase64,
+                maxBodyBytes: maxBodyBytes
+            ),
+            as: SiteHTTPResponse.self
+        )
+    }
+
+    /// Streaming HTTP/1.1 / SSE / download proxy (`site.http.stream`). Raw bytes are never decompressed.
+    public nonisolated func siteHTTPStream(
+        paneID: String,
+        siteID: String,
+        method: String,
+        path: String,
+        headers: [SiteHeader] = [],
+        bodyBase64: String? = nil,
+        maxBodyBytes: Int? = nil,
+        download: Bool = false
+    ) -> AsyncThrowingStream<SiteHTTPStreamEvent, Error> {
+        openLineStream(
+            id: "herdrkit:site.http.stream:\(UUID().uuidString)",
+            method: "site.http.stream",
+            params: SiteHTTPStreamParams(
+                paneID: paneID,
+                siteID: siteID,
+                method: method,
+                path: path,
+                headers: headers,
+                bodyBase64: bodyBase64,
+                streamBody: false,
+                maxBodyBytes: maxBodyBytes,
+                download: download
+            )
+        ) {
+            { try SiteHTTPStreamEvent.decode($0) }
+        }
+    }
+
+    /// Opens a duplex WebSocket tunnel (`site.ws.open`) for live reload, or returns `nil`
+    /// when the current transport or daemon does not support duplex site WebSockets.
+    public func siteWSOpen(
+        paneID: String,
+        siteID: String,
+        path: String,
+        headers: [SiteHeader] = [],
+        subprotocols: [String] = []
+    ) async -> (any SiteWSConnection)? {
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else { return nil }
+        guard let citadel = transport as? CitadelTransport else { return nil }
+        guard await siteProxyCapable() else { return nil }
+        let env = RequestEnvelope(
+            id: "herdrkit:site.ws.open:\(UUID().uuidString)",
+            method: "site.ws.open",
+            params: SiteWSOpenParams(
+                paneID: paneID,
+                siteID: siteID,
+                path: path,
+                headers: headers,
+                subprotocols: subprotocols
+            )
+        )
+        guard let data = try? Self.encoder.encode(env) else { return nil }
+        return citadel.openSiteWSChannel(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Terminates active HTTP/WS tunnels for `siteID` and removes any `owner_port` entry.
+    public func siteClose(paneID: String, siteID: String) async throws -> SiteClosedResult {
+        guard SiteProxyAccess.isLocalPane(paneID: paneID) else {
+            throw APIError(code: "federation_forbidden", message: "Local sites are not available for federated peer agents.")
+        }
+        return try await call("site.close", SiteCloseParams(paneID: paneID, siteID: siteID), as: SiteClosedResult.self)
+    }
+
+    /// Subscribes to `site.list_changed` events for `paneID` (or all local panes when nil).
+    public nonisolated func subscribeSiteListChanged(paneID: String? = nil) -> AsyncThrowingStream<SiteListStreamLine, Error> {
+        openLineStream(
+            id: "herdrkit:events.subscribe:site-list:\(paneID ?? "all")",
+            method: "events.subscribe",
+            params: SubscribeParams(subscriptions: [Subscription(.siteListChanged, paneID: paneID)])
+        ) {
+            { try SiteListStreamLine.decode($0) }
+        }
+    }
+
+    /// Drops any pooled SSH/relay session after a device network switch so subsequent `site.*`
+    /// calls establish a fresh connection cleanly (`herdrup#1554`).
+    public func dropReusedSessionForNetworkSwitch() async {
+        transport.dropReusedSession()
+        await transport.retryNow()
+    }
 }
+
+extension HerdrClient: SiteProxyClient {}
 
 /// Who the app reports as the actor when it archives an agent, and why.
 ///

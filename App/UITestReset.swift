@@ -169,6 +169,7 @@ final class UITestReset: ObservableObject {
         // tools panel, both forgotten by a relaunch.
         ChatPreference.resetForUITest()
         ChatToolsMemory.resetForUITest()
+        SidePanelMemory.resetForUITest()
         GitmootMessagesForUITest.reset()
         DictationRecoveryStore.shared.resetForUITest()
         SharedMachinesStore.shared.resetForUITest()
