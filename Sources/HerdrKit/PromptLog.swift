@@ -756,9 +756,12 @@ public struct PromptLogPopoverState: Equatable, Sendable {
 }
 
 /// Whether each machine answered its last `prompt_log.list`, by alias (`""` for the connected
-/// herdr), so prompt history says it has no prompts only once every machine answered.
+/// herdr), and whether the connected herdr named its saved machines, so prompt history says it
+/// has no prompts only once every machine answered.
 public struct PromptLogReads: Equatable, Sendable {
     private var answered: [String: Bool] = [:]
+    /// The last `machine.status` failed: a saved machine may be missing from those read.
+    public private(set) var savedMachinesFailed = false
 
     public init() {}
 
@@ -767,15 +770,27 @@ public struct PromptLogReads: Equatable, Sendable {
         self.answered[alias ?? ""] = answered
     }
 
+    /// `answered` is false when `machine.status` failed. A herdr without it answered too.
+    public mutating func recordSavedMachines(answered: Bool) {
+        savedMachinesFailed = !answered
+    }
+
+    /// Forgets every machine's `prompt_log.list`; a failed `machine.status` still has to be
+    /// read again.
+    public mutating func reset() {
+        answered = [:]
+    }
+
     /// Forgets removed machines, so one added again is not read yet.
     public mutating func prune(keepingAliases active: Set<String>) {
         answered = answered.filter { $0.key.isEmpty || active.contains($0.key) }
     }
 
-    /// Names the machines whose last read failed; nil when there are none.
+    /// Names the machines whose last read failed, or none when only a saved machine nobody
+    /// named may be missing; nil when nothing failed.
     public func failureNote(for machines: [GuestMachine]) -> String? {
         let failed = machines.filter { answered[$0.alias ?? ""] == false }
-        guard !failed.isEmpty else { return nil }
+        guard !failed.isEmpty else { return savedMachinesFailed ? "Couldn't load prompts" : nil }
         return "Couldn't load prompts: " + failed.map(\.label).joined(separator: ", ")
     }
 
@@ -788,7 +803,8 @@ public struct PromptLogReads: Equatable, Sendable {
 
 /// Tracks federated peers that answered `unsupported` / unknown method for `prompt_log.list` so
 /// ambient and event-driven refreshes skip them until `reprobeInterval` elapses, a peer's live
-/// reachability changes, the peer leaves and rejoins, or an explicit sheet open forces a re-probe.
+/// reachability changes, the peer leaves and rejoins, or an explicit sheet open forces a re-probe
+/// (and, when that one fails for a passing reason, until the peer answers again).
 public struct PromptLogPeerFilter: Equatable, Sendable {
     public static let defaultReprobeInterval: TimeInterval = 600
 
@@ -833,6 +849,12 @@ public struct PromptLogPeerFilter: Equatable, Sendable {
     public mutating func recordSupported(alias: String?) {
         guard let alias, !alias.isEmpty else { return }
         unsupportedAt.removeValue(forKey: alias)
+    }
+
+    /// A read of `alias` failed for a passing reason: the next poll asks again, so its failure
+    /// does not outlast it (herdrup#1595).
+    public mutating func recordFailed(alias: String?) {
+        unsupportedAt.removeValue(forKey: alias ?? "")
     }
 
     /// Clears cached unsupported peers whose `PeerSummary.reachability` changed (e.g. peer
