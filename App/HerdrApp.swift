@@ -4036,7 +4036,7 @@ struct TerminalHomeView: View {
         .onChange(of: fullList, initial: true) { _, list in
             guard !isDemo else { return }
             LiveActivityController.shared.update(LiveActivityController.state(from: list))
-            if !list.isEmpty { UsagePingLaunch.firstStep(.agentSeen) }
+            if !list.rows.isEmpty { UsagePingLaunch.firstStep(.agentSeen) }
         }
         // Detect ordinary `herdrdev/herdr` quietly: no full-screen notice. What ordinary
         // herdr lacks stays hidden, and Settings › Machines offers a single quiet link.
@@ -11475,7 +11475,7 @@ struct SettingsView: View {
             CrashReportsLaunch.usageCountSwitched(on: shareUsageCount)
         } label: {
             glyphRow("Share anonymous usage", systemImage: "chart.bar",
-                     subtitle: "One signal a day, and once each for the first steps like connecting. No names, no content.") {
+                     subtitle: "Daily usage, first steps like connecting, and crash reports. No names or content.") {
                 SwitchTrack(isOn: shareUsageCount)
             }
         }
