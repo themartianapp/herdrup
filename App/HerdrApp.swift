@@ -5538,7 +5538,7 @@ struct TerminalHomeView: View {
                               backgroundWorkAgents: backgroundWorkSupported ? section.backgroundWorkAgentCount : 0,
                               open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
-                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
                         idleToggled = true
                         if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
                     }
@@ -8190,6 +8190,7 @@ struct TerminalPaneContent: View {
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
                         .padding(.leading, topicsColumnInset)
+                        .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         .onAppear {
                             topicsModel.connect(inboxChat: chatModel)
                             // A started topic that ended before its first turn (`start_failed`,
