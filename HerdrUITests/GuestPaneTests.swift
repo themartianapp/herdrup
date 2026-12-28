@@ -424,7 +424,10 @@ final class GuestPaneTests: XCTestCase {
     }
 
     func testOpenChatFollowsTheReplacementTerminal() {
-        let app = XCUIApplication.launched(mock: "guestchat", environment: ["HERDR_MOCK_GUEST_MOVES": "1"])
+        let app = XCUIApplication.launched(mock: "guestchat", environment: [
+            "HERDR_MOCK_GUEST_MOVES": "1", "HERDR_MOCK_TOPICS": "1",
+            "HERDR_MOCK_TOPICS_SUGGEST": "1", "HERDR_MOCK_TOPICS_SUGGEST_LIST_ONLY": "1",
+        ])
         let answer = app.buttons["chat-ask-option-0"]
         XCTAssertTrue(answer.exists(within: 15))
         answer.tap()
@@ -434,6 +437,9 @@ final class GuestPaneTests: XCTestCase {
         XCTAssertTrue(moved.exists(within: 22), "the new conversation did not load")
         let live = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Second reply after moving.")).firstMatch
         XCTAssertTrue(live.exists(within: 30), "the new conversation did not keep following")
+        let card = app.descendants(matching: .any)["chat-topic-suggestion-moved"].firstMatch
+        XCTAssertTrue(card.exists(within: 15), "the replacement's list-only suggestion did not arrive in Chat")
+        XCTAssertTrue(card.buttons["chat-topic-suggestion-start"].exists)
         XCTAssertTrue(app.buttons["guest-tab-chat"].isSelected)
         XCTAssertEqual(forbiddenCalls(app), "")
         let shot = XCTAttachment(screenshot: app.screenshot())

@@ -388,6 +388,16 @@ struct GuestMockTransport: HerdrTransport {
                 return Self.errorLine(id: id, code: "guest_forbidden", message: "guests cannot read subagent or review images")
             }
             return ChatMockReplyImages.handle(id: id, params: params)
+        case "agent.topics.list" where params["target"] as? String == "w1-4":
+            // Offered by the replacement agent only; its transcript has no suggestion entry.
+            let suggestion: [String: Any] = [
+                "suggestion_id": "moved", "title": "After the move", "reason": "A new question.",
+                "message_ids": ["m1", "m2"], "created_unix_ms": 1723041000223,
+            ]
+            return Self.encode(id: id, result: [
+                "type": "agent_topics", "agent": "llm-opt", "pane_id": "w1-4",
+                "topics": [], "suggestions": [suggestion], "stale": false,
+            ])
         case _ where method.hasPrefix("agent.topics."):
             let reply = await TopicsMock.guest.reply(method: method, id: id, params: params)
             return reply ?? Self.errorLine(id: id, code: "guest_forbidden", message: "guests can't call \(method)")
