@@ -580,7 +580,7 @@ final class PromptLogTests: XCTestCase {
         var filter = PromptLogPeerFilter(reprobeInterval: 600)
         filter.recordUnsupported(alias: "pi", at: 0)
         filter.recordUnsupported(alias: "air", at: 0)
-        filter.recordFailed(alias: "pi")
+        filter.clearUnsupported(alias: "pi")
         XCTAssertTrue(filter.shouldQuery(alias: "pi", now: 30))
         XCTAssertFalse(filter.shouldQuery(alias: "air", now: 30))
     }
@@ -613,7 +613,7 @@ final class PromptLogTests: XCTestCase {
         XCTAssertFalse(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
         // Explicit sheet open (`includeUnsupported: true`) always re-probes unsupported peers.
         XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30, includeUnsupported: true))
-        filter.recordSupported(alias: "pi-burj")
+        filter.clearUnsupported(alias: "pi-burj")
         XCTAssertTrue(filter.shouldQuery(alias: "pi-burj", now: t0 + 30))
 
         // Reachability change clears unsupported peer immediately, and a stale in-flight pass

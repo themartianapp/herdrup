@@ -4064,28 +4064,19 @@ struct TerminalHomeView: View {
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
         .task(id: scenePhase != .background) {
             guard !isDemo, scenePhase != .background else { return }
-            await promptLog.readSavedMachines(client: client)
-            await refreshPromptLog()
+            await promptLog.start(client: client, localLabel: host.isEmpty ? "This machine" : host,
+                                  peers: PeerSummary.peerSummaries(from: agents), includeGuests: promptLogIncludeGuests)
             // A failed capability ping is not a "no": the live loop's backstop asks again.
             guard promptLog.maySupport, !Task.isCancelled else { return }
-            await promptLog.runLiveLoop(client: client) { promptLogMachines() }
+            await promptLog.runLiveLoop(client: client)
         }
         .onChange(of: promptLogIncludeGuests) { _, includeGuests in
             Task {
-                await promptLog.setIncludeGuests(includeGuests, client: client,
-                                                 machines: promptLogMachines())
+                await promptLog.setIncludeGuests(includeGuests, client: client)
             }
         }
         .onChange(of: PeerSummary.peerSummaries(from: agents)) { _, summaries in
-            guard promptLog.maySupport else { return }
-            Task {
-                await promptLog.peersChanged(
-                    summaries,
-                    client: client,
-                    machines: promptLogMachines(),
-                    includeGuests: promptLogIncludeGuests
-                )
-            }
+            Task { await promptLog.peersChanged(summaries, client: client) }
         }
         // First launch: show the gestures tutorial once — but NOT over a pending push
         // deep-link (openGramIfPending / applyDeepLink would dismiss it to show Gram or
@@ -4627,22 +4618,6 @@ struct TerminalHomeView: View {
         PromptLogOpener(agents: displayedRoster.agents, livePaneIDs: livePaneIDs) { item, target in
             openPromptLogItem(item, target: target)
         }
-    }
-
-    private func promptLogMachines() -> [GuestMachine] {
-        GuestMachine.directory(
-            localLabel: host.isEmpty ? "This machine" : host,
-            savedMachines: promptLog.savedMachines,
-            agentPeers: PeerSummary.peerSummaries(from: agents)
-        )
-    }
-
-    private func refreshPromptLog() async {
-        await promptLog.refresh(
-            client: client,
-            machines: promptLogMachines(),
-            includeGuests: promptLogIncludeGuests
-        )
     }
 
     /// Opens the prompt's own live pane, resolved by the row the reader tapped
