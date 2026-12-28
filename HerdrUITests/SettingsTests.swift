@@ -949,11 +949,26 @@ final class SettingsTests: XCTestCase {
         )
         XCTAssertTrue(app.staticTexts["herdr-app"].firstMatch.exists(within: 15), "the home should list its agents")
         pressVoiceShortcut(app)
-        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 15), "the command should still run")
         let notice = app.staticTexts["voice-command-notice"].firstMatch
         XCTAssertTrue(notice.exists(within: 5), "the island should say that recording stopped")
-        XCTAssertEqual(notice.label, "Recording stopped at the two-minute limit.")
+        XCTAssertEqual(notice.label, "Recording stopped at the limit of 2 minutes.")
         attach(app, "voice-command-two-minute-limit")
+        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 15), "the command should still run")
+        XCTAssertTrue(notice.gone(within: 5))
+    }
+
+    func testCappedVoiceCommandWarnsBeforeAgentChoice() {
+        let app = XCUIApplication.launched(mock: "folders", environment: ["HERDR_DICTATION_LIMIT": "open herdr iop"])
+        XCTAssertTrue(app.staticTexts["herdr-app"].firstMatch.exists(within: 15))
+        pressVoiceShortcut(app)
+        let note = app.staticTexts["voice-command-picker-note"].firstMatch
+        XCTAssertTrue(note.exists(within: 5))
+        XCTAssertEqual(note.label, "Recording stopped at the limit of 2 minutes.")
+        XCTAssertTrue(app.buttons["voice-command-choice-herdr-app"].firstMatch.exists)
+        attach(app, "voice-command-capped-picker")
+        app.buttons["voice-command-picker-cancel"].firstMatch.tap()
+        XCTAssertTrue(note.gone(within: 5))
+        XCTAssertFalse(app.otherElements["chat-view"].firstMatch.exists)
     }
 
     private func pressVoiceShortcut(_ app: XCUIApplication) {

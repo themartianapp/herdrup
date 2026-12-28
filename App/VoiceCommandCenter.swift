@@ -579,7 +579,7 @@ final class VoiceCommandCenter: ObservableObject {
 
     private func expireNotice(after seconds: Double) {
         #if DEBUG
-        if Self.mockTranscript != nil || SpeechDictator.limitFixture != nil { return }
+        if Self.mockTranscript != nil { return }
         #endif
         guard let id = feedback?.id else { return }
         noticeTask = Task { [weak self] in
@@ -607,7 +607,7 @@ struct VoiceCommandHUD: View {
         case .idle:
             switch center.feedback {
             case .message(_, let text): return .message(text)
-            case .choose(_, let picker, _): return .picker(picker)
+            case .choose(_, let picker, let note): return .picker(picker, note: note)
             case nil: return nil
             }
         }

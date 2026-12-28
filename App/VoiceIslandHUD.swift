@@ -21,7 +21,7 @@ struct VoiceIslandHUD: View {
         case hearing(String)
         case transcribing(String)
         case message(String)
-        case picker(VoiceCommandPicker)
+        case picker(VoiceCommandPicker, note: String?)
 
         /// What the pop-up morphs between; the words changing inside one step is not a step.
         fileprivate enum Step { case waiting, hearing, transcribing, message, picker }
@@ -183,8 +183,8 @@ struct VoiceIslandHUD: View {
                     // Attached, the line sits under the hardware island, where a header would be.
                     .padding(.top, attached ? IslandMetrics.headerHeight : IslandMetrics.bottomPadding)
                     .accessibilityIdentifier("voice-command-notice")
-            case .picker(let picker):
-                VoiceIslandPicker(picker: picker, center: center)
+            case .picker(let picker, let note):
+                VoiceIslandPicker(picker: picker, note: note, center: center)
             }
         }
         .padding(.horizontal, IslandMetrics.sidePadding)
@@ -259,7 +259,7 @@ struct VoiceIslandHUD: View {
         case .hearing(let heard): announce(heard)
         case .transcribing(let heard): announce(heard.isEmpty ? "Transcribing…" : heard)
         case .message(let text): announce(text)
-        case .picker: announce("Which agent?")
+        case .picker(_, let note): announce(note.map { "\($0) Which agent?" } ?? "Which agent?")
         }
     }
 
@@ -451,6 +451,7 @@ private struct IslandWaveform: View {
 /// close button; picking runs the command for it.
 private struct VoiceIslandPicker: View {
     let picker: VoiceCommandPicker
+    let note: String?
     @ObservedObject var center: VoiceCommandCenter
 
     var body: some View {
@@ -468,6 +469,14 @@ private struct VoiceIslandPicker: View {
                 .padding(.top, DesignTokens.Space.stackLarge)
                 .padding(.bottom, DesignTokens.Space.stackMedium)
                 .accessibilityIdentifier("voice-command-picker-title")
+            if let note {
+                Text(note)
+                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, DesignTokens.Space.stackMedium)
+                    .accessibilityIdentifier("voice-command-picker-note")
+            }
             ForEach(picker.choices, id: \.self) { choice in
                 row(choice)
             }

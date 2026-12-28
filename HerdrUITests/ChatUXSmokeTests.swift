@@ -611,6 +611,25 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Dictation - recovered", fullScreen: true)
     }
 
+    func testCappedDictationTimeoutWarnsBeforeUsingLiveText() {
+        let words = "Check the latest build"
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1", "HERDR_DICTATION_TIMEOUT": "1",
+                                       "HERDR_DICTATION_PREVIEW": words, "HERDR_DICTATION_LIMIT": words])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(field.exists(within: 10))
+        app.buttons.matching(identifier: "composer-dictation").firstMatch.tap()
+        let alert = app.alerts["Dictation"]
+        XCTAssertTrue(alert.buttons["Use live text"].exists(within: 10))
+        let message = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "timed out")).firstMatch
+        XCTAssertTrue(message.label.contains("limit of 2 minutes"))
+        XCTAssertTrue(message.label.contains("Recording kept"))
+        XCTAssertTrue(alert.buttons["Retry"].exists)
+        XCTAssertTrue(alert.buttons["Save audio"].exists)
+        record(app, "Dictation - capped timeout", fullScreen: true)
+        alert.buttons["Use live text"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == words })
+    }
+
     /// A cloud recording that runs into the two-minute limit still types what it heard, and says
     /// that the rest is missing.
     func testDictationStoppedAtTheLimitKeepsTheTextAndSaysSo() {
@@ -622,7 +641,7 @@ final class ChatUXSmokeTests: XCTestCase {
         field.typeText("Draft")
         app.buttons.matching(identifier: "composer-dictation").firstMatch.tap()
         let alert = app.alerts["Dictation"]
-        XCTAssertTrue(alert.staticTexts["Recording stopped at the two-minute limit."].exists(within: 15))
+        XCTAssertTrue(alert.staticTexts["Recording stopped at the limit of 2 minutes."].exists(within: 15))
         XCTAssertFalse(alert.buttons["Retry"].exists, "the text arrived, so there is nothing to retry")
         record(app, "Dictation - two-minute limit", fullScreen: true)
         alert.buttons["OK"].tap()
@@ -638,7 +657,7 @@ final class ChatUXSmokeTests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [.command, .shift])
         let notice = app.staticTexts["voice-command-notice"].firstMatch
         XCTAssertTrue(notice.exists(within: 15))
-        XCTAssertEqual(notice.label, "Recording stopped at the two-minute limit.")
+        XCTAssertEqual(notice.label, "Recording stopped at the limit of 2 minutes.")
         XCTAssertFalse(app.alerts["Dictation"].exists)
         let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Check the latest build"))
         XCTAssertTrue(sent.firstMatch.exists(within: 10), "\"press enter\" should still send the message")
