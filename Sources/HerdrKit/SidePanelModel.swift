@@ -216,7 +216,11 @@ public struct SidePanelState: Equatable, Sendable {
 
     /// Opens a file tab (reusing an existing tab with the same `id` or `path`) and activates it.
     /// Increments `fileOpenGenerations` so an already-open tab reloads fresh bytes when reopened.
-    public mutating func openFile(_ file: ChatFile) {
+    /// Refuses secret or hidden file paths (`ChatFile.isBlockedSecretOrHiddenPath`).
+    public mutating func openFile(_ file: ChatFile, cwd: String? = nil) {
+        guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: cwd) else {
+            return
+        }
         let newTab = SidePanelTab.file(file)
         if let idx = tabs.firstIndex(where: { existing in
             if case .file(let f) = existing {

@@ -74,13 +74,14 @@ final class ChatTools {
         storedLastSelection = tab
     }
 
-    func openChatFile(_ file: ChatFile) {
+    func openChatFile(_ file: ChatFile, cwd: String? = nil) {
+        guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: cwd) else { return }
         viewerControls = []
         storedLastSelection = .preview
-        panel.openFile(file)
+        panel.openFile(file, cwd: cwd)
     }
 
-    func fallbackFiles(from model: ChatModel, paneID: String, hostID: String) -> [ChatFile] {
+    func fallbackFiles(from model: ChatModel, paneID: String, hostID: String, cwd: String = "") -> [ChatFile] {
         let rev = model.turnsRevision
         if let cached = fallbackFilesCache,
            cached.revision == rev,
@@ -91,16 +92,17 @@ final class ChatTools {
         let extracted = ChatFile.extractFromTurns(
             model.turns,
             paneId: paneID,
-            hostId: hostID
-        )
+            hostId: hostID,
+            cwd: cwd
+        ).filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd.isEmpty ? nil : cwd) }
         fallbackFilesCache = (rev, paneID, hostID, extracted)
         return extracted
     }
 
-    func refreshAgentFiles(client: HerdrClient, paneID: String, hostID: String) async {
+    func refreshAgentFiles(client: HerdrClient, paneID: String, hostID: String, cwd: String? = nil) async {
         #if DEBUG
         if let fixture = SidePanelFixture.current {
-            serverFiles = fixture.files
+            serverFiles = fixture.files.filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd) }
             loadingFiles = false
             return
         }
@@ -112,7 +114,9 @@ final class ChatTools {
         loadingFiles = true
         defer { loadingFiles = false }
         if let page = try? await client.agentFiles(target: paneID) {
-            serverFiles = page.files.map { ChatFile(item: $0, paneId: paneID, hostId: hostID) }
+            serverFiles = page.files
+                .map { ChatFile(item: $0, paneId: paneID, hostId: hostID) }
+                .filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd) }
             filesRevision = page.revision
         }
     }
@@ -269,6 +273,9 @@ final class ChatTools {
     func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
               attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil,
               isGuest: Bool = false) {
+        if attachment == nil && ChatFile.isBlockedSecretOrHiddenPath(path, cwd: agent?.cwd) {
+            return
+        }
         request?.cancel()
         snapshotCurrentDocument()
         replaceInlineMedia(with: nil)
@@ -488,10 +495,14 @@ struct ChatToolsPanel<Terminal: View>: View {
     }
 
     private var resolvedFiles: [ChatFile] {
+        let cwd = agent?.cwd
+        let raw: [ChatFile]
         if let serverFiles = tools.serverFiles {
-            return serverFiles
+            raw = serverFiles
+        } else {
+            raw = tools.fallbackFiles(from: model, paneID: paneID, hostID: hostID, cwd: cwd ?? "")
         }
-        return tools.fallbackFiles(from: model, paneID: paneID, hostID: hostID)
+        return raw.filter { !ChatFile.isBlockedSecretOrHiddenPath($0.path, cwd: cwd) }
     }
 
     var body: some View {
@@ -510,7 +521,7 @@ struct ChatToolsPanel<Terminal: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tools-panel")
         .environment(\.openChatFile) { file in
-            tools.openChatFile(file)
+            tools.openChatFile(file, cwd: agent?.cwd)
             onSaveMemory?()
         }
         .environment(\.chatFileSourceProvider, sourceProvider)
@@ -533,7 +544,7 @@ struct ChatToolsPanel<Terminal: View>: View {
         }
         .background { keyboardShortcuts }
         .task(id: paneID) {
-            await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID)
+            await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID, cwd: agent?.cwd)
         }
         .task(id: "\(hostID)|\(paneID)|side-panel-events") {
             await listenForSidePanelEvents()
@@ -578,7 +589,8 @@ struct ChatToolsPanel<Terminal: View>: View {
             }
 
             HStack(spacing: Space.stackSmall) {
-                if let activeFile = tools.panel.activeTab?.file {
+                if let activeFile = tools.panel.activeTab?.file,
+                   !ChatFile.isBlockedSecretOrHiddenPath(activeFile.path, cwd: agent?.cwd) {
                     if tools.hasLegacyPreview(for: activeFile),
                        tools.versions.count > 1 || (tools.failure != nil && !tools.versions.isEmpty) {
                         Menu {
@@ -933,7 +945,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                 switch line {
                 case .filesChanged(let event):
                     if event.paneID == paneID, event.revision != tools.filesRevision {
-                        await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID)
+                        await tools.refreshAgentFiles(client: client, paneID: paneID, hostID: hostID, cwd: agent?.cwd)
                     }
                 case .toolRequested(let request):
                     if request.paneID == nil || request.paneID == paneID {

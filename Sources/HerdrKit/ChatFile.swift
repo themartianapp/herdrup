@@ -454,6 +454,9 @@ out.flush()
 
     static func isSecretFilename(_ base: String) -> Bool {
         let lower = base.lowercased()
+        if lower == ".env" || lower.hasPrefix(".env.") {
+            return true
+        }
         if secretExactNames.contains(lower) {
             return true
         }
@@ -473,6 +476,56 @@ out.flush()
             }
         }
         return false
+    }
+
+    /// Central client-side guard used by the start page, reply cards, remembered tabs,
+    /// `ChatFileViewer`, and `ChatFileReader` (including Save/Share) so secret or hidden
+    /// files are never listed, opened, or exported.
+    static func isBlockedChatFilePath(_ rawPath: String, cwd: String? = nil) -> Bool {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= maxPathBytes,
+              !hasControlOrBidiChars(trimmed),
+              !trimmed.contains("\\"),
+              !isWindowsDrivePath(trimmed),
+              !trimmed.hasPrefix("~"),
+              !trimmed.hasSuffix("/"),
+              !hasDotDotSegment(trimmed)
+        else {
+            return true
+        }
+
+        let isRelative = !trimmed.hasPrefix("/")
+        let clean = cleanPOSIXPath(trimmed)
+        if clean == "." || clean == "/" || clean == ".." || clean.hasPrefix("../") {
+            return true
+        }
+
+        let segments = clean.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let base = segments.last else { return true }
+        if isSecretFilename(base) {
+            return true
+        }
+        for seg in segments {
+            let lowerSeg = seg.lowercased()
+            if secretFolderNames.contains(lowerSeg) || isSecretFilename(seg) {
+                return true
+            }
+        }
+
+        let cleanCwd: String
+        if let cwd, !cwd.isEmpty, cwd.hasPrefix("/"), !hasControlOrBidiChars(cwd), !cwd.contains("\\"), !hasDotDotSegment(cwd) {
+            cleanCwd = cleanPOSIXPath(cwd)
+        } else {
+            cleanCwd = ""
+        }
+
+        do {
+            try checkSafety(cleanPath: clean, cleanCwd: cleanCwd, isRelative: isRelative)
+            return false
+        } catch {
+            return true
+        }
     }
 
     private static func isSecretDataStem(_ stem: String) -> Bool {
@@ -752,7 +805,19 @@ out.flush()
         "api-key", "api_key", "apikey", "api-keys", "api_keys", "apikeys",
     ]
 
+    private static let secretFolderNames: Set<String> = [
+        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker",
+    ]
+
     private static let secretExactNames: Set<String> = [
+        ".env",
+        ".envrc",
+        ".netrc",
+        ".pgpass",
+        ".htpasswd",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
         "authorized_keys",
         "known_hosts",
         "netrc",

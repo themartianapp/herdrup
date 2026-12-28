@@ -360,6 +360,12 @@ public struct ChatFile: Identifiable, Equatable, Hashable, Sendable {
         )
     }
 
+    /// True when `path` is a secret, hidden/dotfile, traversal, or blocked system path that
+    /// must never be listed on the start page, opened in a tab, or saved/shared.
+    public static func isBlockedSecretOrHiddenPath(_ path: String, cwd: String? = nil) -> Bool {
+        ChatFilePolicy.isBlockedChatFilePath(path, cwd: cwd)
+    }
+
     public var filename: String {
         ChatFilePolicy.basename(of: path)
     }

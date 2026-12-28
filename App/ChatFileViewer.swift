@@ -233,7 +233,9 @@ struct ChatFileViewer: View {
             fallbackStateView(
                 symbol: "exclamationmark.triangle",
                 message: error.errorDescription ?? "This file could not be opened.",
-                canSave: state.rawBytes != nil || (effectiveSource != nil && error != .notFound && error != .permissionDenied),
+                canSave: error.allowsExport
+                    && !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: agentWorkingDirectory)
+                    && (state.rawBytes != nil || effectiveSource != nil),
                 canReload: error.canReload
             )
         }
@@ -339,10 +341,16 @@ struct ChatFileViewer: View {
     private func loadFile() async {
         cleanupTempFile()
         controls = []
+        state.rawBytes = nil
         state.showSource = false
         state.wrapLines = false
         state.imageZoom = 1
         state.loadState = .loading(progress: nil)
+
+        if ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: agentWorkingDirectory) {
+            state.loadState = .failed(.secretFileNotAllowed)
+            return
+        }
 
         if !file.exists && preloadedData == nil {
             state.loadState = .failed(.notFound)
@@ -441,7 +449,8 @@ struct ChatFileViewer: View {
                 let loaded = try await ChatFileReader.readAll(
                     file: file,
                     source: src,
-                    limits: limits
+                    limits: limits,
+                    cwd: agentWorkingDirectory
                 ) { fraction in
                     Task { @MainActor [weak box] in
                         guard let box else { return }
@@ -648,6 +657,7 @@ struct ChatFileViewer: View {
     }
 
     private func triggerSave() {
+        guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: agentWorkingDirectory) else { return }
         if state.rawBytes != nil {
             state.showExporter = true
         } else {
@@ -656,6 +666,7 @@ struct ChatFileViewer: View {
     }
 
     private func triggerShare() {
+        guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: agentWorkingDirectory) else { return }
         if shareURL() != nil {
             state.showShareSheet = true
         } else {
@@ -675,6 +686,10 @@ struct ChatFileViewer: View {
 
     @MainActor
     private func downloadForExport(share: Bool) async {
+        guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: agentWorkingDirectory) else {
+            state.exportError = ChatFileLoadError.secretFileNotAllowed.errorDescription
+            return
+        }
         guard let src = effectiveSource else {
             state.exportError = "No host connection is available to download this file."
             return
@@ -684,7 +699,8 @@ struct ChatFileViewer: View {
                 file: file,
                 source: src,
                 limits: limits,
-                validate: false
+                validate: false,
+                cwd: agentWorkingDirectory
             )
             state.rawBytes = loaded.data
             if share {

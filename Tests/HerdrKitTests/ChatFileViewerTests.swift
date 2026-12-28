@@ -453,4 +453,66 @@ final class ChatFileViewerTests: XCTestCase {
         let exported = try await ChatFileReader.readAll(file: file, source: source, validate: false)
         XCTAssertEqual(exported.data, brokenPDF)
     }
+
+    func testSecretAndHiddenFilesBlockedForPreviewAndExport() async throws {
+        let secretPaths = [
+            ".env",
+            ".env.local",
+            ".env.production",
+            "config/.env",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_ed25519",
+            ".ssh/id_ed25519",
+            "keys/server.pem",
+            "keys/private.key",
+            "tokens.json",
+            "api-keys.json",
+            "secrets.yaml",
+            "credentials.json",
+            ".npmrc",
+            ".netrc",
+        ]
+
+        let payload = Data("SECRET=1".utf8)
+        let source = MockRangeSource(supportsRangeRead: true, data: payload, mime: "text/plain", version: "v1")
+
+        for path in secretPaths {
+            XCTAssertTrue(
+                ChatFile.isBlockedSecretOrHiddenPath(path),
+                "Expected secret/hidden path to be blocked: \(path)"
+            )
+            let file = ChatFile.fromPath(path, paneId: "w1:p1", hostId: "h1")
+            // Preview read blocked.
+            do {
+                _ = try await ChatFileReader.readAll(file: file, source: source, validate: true)
+                XCTFail("Expected preview read blocked for \(path)")
+            } catch let error as ChatFileLoadError {
+                XCTAssertEqual(error, .secretFileNotAllowed)
+                XCTAssertFalse(error.allowsExport)
+            }
+            // Save/Share export read (`validate: false`) also blocked.
+            do {
+                _ = try await ChatFileReader.readAll(file: file, source: source, validate: false)
+                XCTFail("Expected export read blocked for \(path)")
+            } catch let error as ChatFileLoadError {
+                XCTAssertEqual(error, .secretFileNotAllowed)
+            }
+        }
+
+        // Non-secret file inside a dot-prefixed worktree cwd is still allowed when cwd matches.
+        XCTAssertFalse(
+            ChatFile.isBlockedSecretOrHiddenPath(
+                "/work/.cache/wt/report.pdf",
+                cwd: "/work/.cache/wt"
+            )
+        )
+        // But .env inside that same worktree is still blocked.
+        XCTAssertTrue(
+            ChatFile.isBlockedSecretOrHiddenPath(
+                "/work/.cache/wt/.env",
+                cwd: "/work/.cache/wt"
+            )
+        )
+    }
 }

@@ -316,4 +316,14 @@ final class SidePanelModelTests: XCTestCase {
         state.closeTab(planTabID)
         XCTAssertEqual(state.openGeneration(for: plan.id), 0)
     }
+
+    func testSidePanelRefusesSecretFiles() {
+        var state = SidePanelState()
+        for path in [".env", ".env.local", "id_rsa", ".ssh/id_ed25519", "tokens.json", "secrets.yaml"] {
+            let file = ChatFile.fromPath(path, paneId: "w1:p1", hostId: "h1")
+            state.openFile(file)
+            XCTAssertTrue(state.tabs.isEmpty, "Secret file \(path) must not open as a tab")
+            XCTAssertFalse(state.isOpen)
+        }
+    }
 }

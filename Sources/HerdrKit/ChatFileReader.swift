@@ -92,6 +92,7 @@ public struct ChatFileLimits: Equatable, Sendable {
 public enum ChatFileLoadError: Error, LocalizedError, Equatable, Sendable {
     case notFound
     case permissionDenied
+    case secretFileNotAllowed
     case tooLarge(limitBytes: Int, actualBytes: UInt64?)
     case fileChanged
     case corrupted(String)
@@ -105,6 +106,8 @@ public enum ChatFileLoadError: Error, LocalizedError, Equatable, Sendable {
             return "This file could not be found on the host."
         case .permissionDenied:
             return "You do not have permission to open this file."
+        case .secretFileNotAllowed:
+            return "Sensitive or secret files cannot be opened."
         case .tooLarge(let limitBytes, _):
             return "This file is larger than the \(ChatPreviewFooter.formatBytes(limitBytes)) preview limit."
         case .fileChanged:
@@ -117,6 +120,16 @@ public enum ChatFileLoadError: Error, LocalizedError, Equatable, Sendable {
             return "File loading was cancelled."
         case .readFailed(let detail):
             return detail.isEmpty ? "This file could not be read from the host." : detail
+        }
+    }
+
+    /// Whether the user can still try saving or sharing this file from the error state.
+    public var allowsExport: Bool {
+        switch self {
+        case .notFound, .permissionDenied, .secretFileNotAllowed:
+            return false
+        default:
+            return true
         }
     }
 
@@ -222,9 +235,13 @@ public enum ChatFileReader {
         limits: ChatFileLimits = .default,
         chunkSize: Int = ChatFileLimits.defaultChunkBytes,
         validate: Bool = true,
+        cwd: String? = nil,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> ChatFileLoadedBytes {
         try Task.checkCancellation()
+        if ChatFilePolicy.isBlockedChatFilePath(file.path, cwd: cwd) {
+            throw ChatFileLoadError.secretFileNotAllowed
+        }
 
         if await source.supportsRangeRead {
             return try await readAllViaRanges(
@@ -375,9 +392,13 @@ public enum ChatFileReader {
         source: any ChatFileRangeSource,
         offset: UInt64,
         length: Int,
-        version: String?
+        version: String?,
+        cwd: String? = nil
     ) async throws -> FileRangeResult {
         try Task.checkCancellation()
+        if ChatFilePolicy.isBlockedChatFilePath(path, cwd: cwd) {
+            throw ChatFileLoadError.secretFileNotAllowed
+        }
         let clamped = max(0, min(length, ChatFileLimits.maxRangeChunkBytes))
         do {
             let result = try await source.readRange(
@@ -711,9 +732,10 @@ public enum ChatFileReader {
         switch error {
         case .notFound:
             return .notFound
-        case .permissionDenied, .unavailableForGuest, .unavailableForPeer,
-             .secretFileNotAllowed, .hiddenFileNotAllowed, .blockedSystemPath:
+        case .permissionDenied, .unavailableForGuest, .unavailableForPeer:
             return .permissionDenied
+        case .secretFileNotAllowed, .hiddenFileNotAllowed, .blockedSystemPath:
+            return .secretFileNotAllowed
         case .tooLarge(let limit):
             return .tooLarge(limitBytes: limit, actualBytes: nil)
         case .fileChanged:
