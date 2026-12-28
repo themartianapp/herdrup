@@ -604,7 +604,10 @@ public struct AccountLocalSync {
     @discardableResult
     private func stage(_ key: SyncKey, _ body: SyncBody?, into summary: inout AccountSyncSummary) async throws -> Bool {
         do {
-            let change = try body.map { try SyncChange.upsert(key, $0) } ?? (try SyncChange.delete(key))
+            // A prompt edit can be delayed past a resend and a subsequent edit
+            // on another device. Only the service can still tell the two apart.
+            let base = key.collection == .prompts && body != nil ? await engine.serverRev(key) : nil
+            let change = try body.map { try SyncChange.upsert(key, $0, baseRev: base) } ?? (try SyncChange.delete(key))
             try await engine.stage(change)
             return true
         } catch let error as SyncError {

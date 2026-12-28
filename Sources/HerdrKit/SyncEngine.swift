@@ -506,6 +506,15 @@ public actor SyncEngine {
                 state.items.removeAll { $0.key == conflict.key }
             }
             dropPending(change)
+            // A lost response can turn a retry into a revision conflict. There is
+            // no competing edit to report if the value is already there or if the
+            // preceding unanswered push landed first. The pull settles that send.
+            if change.key.collection == .prompts, let server = conflict.server,
+               server.body == change.body || state.itemSends?.contains(where: {
+                   $0.change.key == change.key && $0.mayHaveWritten(server)
+               }) == true {
+                continue
+            }
             report.conflicts.append(SyncConflict(local: change, server: conflict.server))
         }
     }
