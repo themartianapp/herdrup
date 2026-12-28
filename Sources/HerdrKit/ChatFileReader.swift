@@ -4,8 +4,11 @@ import Foundation
 public struct ChatFileLimits: Equatable, Sendable {
     /// Server-side `fs.read_range` per-request clamp (1 MiB, `SPEC-step2.md` §1).
     public static let maxRangeChunkBytes = 1 * 1024 * 1024
-    /// Default chunk size for sequential range reads (512 KiB balances round-trips and memory).
-    public static let defaultChunkBytes = 512 * 1024
+    /// Default chunk size for sequential range reads (1 MiB minimizes round trips on large PDFs/sheets).
+    public static let defaultChunkBytes = 1 * 1024 * 1024
+    /// Prefix cap for bounded delimited-table (CSV/TSV) previews so multi-megabyte tables render
+    /// immediately without downloading the whole file into memory.
+    public static let defaultCSVPreviewBytes = 2 * 1024 * 1024
 
     public let maxTextBytes: Int
     public let maxImageBytes: Int
@@ -223,6 +226,27 @@ public struct ChatFileLoadedBytes: Equatable, Sendable {
     }
 }
 
+/// Parsed prefix preview of a delimited table (CSV/TSV), bounded so large tables (e.g. 23 MB CSV)
+/// show rows immediately without loading the entire file into memory.
+public struct ChatFileTablePreview: Equatable, Sendable {
+    public let document: ChatTableDocument
+    public let previewText: String
+    public let totalBytes: UInt64
+    public let truncatedBySize: Bool
+
+    public init(
+        document: ChatTableDocument,
+        previewText: String,
+        totalBytes: UInt64,
+        truncatedBySize: Bool
+    ) {
+        self.document = document
+        self.previewText = previewText
+        self.totalBytes = totalBytes
+        self.truncatedBySize = truncatedBySize
+    }
+}
+
 /// Reads chat files using `fs.stat_file` + `fs.read_range` when supported, or falls back to
 /// today's `fs.read_file` / SSH reader with today's size limits on older hosts.
 public enum ChatFileReader {
@@ -386,6 +410,259 @@ public enum ChatFileReader {
         )
     }
 
+    /// Reads at most `maxPreviewBytes` of a delimited table (CSV/TSV) via `fs.read_range` and parses
+    /// it off the main thread so large tables (e.g. 23 MB CSV) display rows immediately without
+    /// downloading the whole file or hitting `maxSheetBytes`.
+    public static func readTablePreview(
+        file: ChatFile,
+        source: any ChatFileRangeSource,
+        limits: ChatFileLimits = .default,
+        maxPreviewBytes: Int = ChatFileLimits.defaultCSVPreviewBytes,
+        cwd: String? = nil,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> ChatFileTablePreview {
+        try Task.checkCancellation()
+        if ChatFilePolicy.isBlockedChatFilePath(file.path, cwd: cwd) {
+            throw ChatFileLoadError.secretFileNotAllowed
+        }
+
+        let previewCap = max(64 * 1024, min(maxPreviewBytes, limits.maxSheetBytes))
+
+        if await source.supportsRangeRead {
+            let stat: FileStatResult
+            do {
+                stat = try await source.stat(path: file.path)
+            } catch let error as ChatFileLoadError {
+                throw error
+            } catch let error as APIError {
+                throw mapAPIError(error, limitBytes: limits.maxDownloadBytes)
+            } catch is CancellationError {
+                throw ChatFileLoadError.cancelled
+            } catch {
+                throw ChatFileLoadError.readFailed(error.localizedDescription)
+            }
+
+            let targetBytes = Int(min(stat.size, UInt64(previewCap)))
+            let truncatedBySize = stat.size > UInt64(targetBytes)
+            var buffer = Data()
+            buffer.reserveCapacity(targetBytes)
+            var offset: UInt64 = 0
+            let chunkCap = ChatFileLimits.maxRangeChunkBytes
+
+            while buffer.count < targetBytes {
+                try Task.checkCancellation()
+                let want = min(chunkCap, targetBytes - buffer.count)
+                let piece: FileRangeResult
+                do {
+                    piece = try await source.readRange(
+                        path: file.path,
+                        offset: offset,
+                        length: want,
+                        version: stat.version
+                    )
+                } catch let error as ChatFileLoadError {
+                    throw error
+                } catch let error as APIError {
+                    throw mapAPIError(error, limitBytes: limits.maxDownloadBytes)
+                } catch is CancellationError {
+                    throw ChatFileLoadError.cancelled
+                } catch {
+                    throw ChatFileLoadError.readFailed(error.localizedDescription)
+                }
+
+                if !piece.version.isEmpty && piece.version != stat.version {
+                    throw ChatFileLoadError.fileChanged
+                }
+                guard let chunk = piece.data else {
+                    throw ChatFileLoadError.corrupted("The host returned malformed file data.")
+                }
+                let allowed = min(chunk.count, targetBytes - buffer.count)
+                if allowed > 0 {
+                    buffer.append(chunk.prefix(allowed))
+                    offset += UInt64(allowed)
+                }
+                if targetBytes > 0 {
+                    onProgress?(min(1.0, Double(buffer.count) / Double(targetBytes)))
+                }
+                if piece.eof || chunk.isEmpty || buffer.count >= targetBytes {
+                    break
+                }
+            }
+
+            let parseSlice = truncatedBySize ? trimTrailingPartialLine(buffer) : buffer
+            var doc = try ChatTableParser.parseDelimited(data: parseSlice, filename: file.filename, limits: limits)
+            if truncatedBySize {
+                let rowCount = doc.sheets.first?.rows.count ?? 0
+                let totalLabel = ChatPreviewFooter.formatBytes(Int(clamping: stat.size))
+                let note = "Showing the first \(rowCount) rows of \(totalLabel). Save to view the full file."
+                doc = ChatTableDocument(sheets: doc.sheets, truncated: true, truncationNote: note)
+            }
+            let previewText = String(decoding: parseSlice, as: UTF8.self)
+            onProgress?(1.0)
+            return ChatFileTablePreview(
+                document: doc,
+                previewText: previewText,
+                totalBytes: stat.size,
+                truncatedBySize: truncatedBySize
+            )
+        }
+
+        // Legacy fallback without `fs_read_range`.
+        let loaded = try await readAll(file: file, source: source, limits: limits, validate: true, cwd: cwd, onProgress: onProgress)
+        let doc = try ChatTableParser.parseDelimited(data: loaded.data, filename: file.filename, limits: limits)
+        return ChatFileTablePreview(
+            document: doc,
+            previewText: String(decoding: loaded.data, as: UTF8.self),
+            totalBytes: loaded.size,
+            truncatedBySize: false
+        )
+    }
+
+    /// Streams a file directly to `destinationURL` on disk via `fs.read_range` without accumulating
+    /// the entire file (e.g. a 36 MB PDF) in a heap `Data` buffer.
+    public static func streamToFile(
+        file: ChatFile,
+        source: any ChatFileRangeSource,
+        destinationURL: URL,
+        limits: ChatFileLimits = .default,
+        chunkSize: Int = ChatFileLimits.defaultChunkBytes,
+        validate: Bool = true,
+        cwd: String? = nil,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> (mime: String, size: UInt64, version: String?) {
+        try Task.checkCancellation()
+        if ChatFilePolicy.isBlockedChatFilePath(file.path, cwd: cwd) {
+            throw ChatFileLoadError.secretFileNotAllowed
+        }
+
+        let stat: FileStatResult
+        do {
+            stat = try await source.stat(path: file.path)
+        } catch let error as ChatFileLoadError {
+            throw error
+        } catch let error as APIError {
+            let cap = validate ? limits.maxPreviewBytes(for: file.kind, path: file.path, mime: file.mime) : limits.maxDownloadBytes
+            throw mapAPIError(error, limitBytes: cap)
+        } catch is CancellationError {
+            throw ChatFileLoadError.cancelled
+        } catch {
+            throw ChatFileLoadError.readFailed(error.localizedDescription)
+        }
+
+        let effectiveMime = stat.mime.isEmpty ? file.mime : stat.mime
+        let maxBytes = validate
+            ? limits.maxPreviewBytes(for: file.kind, path: file.path, mime: effectiveMime)
+            : limits.maxDownloadBytes
+        guard stat.size <= UInt64(maxBytes) else {
+            throw ChatFileLoadError.tooLarge(limitBytes: maxBytes, actualBytes: stat.size)
+        }
+
+        let fm = FileManager.default
+        if !fm.createFile(atPath: destinationURL.path, contents: nil) {
+            throw ChatFileLoadError.readFailed("Could not create temporary file.")
+        }
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forWritingTo: destinationURL)
+        } catch {
+            try? fm.removeItem(at: destinationURL)
+            throw ChatFileLoadError.readFailed(error.localizedDescription)
+        }
+
+        var succeeded = false
+        defer {
+            try? handle.close()
+            if !succeeded {
+                try? fm.removeItem(at: destinationURL)
+            }
+        }
+
+        if stat.size == 0 {
+            succeeded = true
+            onProgress?(1.0)
+            return (effectiveMime, 0, stat.version)
+        }
+
+        let clampedChunk = max(1, min(chunkSize, ChatFileLimits.maxRangeChunkBytes))
+        var offset: UInt64 = 0
+        var checkedHeader = false
+
+        while true {
+            try Task.checkCancellation()
+            let remaining = UInt64(maxBytes) - offset
+            let want = Int(min(UInt64(clampedChunk), remaining + 1))
+            let piece: FileRangeResult
+            do {
+                piece = try await source.readRange(
+                    path: file.path,
+                    offset: offset,
+                    length: min(clampedChunk, max(1, want)),
+                    version: stat.version
+                )
+            } catch let error as ChatFileLoadError {
+                throw error
+            } catch let error as APIError {
+                throw mapAPIError(error, limitBytes: maxBytes)
+            } catch is CancellationError {
+                throw ChatFileLoadError.cancelled
+            } catch {
+                throw ChatFileLoadError.readFailed(error.localizedDescription)
+            }
+
+            if !piece.version.isEmpty && piece.version != stat.version {
+                throw ChatFileLoadError.fileChanged
+            }
+            guard let chunk = piece.data else {
+                throw ChatFileLoadError.corrupted("The host returned malformed file data.")
+            }
+            if offset + UInt64(chunk.count) > UInt64(maxBytes) {
+                throw ChatFileLoadError.tooLarge(limitBytes: maxBytes, actualBytes: piece.size)
+            }
+
+            // Fail fast on the first chunk for non-PDF files rather than downloading 36 MB first.
+            if validate && !checkedHeader && !chunk.isEmpty {
+                checkedHeader = true
+                if file.kind == .pdf {
+                    let header = Data("%PDF-".utf8)
+                    guard chunk.prefix(1024).range(of: header) != nil else {
+                        throw ChatFileLoadError.corrupted("This file is not a valid PDF.")
+                    }
+                }
+            }
+
+            if !chunk.isEmpty {
+                do {
+                    try handle.write(contentsOf: chunk)
+                } catch {
+                    throw ChatFileLoadError.readFailed(error.localizedDescription)
+                }
+                offset += UInt64(chunk.count)
+            }
+
+            if stat.size > 0 {
+                onProgress?(min(1.0, Double(offset) / Double(stat.size)))
+            }
+            if piece.eof || chunk.isEmpty || offset >= stat.size {
+                break
+            }
+        }
+
+        succeeded = true
+        onProgress?(1.0)
+        return (effectiveMime, offset, stat.version)
+    }
+
+    private static func trimTrailingPartialLine(_ data: Data) -> Data {
+        guard !data.isEmpty else { return data }
+        if let lastNL = data.lastIndex(of: 0x0A) {
+            return data.prefix(upTo: data.index(after: lastNL))
+        }
+        if let lastCR = data.lastIndex(of: 0x0D) {
+            return data.prefix(upTo: data.index(after: lastCR))
+        }
+        return data
+    }
+
     /// Reads one bounded byte range (used by `AVAssetResourceLoaderDelegate` for audio/video streaming).
     public static func readWindow(
         path: String,
@@ -502,185 +779,187 @@ public enum ChatFileReader {
     /// Headers without inflating any compressed payload. Rejects zip bombs (entry count or unpacked
     /// byte caps, including EOCD count lies and ZIP64 records) and `..` / absolute entry paths.
     public static func validateZipArchive(_ data: Data, limits: ChatFileLimits = .default) throws {
-        let bytes = [UInt8](data)
-        let n = bytes.count
-        guard n >= 22 else {
-            throw ChatFileLoadError.corrupted("This document archive is damaged and could not be opened.")
-        }
-
-        func readU16(_ offset: Int) -> UInt16 {
-            UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
-        }
-        func readU32(_ offset: Int) -> UInt32 {
-            UInt32(bytes[offset])
-                | (UInt32(bytes[offset + 1]) << 8)
-                | (UInt32(bytes[offset + 2]) << 16)
-                | (UInt32(bytes[offset + 3]) << 24)
-        }
-        func readU64(_ offset: Int) -> UInt64 {
-            UInt64(readU32(offset)) | (UInt64(readU32(offset + 4)) << 32)
-        }
-
-        // 1. Locate End of Central Directory (0x06054b50), searching backwards within max comment window.
-        let minEOCD = max(0, n - 22 - 65_535)
-        var eocdOffset: Int?
-        var pos = n - 22
-        while pos >= minEOCD {
-            if bytes[pos] == 0x50 && bytes[pos + 1] == 0x4B && bytes[pos + 2] == 0x05 && bytes[pos + 3] == 0x06 {
-                let commentLen = Int(readU16(pos + 20))
-                if pos + 22 + commentLen == n {
-                    eocdOffset = pos
-                    break
-                }
-            }
-            if pos == 0 { break }
-            pos -= 1
-        }
-        guard let eocd = eocdOffset else {
-            throw ChatFileLoadError.corrupted("This document archive is damaged and could not be opened.")
-        }
-
-        var declaredEntries = UInt64(readU16(eocd + 10))
-        var cdSize = UInt64(readU32(eocd + 12))
-        var cdOffset = UInt64(readU32(eocd + 16))
-
-        // Handle ZIP64 EOCD if sentinel values are used or a ZIP64 locator precedes EOCD.
-        let needsZip64 = (declaredEntries == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF)
-        if eocd >= 20, readU32(eocd - 20) == 0x0706_4B50 {
-            let z64Offset64 = readU64(eocd - 12)
-            guard z64Offset64 <= UInt64(eocd - 20),
-                  let z64Offset = Int(exactly: z64Offset64),
-                  z64Offset + 56 <= eocd - 20,
-                  readU32(z64Offset) == 0x0606_4B50
-            else {
-                throw ChatFileLoadError.corrupted("This document archive has an invalid ZIP64 directory.")
-            }
-            declaredEntries = readU64(z64Offset + 32)
-            cdSize = readU64(z64Offset + 40)
-            cdOffset = readU64(z64Offset + 48)
-        } else if needsZip64 {
-            throw ChatFileLoadError.corrupted("This document archive is missing its ZIP64 directory.")
-        }
-
-        if declaredEntries > UInt64(limits.maxZipEntries) {
-            throw ChatFileLoadError.corrupted("This document archive has too many entries to preview safely.")
-        }
-        guard cdOffset <= UInt64(eocd),
-              cdSize <= UInt64(eocd) - cdOffset,
-              let cdStart = Int(exactly: cdOffset),
-              let cdLength = Int(exactly: cdSize)
-        else {
-            throw ChatFileLoadError.corrupted("This document archive directory is out of bounds.")
-        }
-
-        let cdEnd = cdStart + cdLength
-        var cursor = cdStart
-        var actualEntries = 0
-        var totalUnpacked: UInt64 = 0
-
-        // 2. Walk every Central Directory entry (never trusting declaredEntries alone).
-        while cursor < cdEnd {
-            guard cursor + 46 <= cdEnd, readU32(cursor) == 0x0201_4B50 else {
-                throw ChatFileLoadError.corrupted("This document archive directory is damaged.")
-            }
-            actualEntries += 1
-            if actualEntries > limits.maxZipEntries {
-                throw ChatFileLoadError.corrupted("This document archive has too many entries to preview safely.")
+        try data.withUnsafeBytes { rawBuf in
+            let bytes = rawBuf.bindMemory(to: UInt8.self)
+            let n = bytes.count
+            guard n >= 22 else {
+                throw ChatFileLoadError.corrupted("This document archive is damaged and could not be opened.")
             }
 
-            let compressedSize32 = readU32(cursor + 20)
-            let uncompressedSize32 = readU32(cursor + 24)
-            let nameLen = Int(readU16(cursor + 28))
-            let extraLen = Int(readU16(cursor + 30))
-            let commentLen = Int(readU16(cursor + 32))
-            let localOffset32 = readU32(cursor + 42)
-
-            let nameStart = cursor + 46
-            let extraStart = nameStart + nameLen
-            let nextCursor = extraStart + extraLen + commentLen
-            guard nextCursor <= cdEnd else {
-                throw ChatFileLoadError.corrupted("This document archive entry is truncated.")
+            func readU16(_ offset: Int) -> UInt16 {
+                UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+            }
+            func readU32(_ offset: Int) -> UInt32 {
+                UInt32(bytes[offset])
+                    | (UInt32(bytes[offset + 1]) << 8)
+                    | (UInt32(bytes[offset + 2]) << 16)
+                    | (UInt32(bytes[offset + 3]) << 24)
+            }
+            func readU64(_ offset: Int) -> UInt64 {
+                UInt64(readU32(offset)) | (UInt64(readU32(offset + 4)) << 32)
             }
 
-            // Validate entry name against path traversal and control characters.
-            let nameSlice = bytes[nameStart..<(nameStart + nameLen)]
-            if nameSlice.contains(0) {
-                throw ChatFileLoadError.corrupted("This document archive contains an invalid entry name.")
-            }
-            let entryName = String(decoding: nameSlice, as: UTF8.self)
-            if entryName.hasPrefix("/") || entryName.hasPrefix("\\") || entryName.contains("\\")
-                || ChatFilePolicy.hasControlOrBidiChars(entryName)
-                || ChatFilePolicy.isWindowsDrivePath(entryName)
-                || entryName.split(separator: "/", omittingEmptySubsequences: false).contains("..")
-            {
-                throw ChatFileLoadError.corrupted("This document archive contains an unsafe entry path.")
-            }
-
-            var uncompressedSize = UInt64(uncompressedSize32)
-            var localOffset = UInt64(localOffset32)
-            if uncompressedSize32 == 0xFFFF_FFFF || compressedSize32 == 0xFFFF_FFFF || localOffset32 == 0xFFFF_FFFF {
-                // Parse ZIP64 Extended Information Extra Field (0x0001).
-                var extraPos = extraStart
-                let extraEnd = extraStart + extraLen
-                var foundZip64Extra = false
-                while extraPos + 4 <= extraEnd {
-                    let headerID = readU16(extraPos)
-                    let dataSize = Int(readU16(extraPos + 2))
-                    let fieldStart = extraPos + 4
-                    let fieldEnd = fieldStart + dataSize
-                    guard fieldEnd <= extraEnd else { break }
-                    if headerID == 0x0001 {
-                        var off = fieldStart
-                        if uncompressedSize32 == 0xFFFF_FFFF {
-                            guard off + 8 <= fieldEnd else {
-                                throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
-                            }
-                            uncompressedSize = readU64(off)
-                            off += 8
-                        }
-                        if compressedSize32 == 0xFFFF_FFFF {
-                            guard off + 8 <= fieldEnd else {
-                                throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
-                            }
-                            off += 8
-                        }
-                        if localOffset32 == 0xFFFF_FFFF {
-                            guard off + 8 <= fieldEnd else {
-                                throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
-                            }
-                            localOffset = readU64(off)
-                        }
-                        foundZip64Extra = true
+            // 1. Locate End of Central Directory (0x06054b50), searching backwards within max comment window.
+            let minEOCD = max(0, n - 22 - 65_535)
+            var eocdOffset: Int?
+            var pos = n - 22
+            while pos >= minEOCD {
+                if bytes[pos] == 0x50 && bytes[pos + 1] == 0x4B && bytes[pos + 2] == 0x05 && bytes[pos + 3] == 0x06 {
+                    let commentLen = Int(readU16(pos + 20))
+                    if pos + 22 + commentLen == n {
+                        eocdOffset = pos
                         break
                     }
-                    extraPos = fieldEnd
                 }
-                if !foundZip64Extra {
-                    throw ChatFileLoadError.corrupted("This document archive is missing ZIP64 size metadata.")
-                }
+                if pos == 0 { break }
+                pos -= 1
+            }
+            guard let eocd = eocdOffset else {
+                throw ChatFileLoadError.corrupted("This document archive is damaged and could not be opened.")
             }
 
-            // Cross-check Local File Header declared uncompressed size if present in bounds.
-            if let lfhOffset = Int(exactly: localOffset),
-               lfhOffset >= 0,
-               lfhOffset + 30 <= cdStart,
-               readU32(lfhOffset) == 0x0403_4B50
-            {
-                let lfhUncompressed32 = readU32(lfhOffset + 22)
-                if lfhUncompressed32 != 0xFFFF_FFFF {
-                    uncompressedSize = max(uncompressedSize, UInt64(lfhUncompressed32))
+            var declaredEntries = UInt64(readU16(eocd + 10))
+            var cdSize = UInt64(readU32(eocd + 12))
+            var cdOffset = UInt64(readU32(eocd + 16))
+
+            // Handle ZIP64 EOCD if sentinel values are used or a ZIP64 locator precedes EOCD.
+            let needsZip64 = (declaredEntries == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF)
+            if eocd >= 20, readU32(eocd - 20) == 0x0706_4B50 {
+                let z64Offset64 = readU64(eocd - 12)
+                guard z64Offset64 <= UInt64(eocd - 20),
+                      let z64Offset = Int(exactly: z64Offset64),
+                      z64Offset + 56 <= eocd - 20,
+                      readU32(z64Offset) == 0x0606_4B50
+                else {
+                    throw ChatFileLoadError.corrupted("This document archive has an invalid ZIP64 directory.")
                 }
+                declaredEntries = readU64(z64Offset + 32)
+                cdSize = readU64(z64Offset + 40)
+                cdOffset = readU64(z64Offset + 48)
+            } else if needsZip64 {
+                throw ChatFileLoadError.corrupted("This document archive is missing its ZIP64 directory.")
             }
 
-            let (nextTotal, overflow) = totalUnpacked.addingReportingOverflow(uncompressedSize)
-            if overflow || nextTotal > UInt64(limits.maxZipUnpackedBytes) {
-                throw ChatFileLoadError.tooLarge(
-                    limitBytes: limits.maxZipUnpackedBytes,
-                    actualBytes: overflow ? nil : nextTotal
-                )
+            if declaredEntries > UInt64(limits.maxZipEntries) {
+                throw ChatFileLoadError.corrupted("This document archive has too many entries to preview safely.")
             }
-            totalUnpacked = nextTotal
-            cursor = nextCursor
+            guard cdOffset <= UInt64(eocd),
+                  cdSize <= UInt64(eocd) - cdOffset,
+                  let cdStart = Int(exactly: cdOffset),
+                  let cdLength = Int(exactly: cdSize)
+            else {
+                throw ChatFileLoadError.corrupted("This document archive directory is out of bounds.")
+            }
+
+            let cdEnd = cdStart + cdLength
+            var cursor = cdStart
+            var actualEntries = 0
+            var totalUnpacked: UInt64 = 0
+
+            // 2. Walk every Central Directory entry (never trusting declaredEntries alone).
+            while cursor < cdEnd {
+                guard cursor + 46 <= cdEnd, readU32(cursor) == 0x0201_4B50 else {
+                    throw ChatFileLoadError.corrupted("This document archive directory is damaged.")
+                }
+                actualEntries += 1
+                if actualEntries > limits.maxZipEntries {
+                    throw ChatFileLoadError.corrupted("This document archive has too many entries to preview safely.")
+                }
+
+                let compressedSize32 = readU32(cursor + 20)
+                let uncompressedSize32 = readU32(cursor + 24)
+                let nameLen = Int(readU16(cursor + 28))
+                let extraLen = Int(readU16(cursor + 30))
+                let commentLen = Int(readU16(cursor + 32))
+                let localOffset32 = readU32(cursor + 42)
+
+                let nameStart = cursor + 46
+                let extraStart = nameStart + nameLen
+                let nextCursor = extraStart + extraLen + commentLen
+                guard nextCursor <= cdEnd else {
+                    throw ChatFileLoadError.corrupted("This document archive entry is truncated.")
+                }
+
+                // Validate entry name against path traversal and control characters.
+                let nameSlice = bytes[nameStart..<(nameStart + nameLen)]
+                if nameSlice.contains(0) {
+                    throw ChatFileLoadError.corrupted("This document archive contains an invalid entry name.")
+                }
+                let entryName = String(decoding: nameSlice, as: UTF8.self)
+                if entryName.hasPrefix("/") || entryName.hasPrefix("\\") || entryName.contains("\\")
+                    || ChatFilePolicy.hasControlOrBidiChars(entryName)
+                    || ChatFilePolicy.isWindowsDrivePath(entryName)
+                    || entryName.split(separator: "/", omittingEmptySubsequences: false).contains("..")
+                {
+                    throw ChatFileLoadError.corrupted("This document archive contains an unsafe entry path.")
+                }
+
+                var uncompressedSize = UInt64(uncompressedSize32)
+                var localOffset = UInt64(localOffset32)
+                if uncompressedSize32 == 0xFFFF_FFFF || compressedSize32 == 0xFFFF_FFFF || localOffset32 == 0xFFFF_FFFF {
+                    // Parse ZIP64 Extended Information Extra Field (0x0001).
+                    var extraPos = extraStart
+                    let extraEnd = extraStart + extraLen
+                    var foundZip64Extra = false
+                    while extraPos + 4 <= extraEnd {
+                        let headerID = readU16(extraPos)
+                        let dataSize = Int(readU16(extraPos + 2))
+                        let fieldStart = extraPos + 4
+                        let fieldEnd = fieldStart + dataSize
+                        guard fieldEnd <= extraEnd else { break }
+                        if headerID == 0x0001 {
+                            var off = fieldStart
+                            if uncompressedSize32 == 0xFFFF_FFFF {
+                                guard off + 8 <= fieldEnd else {
+                                    throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
+                                }
+                                uncompressedSize = readU64(off)
+                                off += 8
+                            }
+                            if compressedSize32 == 0xFFFF_FFFF {
+                                guard off + 8 <= fieldEnd else {
+                                    throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
+                                }
+                                off += 8
+                            }
+                            if localOffset32 == 0xFFFF_FFFF {
+                                guard off + 8 <= fieldEnd else {
+                                    throw ChatFileLoadError.corrupted("This document archive has a truncated ZIP64 entry.")
+                                }
+                                localOffset = readU64(off)
+                            }
+                            foundZip64Extra = true
+                            break
+                        }
+                        extraPos = fieldEnd
+                    }
+                    if !foundZip64Extra {
+                        throw ChatFileLoadError.corrupted("This document archive is missing ZIP64 size metadata.")
+                    }
+                }
+
+                // Cross-check Local File Header declared uncompressed size if present in bounds.
+                if let lfhOffset = Int(exactly: localOffset),
+                   lfhOffset >= 0,
+                   lfhOffset + 30 <= cdStart,
+                   readU32(lfhOffset) == 0x0403_4B50
+                {
+                    let lfhUncompressed32 = readU32(lfhOffset + 22)
+                    if lfhUncompressed32 != 0xFFFF_FFFF {
+                        uncompressedSize = max(uncompressedSize, UInt64(lfhUncompressed32))
+                    }
+                }
+
+                let (nextTotal, overflow) = totalUnpacked.addingReportingOverflow(uncompressedSize)
+                if overflow || nextTotal > UInt64(limits.maxZipUnpackedBytes) {
+                    throw ChatFileLoadError.tooLarge(
+                        limitBytes: limits.maxZipUnpackedBytes,
+                        actualBytes: overflow ? nil : nextTotal
+                    )
+                }
+                totalUnpacked = nextTotal
+                cursor = nextCursor
+            }
         }
     }
 

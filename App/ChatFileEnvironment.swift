@@ -35,12 +35,16 @@ extension EnvironmentValues {
 enum ChatFileTempStore {
     private static let tempPrefix = "chat-file-viewer-"
 
-    static func writeTemp(data: Data, filename: String) throws -> URL {
+    static func makeTempURL(filename: String) throws -> URL {
         let safeName = GramStaging.safeFileName(filename.isEmpty ? "file" : filename)
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent(tempPrefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(safeName)
+        return dir.appendingPathComponent(safeName)
+    }
+
+    static func writeTemp(data: Data, filename: String) throws -> URL {
+        let url = try makeTempURL(filename: filename)
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }

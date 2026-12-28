@@ -9,6 +9,7 @@ private final class ChatFileViewerState {
     enum LoadState {
         case loading(progress: Double?)
         case pdf(Data)
+        case pdfFile(URL)
         case sheet(ChatTableDocument, rawText: String)
         case quickLook(URL)
         case media(ChatFileMediaController)
@@ -139,6 +140,17 @@ struct ChatFileViewer: View {
         case .pdf(let data):
             ChatFilePDFView(
                 data: data,
+                limits: limits,
+                onControlsChange: { controls = $0 },
+                onError: { err in
+                    controls = []
+                    state.loadState = .failed(err)
+                }
+            )
+
+        case .pdfFile(let url):
+            ChatFilePDFView(
+                fileURL: url,
                 limits: limits,
                 onControlsChange: { controls = $0 },
                 onError: { err in
@@ -416,18 +428,38 @@ struct ChatFileViewer: View {
             return
         }
 
+        // Delimited tables (CSV/TSV): read only a bounded prefix via `fs.read_range` and parse
+        // off the main thread so large tables (e.g. 23 MB CSV) show rows immediately.
+        if file.kind == .sheet && ChatFileKind.isDelimitedTable(path: file.path, mime: file.mime) {
+            await loadDelimitedTable()
+            return
+        }
+
+        // Large PDFs: stream directly to disk via `fs.read_range` when supported so PDFKit can
+        // memory-map the file instead of duplicating a 36 MB heap buffer.
+        if file.kind == .pdf, preloadedData == nil, let src = effectiveSource, await src.supportsRangeRead {
+            await loadStreamedPDF(source: src)
+            return
+        }
+
         // Non-streaming kinds: obtain bytes from preloaded fixture or `ChatFileReader`.
         let data: Data
         let effectiveMime: String
         if let preloadedData {
+            let kind = file.kind
+            let path = file.path
+            let mime = file.mime
+            let activeLimits = limits
             do {
-                try ChatFileReader.validateBytes(
-                    preloadedData,
-                    kind: file.kind,
-                    path: file.path,
-                    mime: file.mime,
-                    limits: limits
-                )
+                try await Task.detached(priority: .userInitiated) {
+                    try ChatFileReader.validateBytes(
+                        preloadedData,
+                        kind: kind,
+                        path: path,
+                        mime: mime,
+                        limits: activeLimits
+                    )
+                }.value
             } catch let error as ChatFileLoadError {
                 state.rawBytes = preloadedData
                 state.loadState = .failed(error)
@@ -472,24 +504,122 @@ struct ChatFileViewer: View {
 
         guard !Task.isCancelled else { return }
         state.rawBytes = data
-        routeLoadedBytes(data, mime: effectiveMime)
+        await routeLoadedBytes(data, mime: effectiveMime)
     }
 
     @MainActor
-    private func routeLoadedBytes(_ data: Data, mime: String) {
+    private func loadDelimitedTable() async {
+        let filename = file.filename
+        let activeLimits = limits
+        if let preloadedData {
+            do {
+                let (doc, text) = try await Task.detached(priority: .userInitiated) {
+                    let parsed = try ChatTableParser.parseDelimited(
+                        data: preloadedData,
+                        filename: filename,
+                        limits: activeLimits
+                    )
+                    return (parsed, String(decoding: preloadedData, as: UTF8.self))
+                }.value
+                guard !Task.isCancelled else { return }
+                state.rawBytes = preloadedData
+                state.loadState = .sheet(doc, rawText: text)
+            } catch let error as ChatFileLoadError {
+                state.rawBytes = preloadedData
+                state.loadState = .failed(error)
+            } catch {
+                state.rawBytes = preloadedData
+                state.loadState = .failed(.corrupted("This table file could not be parsed: \(error.localizedDescription)"))
+            }
+            return
+        }
+
+        guard let src = effectiveSource else {
+            state.loadState = .failed(.readFailed("No host connection is available for this file."))
+            return
+        }
+        let box = state
+        do {
+            let preview = try await ChatFileReader.readTablePreview(
+                file: file,
+                source: src,
+                limits: limits,
+                cwd: agentWorkingDirectory
+            ) { fraction in
+                Task { @MainActor [weak box] in
+                    guard let box else { return }
+                    if case .loading = box.loadState {
+                        box.loadState = .loading(progress: fraction)
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if !preview.truncatedBySize {
+                state.rawBytes = Data(preview.previewText.utf8)
+            }
+            state.loadState = .sheet(preview.document, rawText: preview.previewText)
+        } catch let error as ChatFileLoadError {
+            state.loadState = .failed(error)
+        } catch {
+            state.loadState = .failed(.readFailed(error.localizedDescription))
+        }
+    }
+
+    @MainActor
+    private func loadStreamedPDF(source src: any ChatFileRangeSource) async {
+        let filename = file.filename
+        let box = state
+        do {
+            let url = try await Task.detached(priority: .userInitiated) {
+                try ChatFileTempStore.makeTempURL(filename: filename)
+            }.value
+            _ = try await ChatFileReader.streamToFile(
+                file: file,
+                source: src,
+                destinationURL: url,
+                limits: limits,
+                cwd: agentWorkingDirectory
+            ) { fraction in
+                Task { @MainActor [weak box] in
+                    guard let box else { return }
+                    if case .loading = box.loadState {
+                        box.loadState = .loading(progress: fraction)
+                    }
+                }
+            }
+            guard !Task.isCancelled else {
+                ChatFileTempStore.discard(url)
+                return
+            }
+            state.stagedURL = url
+            state.loadState = .pdfFile(url)
+        } catch let error as ChatFileLoadError {
+            state.loadState = .failed(error)
+        } catch {
+            state.loadState = .failed(.readFailed(error.localizedDescription))
+        }
+    }
+
+    @MainActor
+    private func routeLoadedBytes(_ data: Data, mime: String) async {
         switch file.kind {
         case .pdf:
             state.loadState = .pdf(data)
 
         case .sheet:
             if ChatFileKind.isDelimitedTable(path: file.path, mime: mime) {
+                let filename = file.filename
+                let activeLimits = limits
                 do {
-                    let doc = try ChatTableParser.parseDelimited(
-                        data: data,
-                        filename: file.filename,
-                        limits: limits
-                    )
-                    let text = String(decoding: data, as: UTF8.self)
+                    let (doc, text) = try await Task.detached(priority: .userInitiated) {
+                        let parsed = try ChatTableParser.parseDelimited(
+                            data: data,
+                            filename: filename,
+                            limits: activeLimits
+                        )
+                        return (parsed, String(decoding: data, as: UTF8.self))
+                    }.value
+                    guard !Task.isCancelled else { return }
                     state.loadState = .sheet(doc, rawText: text)
                 } catch let error as ChatFileLoadError {
                     state.loadState = .failed(error)
@@ -497,11 +627,11 @@ struct ChatFileViewer: View {
                     state.loadState = .failed(.corrupted("This table file could not be parsed: \(error.localizedDescription)"))
                 }
             } else {
-                stageForQuickLook(data)
+                await stageForQuickLook(data)
             }
 
         case .document, .slides:
-            stageForQuickLook(data)
+            await stageForQuickLook(data)
 
         case .image:
             if ChatFileKind.isSVG(path: file.path, mime: mime) {
@@ -544,9 +674,16 @@ struct ChatFileViewer: View {
     }
 
     @MainActor
-    private func stageForQuickLook(_ data: Data) {
+    private func stageForQuickLook(_ data: Data) async {
+        let filename = file.filename
         do {
-            let url = try ChatFileTempStore.writeTemp(data: data, filename: file.filename)
+            let url = try await Task.detached(priority: .userInitiated) {
+                try ChatFileTempStore.writeTemp(data: data, filename: filename)
+            }.value
+            guard !Task.isCancelled else {
+                ChatFileTempStore.discard(url)
+                return
+            }
             state.stagedURL = url
             state.loadState = .quickLook(url)
         } catch {
@@ -660,6 +797,17 @@ struct ChatFileViewer: View {
         guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: agentWorkingDirectory) else { return }
         if state.rawBytes != nil {
             state.showExporter = true
+        } else if let stagedURL = state.stagedURL {
+            Task {
+                if let mapped = try? await Task.detached(priority: .userInitiated, operation: {
+                    try Data(contentsOf: stagedURL, options: .mappedIfSafe)
+                }).value {
+                    state.rawBytes = mapped
+                    state.showExporter = true
+                } else {
+                    await downloadForExport(share: false)
+                }
+            }
         } else {
             Task { await downloadForExport(share: false) }
         }

@@ -515,4 +515,58 @@ final class ChatFileViewerTests: XCTestCase {
             )
         )
     }
+
+    func testReadTablePreviewBoundsLargeCSVWithoutLoadingWholeFile() async throws {
+        // Synthesize a 256 KiB CSV and cap preview to 64 KiB to simulate a 23 MB CSV with 2 MiB cap.
+        var csv = "id,name,value\n"
+        for i in 1...8000 {
+            csv += "\(i),row-\(i),val-\(i)\n"
+        }
+        let fullData = Data(csv.utf8)
+        XCTAssertGreaterThan(fullData.count, 100_000)
+
+        let source = MockRangeSource(supportsRangeRead: true, data: fullData, mime: "text/csv", version: "v1")
+        let file = ChatFile.fromPath("data/large.csv", paneId: "w1:p1", hostId: "h1")
+        let preview = try await ChatFileReader.readTablePreview(
+            file: file,
+            source: source,
+            maxPreviewBytes: 64 * 1024
+        )
+        XCTAssertTrue(preview.truncatedBySize)
+        XCTAssertEqual(preview.totalBytes, UInt64(fullData.count))
+        XCTAssertTrue(preview.document.truncated)
+        XCTAssertNotNil(preview.document.truncationNote)
+        let sheet = try XCTUnwrap(preview.document.sheets.first)
+        XCTAssertEqual(sheet.headers, ["id", "name", "value"])
+        XCTAssertGreaterThan(sheet.rows.count, 100)
+        // Trimmed partial trailing line so every parsed row has all 3 columns.
+        XCTAssertEqual(sheet.rows.last?.count, 3)
+    }
+
+    func testStreamToFileStreamsPDFAndFailsFastOnBadHeader() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("herdr-pdf-stream-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pdfData = Data("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".utf8)
+        let source = MockRangeSource(supportsRangeRead: true, data: pdfData, mime: "application/pdf", version: "v1")
+        let file = ChatFile.fromPath("reports/big.pdf", paneId: "w1:p1", hostId: "h1")
+        let dest = dir.appendingPathComponent("big.pdf")
+
+        let result = try await ChatFileReader.streamToFile(file: file, source: source, destinationURL: dest)
+        XCTAssertEqual(result.size, UInt64(pdfData.count))
+        XCTAssertEqual(try Data(contentsOf: dest), pdfData)
+
+        let badSource = MockRangeSource(supportsRangeRead: true, data: Data("NOT_A_PDF".utf8), mime: "application/pdf", version: "v1")
+        let badDest = dir.appendingPathComponent("bad.pdf")
+        do {
+            _ = try await ChatFileReader.streamToFile(file: file, source: badSource, destinationURL: badDest)
+            XCTFail("Expected corrupted error on non-PDF header")
+        } catch let error as ChatFileLoadError {
+            guard case .corrupted = error else {
+                return XCTFail("Expected .corrupted, got \(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: badDest.path))
+    }
 }

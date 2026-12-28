@@ -240,10 +240,37 @@ final class ChatFilePDFController {
 
 /// In-panel PDF viewer backed by PDFKit (`PDFView`), with page navigation, zoom, and search.
 struct ChatFilePDFView: View {
-    let data: Data
+    let data: Data?
+    let fileURL: URL?
     let limits: ChatFileLimits
     var onControlsChange: ([ViewerControl]) -> Void
     var onError: (ChatFileLoadError) -> Void
+
+    init(
+        data: Data,
+        limits: ChatFileLimits,
+        onControlsChange: @escaping ([ViewerControl]) -> Void,
+        onError: @escaping (ChatFileLoadError) -> Void
+    ) {
+        self.data = data
+        self.fileURL = nil
+        self.limits = limits
+        self.onControlsChange = onControlsChange
+        self.onError = onError
+    }
+
+    init(
+        fileURL: URL,
+        limits: ChatFileLimits,
+        onControlsChange: @escaping ([ViewerControl]) -> Void,
+        onError: @escaping (ChatFileLoadError) -> Void
+    ) {
+        self.data = nil
+        self.fileURL = fileURL
+        self.limits = limits
+        self.onControlsChange = onControlsChange
+        self.onError = onError
+    }
 
     @State private var controller = ChatFilePDFController()
     @State private var document: PDFDocument?
@@ -355,10 +382,17 @@ struct ChatFilePDFView: View {
     private func loadDocument() {
         guard document == nil, loadTask == nil else { return }
         let rawData = data
+        let url = fileURL
         let maxPages = limits.maxPDFPages
         loadTask = Task {
             let parsedBox: PDFUncheckedSendable<PDFDocument?> = await Task.detached(priority: .userInitiated) {
-                PDFUncheckedSendable(PDFDocument(data: rawData))
+                if let url {
+                    return PDFUncheckedSendable(PDFDocument(url: url))
+                }
+                if let rawData {
+                    return PDFUncheckedSendable(PDFDocument(data: rawData))
+                }
+                return PDFUncheckedSendable(nil)
             }.value
             guard !Task.isCancelled else { return }
             loadTask = nil
