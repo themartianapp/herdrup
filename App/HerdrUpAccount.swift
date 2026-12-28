@@ -164,9 +164,9 @@ final class HerdrUpAccount: ObservableObject {
         self.providers = providers
         self.defaults = defaults
         let owner = SessionOwner()
-        session = AccountSession(client: client, store: tokens) { reason in
+        session = AccountSession(client: client, store: tokens, onSignOut: { reason in
             Task { @MainActor in owner.account?.sessionEnded(reason) }
-        }
+        })
         statements = StatementCache(session: session)
         var profile = defaults.data(forKey: Self.profileKey).flatMap { try? JSONDecoder().decode(AccountProfile.self, from: $0) }
         // The session is the refresh token, not the profile: `AccountSession` deletes the token

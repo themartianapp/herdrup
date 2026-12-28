@@ -29,7 +29,8 @@ struct AccountLoginSheet: View {
     private enum Phase: Equatable {
         case starting       // A  — nothing to do yet, a background command is running
         case linkReady      // B  — the URL is up; paste a code back
-        case submitting     // B2 — a code is in flight
+        case preparing      // B2 — reading the baseline and sending the code
+        case submitting     // B2 — waiting for the result
         case rejected       // C1 — recoverable, retry in place
         case unconfirmed    // C2 — a code went in, neither success nor failure; resolve it
         case failed         // C4 — never started, or timed out before a code; `status` says which
@@ -50,10 +51,7 @@ struct AccountLoginSheet: View {
     /// Bumped by every start and every close of the sheet. A start whose number is no longer
     /// this one has been replaced: the pane it was still waiting for is closed on arrival.
     @State private var attempt = 0
-    /// A code has been submitted and we are waiting on the harness. While true the input is
-    /// replaced by a spinner — so it MUST be cleared on failure too, or a mistyped code
-    /// leaves the user on a spinner with no way to retry.
-    @State private var submitting = false
+    private var awaitingResult: Bool { phase == .submitting || phase == .unconfirmed }
     /// The pane text as it stood when the last code was submitted.
     ///
     /// Failure is judged ONLY on output produced after this point. The pane buffer is
@@ -142,7 +140,7 @@ struct AccountLoginSheet: View {
     private var board: some View {
         switch phase {
         case .starting: centred { startingBoard }
-        case .linkReady, .submitting, .rejected: stepsBoard
+        case .linkReady, .preparing, .submitting, .rejected: stepsBoard
         case .unconfirmed: centred { unconfirmedBoard }
         case .failed: centred { failedBoard }
         case .unsupported: centred { unsupportedBoard }
@@ -311,7 +309,7 @@ struct AccountLoginSheet: View {
     private var stepTwo: some View {
         VStack(alignment: .leading, spacing: 10) {
             stepHeading("02", "Paste the code you get back")
-            if submitting {
+            if phase == .preparing || phase == .submitting {
                 // The input is REPLACED, not disabled, and the wait names who it is
                 // waiting on and for how long.
                 HStack(spacing: 9) {
@@ -320,7 +318,7 @@ struct AccountLoginSheet: View {
                         Text("Signing you in…")
                             .font(Typography.app(14))
                             .foregroundStyle(Palette.text)
-                        Text("code sent · waiting on \(account.kind) · \(waitedSeconds)s")
+                        Text(phase == .preparing ? "sending code…" : "code sent · waiting on \(account.kind) · \(waitedSeconds)s")
                             .font(Typography.machine(10))
                             .foregroundStyle(Palette.textFaint)
                             .monospacedDigit()
@@ -613,7 +611,6 @@ struct AccountLoginSheet: View {
         let current = attempt
         signInURL = nil
         signedIn = false
-        submitting = false
         submitBaseline = ""
         copied = false
         linkUsed = false
@@ -637,6 +634,7 @@ struct AccountLoginSheet: View {
                 }
                 paneID = pane
                 try await client.sendText(pane: pane, text: cmd)
+                guard attempt == current, paneID == pane else { return }
                 try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
                 guard attempt == current else { return }
                 status = "Getting your sign-in link…"
@@ -671,8 +669,8 @@ struct AccountLoginSheet: View {
                 // FAILURE is still read from the pane, and only from output produced
                 // after the submission (see `submitBaseline`) — the harness does print
                 // its rejections.
-                if submitting, claudeLoginOutcome(from: outputSinceSubmit(text)) == .failed {
-                    submitting = false
+                if awaitingResult, claudeLoginOutcome(from: outputSinceSubmit(text)) == .failed {
+                    submitTimeoutTask?.cancel()
                     status = "That code didn't work — check it and try again."
                     phase = .rejected
                 }
@@ -708,9 +706,8 @@ struct AccountLoginSheet: View {
             submitTimeoutTask?.cancel()
             submitTimeoutTask = nil
             closeActivePane(matching: pane)
-            if submitting {
+            if awaitingResult {
                 // A code is still unanswered, so it may have worked.
-                submitting = false
                 phase = .unconfirmed
             } else {
                 status = "Sign-in timed out — try again."
@@ -737,7 +734,6 @@ struct AccountLoginSheet: View {
 
         signedIn = true
         signedInEmail = now
-        submitting = false
         submitTimeoutTask?.cancel()
         submitTimeoutTask = nil
         closeActivePane()
@@ -751,29 +747,28 @@ struct AccountLoginSheet: View {
     }
 
     private func sendCode() async {
-        // `phase` says a tap is being answered already, so a second one can't send the code again.
-        guard let pane = paneID, phase != .submitting else { return }
+        guard let pane = paneID, phase == .linkReady || phase == .rejected else { return }
         let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        phase = .submitting
+        let current = attempt
+        phase = .preparing
         // Freeze what the pane already said, so the previous attempt's rejection cannot
         // fail this one before it is even answered.
         let before = (try? await client.read(pane: pane, source: .recentUnwrapped, format: .text))?.text ?? ""
         // Started over meanwhile: the code belonged to a pane that is gone.
-        guard paneID == pane else { return }
+        guard current == attempt, paneID == pane else { return }
         submitBaseline = before
-        submitting = true
         waitedSeconds = 0
         status = "Signing you in…"
         do {
             try await client.sendText(pane: pane, text: value)
+            guard current == attempt, paneID == pane else { return }
+            phase = .submitting
             try await client.sendPaneKeys(pane: pane, keys: ["Enter"])
-            guard paneID == pane else { return }
+            guard current == attempt, paneID == pane, phase == .submitting else { return }
             armSubmitTimeout(for: value)
         } catch {
-            guard paneID == pane else { return }
-            // Never leave the spinner up on a send that did not happen.
-            submitting = false
+            guard current == attempt, paneID == pane, phase == .preparing || phase == .submitting else { return }
             status = "Couldn't send the code — check the connection to your box and try again."
             phase = .rejected
         }
@@ -797,13 +792,13 @@ struct AccountLoginSheet: View {
     /// code is restored rather than discarded, so a long token does not have to be pasted
     /// again.
     ///
-    /// Only the screen changes. The pane, the scrape loop and `submitting` stay, so a slow
+    /// Only the screen changes. The pane and the scrape loop stay, so a slow
     /// success or rejection still arrives, until the loop's own limit or the sheet closes.
     private func armSubmitTimeout(for submitted: String) {
         submitTimeoutTask?.cancel()
         submitTimeoutTask = Task {
             try? await Task.sleep(nanoseconds: 45_000_000_000)
-            guard !Task.isCancelled, submitting, !signedIn else { return }
+            guard !Task.isCancelled, phase == .submitting else { return }
             if code.isEmpty { code = submitted }
             status = "Couldn't confirm the sign-in. Check Accounts — it may have worked."
             phase = .unconfirmed
