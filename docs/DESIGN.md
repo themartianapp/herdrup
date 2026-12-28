@@ -303,8 +303,9 @@ is not required to merge and replaces none of the `mac-evidence/full/*` checks.
 
 **The same tests on Linux.** [`Tools/ci/quince_ui.py`](../Tools/ci/quince_ui.py) runs a push's UI
 tests on Quince, which runs iOS apps on Linux, and posts the result as the status `quince/ui`: the
-classes picked above for a pull request, every test of the three full UI shards for a merge train.
-It runs one push at a time and cancels a run when a newer push arrives. The status names the tests
+classes picked above for a pull request, every test of the full iPhone and iPad UI shards for a
+merge train targeting `main`. Pull requests sharing a commit share one result. A new push cancels
+the older run if no pull request still needs it. The status names the tests
 that failed. It is an error, never a success, when a test has no result. It is not required to
 merge and replaces none of the `mac-evidence/full/*` checks.
 

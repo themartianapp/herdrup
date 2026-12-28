@@ -20,12 +20,14 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from changed_tests import IPHONE_SHARDS
+
 REPO = "themartianapp/herdrup"
 CONTEXT = "quince/ui"
 ARTIFACT = "ui-tests-for-push"
 TRAIN = "train/"
 # The shards of a full run and the device each uses.
-FULL = {"iphone-terminal": "iphone", "iphone-app": "iphone", "ipad": "ipadpro13"}
+FULL = {**dict.fromkeys(IPHONE_SHARDS, "iphone"), "ipad": "ipadpro13"}
 BUNDLE = "HerdrUITests/"
 CLASS = re.compile(r"[A-Z][A-Za-z0-9_]{0,79}\Z")
 MAX_FILE = 65536
@@ -50,7 +52,11 @@ def all_tests(sources):
     tests = []
     for name in sorted(parent):
         up, methods = name, set()
+        visited = set()
         while up in parent:
+            if up in visited:
+                raise ValueError(f"cyclic test inheritance at {up}")
+            visited.add(up)
             methods |= own.get(up, set())
             up = parent[up]
         if up == "XCTestCase":
@@ -62,8 +68,10 @@ def full_run(shards, tests):
     """[(test, device)] of the full shards. An entry that names no test is an error, not a shorter run."""
     rows = []
     for shard, device in FULL.items():
+        if not shards[shard]:
+            raise ValueError(f"empty UI shard: {shard}")
         for entry in shards[shard]:
-            name = entry.removeprefix(BUNDLE)
+            name = entry.removeprefix(BUNDLE).removesuffix("()")
             hits = [t for t in tests if t == name or t.startswith(name + "/")]
             if not entry.startswith(BUNDLE) or not hits:
                 raise ValueError(f"{shard}: {entry} names no UI test")
@@ -83,24 +91,39 @@ def picked_run(raw, head, tests):
         raise ValueError("the picked tests are not a list")
     if not all(isinstance(c, str) and CLASS.match(c) for c in classes):
         raise ValueError("bad class name")
-    rows = [(t, "iphone") for c in classes for t in tests if t.startswith(c + "/")]
-    if not rows:
-        raise ValueError("the picked classes hold no test")
+    rows = []
+    for name in dict.fromkeys(classes):
+        hits = [(t, "iphone") for t in tests if t.startswith(name + "/")]
+        if not hits:
+            raise ValueError(f"no UI tests for {name}")
+        rows.extend(hits)
     return rows
 
 
 def outcomes(summary):
     """{id: outcome} from summary.tsv, whose lines are `ID-r<attempt>`, outcome, ...; a pass on any attempt counts."""
-    seen = {}
+    seen, attempts = {}, set()
     for line in summary.splitlines():
         name, outcome = line.split("\t")[:2]
-        seen.setdefault(name.rsplit("-r", 1)[0], []).append(outcome)
-    return {k: "PASS" if "PASS" in v else v[-1] for k, v in seen.items()}
+        if not re.fullmatch(r"T\d{3,}-r[12]", name) or outcome not in {"PASS", "SKIP", "FAIL", "TIMEOUT", "CRASH"}:
+            raise ValueError("invalid test result")
+        key, attempt = name.rsplit("-", 1)
+        if name in attempts or (key in seen) != (attempt == "r2") or seen.get(key) in ("PASS", "SKIP"):
+            raise ValueError("unexpected test attempt")
+        attempts.add(name)
+        if attempt != "r2" or outcome != "SKIP":
+            seen[key] = outcome
+    return seen
 
 
 def verdict(rows, summary):
     """(state, description) for the status. A test without a result makes the run an error, never a success."""
-    done = outcomes(summary)
+    try:
+        done = outcomes(summary)
+    except ValueError:
+        return "error", "malformed test results"
+    if not rows or len(done) > len(rows):
+        return "error", "unexpected test count"
     result = {row: done.get(f"T{n:03}") for n, row in enumerate(rows)}
     missing = sum(v is None for v in result.values())
     failed = [t.split("/")[1] for (t, _), v in result.items() if v not in ("PASS", "SKIP", None)]
@@ -151,12 +174,12 @@ class Runner:
     def __init__(self, state, job, live):
         self.dir, self.job, self.live = state, job, live
         self.file = state / "state.json"
-        self.prs = json.loads(self.file.read_text()) if self.file.exists() else {}
+        self.heads = json.loads(self.file.read_text()) if self.file.exists() else {}
 
     def save(self):
         if self.live:
             part = self.file.with_suffix(".tmp")
-            part.write_text(json.dumps(self.prs, indent=1))
+            part.write_text(json.dumps(self.heads, indent=1))
             part.replace(self.file)
 
     def post(self, head, state, text):
@@ -165,11 +188,11 @@ class Runner:
             run("gh", "api", f"repos/{REPO}/statuses/{head}", "-f", f"state={state}", "-f", f"context={CONTEXT}",
                 "-f", f"description={text}")
 
-    def rows_for(self, head, branch, artifact):
+    def rows_for(self, head, train, artifact):
         run("git", "fetch", "-q", "origin", head)
         names = run("git", "ls-tree", "-r", "--name-only", head, "HerdrUITests/", text=True).splitlines()
         tests = all_tests(run("git", "show", f"{head}:{n}", text=True) for n in names if n.endswith(".swift"))
-        if branch.startswith(TRAIN):
+        if train:
             shards = json.loads(run("git", "show", f"{head}:.macserve.json"))["ui_test"]["shards"]
             return full_run(shards, tests)
         return picked_run(picked_file(artifact), head, tests)
@@ -184,18 +207,18 @@ class Runner:
                    "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
         return done.split()[-1], str(work)
 
-    def start(self, number, head, branch, artifact):
+    def start(self, head, train, artifact):
         try:
-            rows = self.rows_for(head, branch, artifact)
+            rows = self.rows_for(head, train, artifact)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             # A failed fetch must not block other heads or be remembered as a completed run.
             print(f"{head[:8]} selection unavailable ({e.cmd[0]}): {e}; retry next pass", flush=True)
             return
         except (ValueError, KeyError, zipfile.BadZipFile) as e:
-            self.prs[number] = {"head": head, "job": None}
             self.post(head, "error", f"not run: {e}"[:140])
+            self.heads[head] = {"train": train, "job": None}
             return
-        self.prs[number] = item = {"head": head, "job": None, "rows": rows}
+        self.heads[head] = item = {"train": train, "job": None, "rows": rows}
         if not rows:
             print(f"{head[:8]} nothing to run", flush=True)
         elif self.live:
@@ -205,40 +228,60 @@ class Runner:
         else:
             print(f"{head[:8]} would run {len(rows)} tests", flush=True)
 
-    def finish(self, item, job):
+    def finish(self, head, item, job):
         summary = Path(item["work"]) / "out" / "summary.tsv"
-        text = summary.read_text() if summary.exists() else ""
-        rows = [tuple(r) for r in item["rows"]]
-        if job["state"] == "exited" and job.get("exit") == 0 and text:
-            self.post(item["head"], *verdict(rows, text))
+        if job["state"] == "exited" and job.get("exit") == 0 and summary.is_file():
+            rows = [tuple(r) for r in item["rows"]]
+            self.post(head, *verdict(rows, summary.read_text(errors="replace")))
         else:
-            self.post(item["head"], "error", f"incomplete run, {job['state']}, exit {job.get('exit')}")
+            self.post(head, "error", f"incomplete run, {job['state']}, exit {job.get('exit')}")
         item["job"] = None
+
+    def cancel(self, job):
+        # cancel waits for the worker and returns its (usually non-zero) exit code.
+        try:
+            run("fleet-job", "cancel", job)
+        except subprocess.CalledProcessError:
+            if json.loads(run("fleet-job", "status", "--json", job))["state"] == "running":
+                raise
 
     def pass_once(self):
         opened = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json",
-                                "number,headRefOid,headRefName,isCrossRepository"))
-        heads = {str(p["number"]): (p["headRefOid"], p["headRefName"]) for p in opened if not p["isCrossRepository"]}
-        jobs = {j["id"]: j for j in json.loads(run("fleet-job", "status", "--json"))}
-        for number, item in list(self.prs.items()):
-            if heads.get(number, ("",))[0] != item["head"]:
+                                "headRefOid,headRefName,baseRefName,isCrossRepository"))
+        # Statuses belong to commits, not PRs. A train sharing a head takes precedence.
+        active = {}
+        for pr in opened:
+            if not pr["isCrossRepository"]:
+                head = pr["headRefOid"]
+                train = pr["baseRefName"] == "main" and pr["headRefName"].startswith(TRAIN)
+                active[head] = active.get(head, False) or train
+        jobs = {j["id"]: j for j in (json.loads(run("fleet-job", "status", "--json")) or [])}
+        for head, item in list(self.heads.items()):
+            job = jobs.get(item["job"], {"state": "lost"})
+            if head not in active or (active[head] and not item["train"]):
                 if item["job"] and self.live:
-                    run("fleet-job", "cancel", item["job"])
-                    self.post(item["head"], "error", "cancelled: a newer push, or the pull request closed")
-                del self.prs[number]
-            elif item["job"]:
-                job = jobs.get(item["job"], {"state": "lost"})
-                if job["state"] != "running":               # a lost job must not hold up the runs after it
-                    self.finish(item, job)
+                    if job["state"] == "running":
+                        self.cancel(item["job"])
+                    self.post(head, "error", "cancelled: superseded or closed")
+                del self.heads[head]
+            elif item["job"] and job["state"] != "running":
+                self.finish(head, item, job)
             self.save()
-        new = [(not branch.startswith(TRAIN), n, head, branch) for n, (head, branch) in heads.items() if n not in self.prs]
-        artifacts = published() if new else {}
-        for pick, number, head, branch in sorted(new):          # merge trains first
-            if any(item["job"] for item in self.prs.values()):  # one run at a time; the others wait for a later pass
+        if any(item["job"] for item in self.heads.values()):
+            return
+        artifacts = None
+        for head in sorted(active, key=active.get, reverse=True):
+            if head in self.heads:
+                continue
+            if not active[head]:
+                if artifacts is None:
+                    artifacts = published()
+                if head not in artifacts:
+                    continue
+            self.start(head, active[head], None if active[head] else artifacts[head])
+            self.save()
+            if self.heads.get(head, {}).get("job"):
                 break
-            if not pick or head in artifacts:
-                self.start(number, head, branch, artifacts.get(head))
-                self.save()
 
 
 if __name__ == "__main__":

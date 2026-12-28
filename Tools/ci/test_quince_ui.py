@@ -6,6 +6,7 @@ import unittest.mock
 from pathlib import Path
 
 import quince_ui as q
+from test_macserve_shards import ROOT, test_classes as discover_classes
 
 HEAD = "a" * 40
 SOURCES = ["""
@@ -29,6 +30,7 @@ final class ChatTestsWide: XCTestCase {
 """]
 TESTS = q.all_tests(SOURCES)
 SHARDS = {"iphone-terminal": ["HerdrUITests/ChatTests"], "iphone-app": ["HerdrUITests/ChatTestsWide"],
+          "iphone-3": ["HerdrUITests/BaseCase"],
           "ipad": ["HerdrUITests/ChatTests/testSend"]}
 ROWS = [("ChatTests/testSend", "iphone"), ("ChatTests/testSend", "ipadpro13"), ("ChatTests/testScroll", "iphone")]
 
@@ -44,8 +46,29 @@ class Selection(unittest.TestCase):
 
     def test_full_run_gives_each_shard_its_device(self):
         self.assertEqual(q.full_run(SHARDS, TESTS), [
-            ("ChatTests/testScroll", "iphone"), ("ChatTests/testSend", "ipadpro13"), ("ChatTests/testSend", "iphone"),
+            ("BaseCase/testShared", "iphone"), ("ChatTests/testScroll", "iphone"),
+            ("ChatTests/testSend", "ipadpro13"), ("ChatTests/testSend", "iphone"),
             ("ChatTests/testShared", "iphone"), ("ChatTestsWide/testWide", "iphone")])
+
+    def test_train_includes_the_manifest_on_each_device(self):
+        shards = json.loads((ROOT / ".macserve.json").read_text())["ui_test"]["shards"]
+        tests = q.all_tests(p.read_text() for p in (ROOT / "HerdrUITests").rglob("*.swift"))
+        scheduled = set(q.full_run(shards, tests))
+        classes = discover_classes("HerdrUITests")
+        expected = set()
+        for shard, selectors in shards.items():
+            if shard != "ipad" and not shard.startswith("iphone-"):
+                continue
+            device = "ipadpro13" if shard == "ipad" else "iphone"
+            for selector in selectors:
+                bundle, name, *individual = selector.split("/")
+                for method in individual or classes[f"{bundle}/{name}"]:
+                    expected.add((f"{name}/{method.removesuffix('()')}", device))
+        self.assertEqual(scheduled, expected)
+
+    def test_missing_one_of_two_picked_classes_is_an_error(self):
+        with self.assertRaises(ValueError):
+            q.picked_run(answer(classes=["ChatTests", "GoneTests"]), HEAD, TESTS)
 
     def test_a_shard_entry_without_a_test_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -110,8 +133,8 @@ class Pass(unittest.TestCase):
         r.submit = lambda head, _: ("job-" + head[:1], str(self.dir))
         return r
 
-    def pull(self, number, head, branch="fix", fork=False):
-        return {"number": number, "headRefOid": head, "headRefName": branch, "isCrossRepository": fork}
+    def pull(self, number, head, branch="fix", fork=False, base="main"):
+        return {"number": number, "headRefOid": head, "headRefName": branch, "isCrossRepository": fork, "baseRefName": base}
 
     def statuses(self):
         return [(a[2].rsplit("/", 1)[1][:1], a[4].removeprefix("state=")) for a in self.calls if "/statuses/" in str(a[2:3])]
@@ -169,9 +192,57 @@ class Pass(unittest.TestCase):
                 self.runner().pass_once()
                 self.assertEqual(self.statuses(), [("a", "pending"), ("a", "error"), ("b", "pending")])
 
+    def test_shared_head_survives_one_pr_closing(self):
+        self.opened = [self.pull(1, HEAD), self.pull(2, HEAD)]
+        self.runner().pass_once()
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.opened.pop(0)
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        self.assertNotIn(("fleet-job", "cancel", "job-a"), self.calls)
+
+    def test_only_a_train_to_main_gets_the_full_run(self):
+        self.opened = [self.pull(1, "b" * 40, "train/x", base="stack")]
+        self.runner().pass_once()
+        self.assertFalse(self.statuses())
+        self.opened += [self.pull(2, HEAD), self.pull(3, HEAD, "train/y")]
+        runner = self.runner()
+        runner.rows_for = lambda _, train, artifact: ROWS if train and artifact is None else ROWS[:1]
+        runner.pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        self.assertIn("description=3 tests", self.calls[-1])
+
+    def test_malformed_summary_does_not_block_next_head(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        (self.dir / "out").mkdir()
+        (self.dir / "out" / "summary.tsv").write_text("T000-r1\tPASS\npartial\n")
+        self.jobs = [{"id": "job-a", "state": "exited", "exit": 0}]
+        self.opened.append(self.pull(2, "c" * 40))
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending"), ("a", "error"), ("c", "pending")])
+
+    def test_cancel_returns_the_cancelled_jobs_exit_code(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.opened = [self.pull(1, "c" * 40)]
+
+        def cancel_exits_nonzero(*args, **kwargs):
+            if args[:2] == ("fleet-job", "cancel"):
+                raise q.subprocess.CalledProcessError(130, args)
+            if args == ("fleet-job", "status", "--json", "job-a"):
+                return json.dumps({"state": "exited", "exit": 130})
+            return self.run_command(*args, **kwargs)
+
+        with unittest.mock.patch.object(q, "run", cancel_exits_nonzero):
+            self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending"), ("a", "error"), ("c", "pending")])
+
     def test_a_newer_push_cancels_the_older_run(self):
         self.opened = [self.pull(1, HEAD)]
         self.runner().pass_once()
+        self.jobs = [{"id": "job-a", "state": "running"}]
         self.opened = [self.pull(1, "c" * 40)]
         self.runner().pass_once()
         self.assertIn(("fleet-job", "cancel", "job-a"), self.calls)
