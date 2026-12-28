@@ -207,6 +207,7 @@ targets:
         # train after 1.0 was approved (altool 90186/90062) and every upload started
         # failing. Both targets must carry the SAME value or the upload is rejected.
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # The name is "herdrup" — all lowercase, everywhere: home-screen label, App
         # Store / TestFlight, and the in-app title (ConnectView) + version footer.
         # CFBundleName is set explicitly too (it otherwise resolves to the target
@@ -478,6 +479,7 @@ targets:
         # Must MATCH the app target's, or the App Store rejects the upload. Same
         # reason as the app's: without this, xcodegen writes a default "1.0".
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIAppFonts:
           - Geist-Regular.ttf
           - Geist-SemiBold.ttf
@@ -531,6 +533,7 @@ targets:
         CFBundleDisplayName: herdrup
         # Must MATCH the app's, like the widget's (see the app target).
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).NotificationService"
@@ -571,6 +574,7 @@ targets:
       properties:
         CFBundleDisplayName: Herdrup
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
