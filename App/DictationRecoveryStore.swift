@@ -13,12 +13,15 @@ final class DictationRecoveryStore: ObservableObject {
         let date = Date()
         let wav: Data
         let sampleCount: Int
+        /// The recording ran into its limit, so the speech may go on past the audio.
+        let hitLimit: Bool
     }
 
     struct RecoveredText: Identifiable {
         let id: UUID
         let date: Date
         let text: String
+        let hitLimit: Bool
     }
 
     @Published private(set) var clips: [Clip] = []
@@ -27,11 +30,11 @@ final class DictationRecoveryStore: ObservableObject {
     // Eight full-length clips cost about 31 MB. Never evict older speech to make room.
     var hasRoom: Bool { clips.count < 8 }
 
-    func keep(_ samples: [Int16]) -> Clip? {
+    func keep(_ samples: [Int16], hitLimit: Bool) -> Clip? {
         // A bump on the mic is not an unfinished upload. Never let accidental taps
         // exhaust recovery capacity; the composer can still export the short audio.
         guard samples.count >= VoiceWAVEncoder.minSampleCount else { return nil }
-        let clip = Clip(wav: VoiceWAVEncoder.encodePCM16LE(samples), sampleCount: samples.count)
+        let clip = Clip(wav: VoiceWAVEncoder.encodePCM16LE(samples), sampleCount: samples.count, hitLimit: hitLimit)
         clips.insert(clip, at: 0)
         return clip
     }
@@ -48,7 +51,7 @@ final class DictationRecoveryStore: ObservableObject {
     /// the audio, until a composer accepts it or the user dismisses it in Settings.
     func finish(_ id: UUID, transcript: String? = nil) {
         guard uploading.remove(id) != nil, let transcript, let clip = clip(id) else { return }
-        recovered.insert(RecoveredText(id: id, date: clip.date, text: transcript), at: 0)
+        recovered.insert(RecoveredText(id: id, date: clip.date, text: transcript, hitLimit: clip.hitLimit), at: 0)
         clips.removeAll { $0.id == id }
     }
 
@@ -122,6 +125,7 @@ struct UnfinishedDictations: View {
                     Divider()
                     Text(item.date, style: .time).foregroundStyle(Palette.textDim)
                     Text(item.text).textSelection(.enabled)
+                    if item.hitLimit { Text(SpeechDictator.limitNote).foregroundStyle(Palette.textDim) }
                     HStack {
                         Button("Copy text") { UIPasteboard.general.string = item.text }
                         Spacer()
