@@ -20,9 +20,12 @@ struct GuestMockTransport: HerdrTransport {
     let share: GuestAccess
     /// Hears each call's hello features, like `RelayTransport`'s.
     let onFeatures: (@Sendable (GuestFeatures) -> Void)?
+    let onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)?
 
     init(scenario: Scenario, share: GuestAccess = GuestMockTransport.access,
-         onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil) {
+         onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil,
+         onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil) {
+        self.onAgentBinding = onAgentBinding
         self.scenario = scenario
         self.share = share
         self.onFeatures = onFeatures
@@ -361,6 +364,18 @@ struct GuestMockTransport: HerdrTransport {
                 "entries": [entry], "open": 0, "unread": 0, "revision": 1,
             ])
         case "agent.transcript":
+            if params["target"] as? String == "w1-4" {
+                let following = params["after"] != nil
+                let turn: [[String: Any]] = [
+                    ["kind": "user", "author": "guest", "id": "m1", "ts_ms": 1723041000000, "text": "Any news?"],
+                    ["kind": "reply", "final": true, "id": "m2", "ts_ms": 1723041000222,
+                     "text": following ? "Second reply after moving." : "First reply after moving."],
+                ]
+                return Self.encode(id: id, result: [
+                    "type": "agent_transcript", "agent": "llm-opt", "pane_id": "w1-4",
+                    "session_id": "replacement", "entries": turn, "after": "a1",
+                ])
+            }
             if let topic = params["topic"] as? String {
                 Self.topicReads.append(topic)
                 return TopicsMock.guest.transcript(id: id, topic: topic,
@@ -377,6 +392,13 @@ struct GuestMockTransport: HerdrTransport {
             let reply = await TopicsMock.guest.reply(method: method, id: id, params: params)
             return reply ?? Self.errorLine(id: id, code: "guest_forbidden", message: "guests can't call \(method)")
         case "agent.list":
+            // The first listing after answering brings both the new grant and its matching row.
+            if UITestConfig.environment["HERDR_MOCK_GUEST_MOVES"] == "1",
+               Self.hostCalls.contains(where: { $0.hasPrefix("agent.answer:") }) {
+                onAgentBinding?(GuestAgentBinding(target: "w1-4", name: "llm-opt"))
+                let replacement = sharedAgentJSON.replacingOccurrences(of: "w1-3", with: "w1-4")
+                return #"{"id":"\#(id)","result":{"type":"agent_list","agents":[\#(replacement)]}}"#
+            }
             let folder = share.folderID.map {
                 #","folder":{"id":"\#($0)","name":"\#(share.folderName ?? "")","deleted":false}"#
             } ?? ""
@@ -974,13 +996,15 @@ struct GuestMockTransport: HerdrTransport {
 struct GuestPaneMockHost: View {
     let scenario: GuestMockTransport.Scenario
     @StateObject private var features = GuestFeaturesModel()
+    @StateObject private var binding = GuestAgentBindingModel()
     @State private var tab: GuestPaneTab = .terminal
     @State private var showingVoiceSettings = false
 
     var body: some View {
         GuestPaneView(
-            client: HerdrClient(transport: GuestMockTransport(scenario: scenario, onFeatures: features.sink())),
-            access: GuestMockTransport.access, features: features, tab: $tab,
+            client: HerdrClient(transport: GuestMockTransport(scenario: scenario, onFeatures: features.sink(),
+                                                              onAgentBinding: binding.sink())),
+            access: GuestMockTransport.access, features: features, agentBinding: binding, tab: $tab,
             onOpenVoiceSettings: { showingVoiceSettings = true }, onClose: {})
             .sheet(isPresented: $showingVoiceSettings) {
                 SettingsView(
