@@ -412,6 +412,7 @@ struct LiveTerminalView: UIViewRepresentable {
             context.coordinator.focusSync.clearPendingFocus()
             context.coordinator.focusSync.clearScrollSuppression()
             context.coordinator.directFocusIntended = true
+            terminalView.keyboardHeld = false
             if !terminalView.isFirstResponder { _ = terminalView.becomeFirstResponder() }
         } else {
             if !isForeground { terminalView.clearSelection() }
@@ -811,6 +812,17 @@ struct LiveTerminalView: UIViewRepresentable {
         var shouldAllowBecomeFirstResponder: (() -> Bool)?
         var onDidBecomeFirstResponder: (() -> Void)?
         var onDidResignFirstResponder: (() -> Void)?
+        /// Keeps the software keyboard down while this view is first responder: an empty
+        /// input view takes the keyboard's place. A tap that may still become a double tap
+        /// needs the responder for Copy, but not the keyboard, whose resize would clear the
+        /// word it selects (`Coordinator.handleFocusTap`).
+        var keyboardHeld = false {
+            didSet {
+                guard keyboardHeld != oldValue else { return }
+                inputView = keyboardHeld ? UIView(frame: .zero) : nil
+                if isFirstResponder { reloadInputViews() }
+            }
+        }
 
         override func becomeFirstResponder() -> Bool {
             if let check = shouldAllowBecomeFirstResponder, !check() {
@@ -1176,6 +1188,9 @@ struct LiveTerminalView: UIViewRepresentable {
         private var applyingControlModifier = false
         private var controlResetObserver: NSObjectProtocol?
         var directFocusIntended = false
+        /// The last tap took the responder with the keyboard held; it shows once
+        /// `handleClearSelectionTap` knows the tap was not the start of a double tap.
+        private var keyboardAwaitsSingleTap = false
         var focusSync = TerminalFocusSync()
         private var inputBox: TerminalInputBox?
         private let inputBoxOwner = UUID()
@@ -1210,6 +1225,14 @@ struct LiveTerminalView: UIViewRepresentable {
         /// path that could restart the stream (the backoff task, the heartbeat
         /// watchdog) honours this exactly like `sawExited`.
         private var paneGone = false
+        /// Ordinary `herdrdev/herdr` has no `pane.stream`: once `pane.stream` is
+        /// definitively rejected as an unknown method, poll `pane.read` calmly while
+        /// this terminal is visible.
+        private var pollingMode = false
+        private var pollTask: Task<Void, Never>?
+        private var pollSleepTask: Task<Void, Never>?
+        private var pollSchedule = PanePollSchedule()
+        private var lastPolledText: String?
         /// Set in `stop()` so a LATE async `sizeChanged` callback (SwiftTerm
         /// dispatches them asynchronously) cannot start a NEW `lock:true` resize
         /// AFTER we've released geometry ownership — which would re-pin the pane and
@@ -1979,6 +2002,7 @@ struct LiveTerminalView: UIViewRepresentable {
             }
             view.onDidResignFirstResponder = { [weak self] in
                 self?.focusSync.clearPendingFocus()
+                self?.view?.keyboardHeld = false
             }
             // SwiftTerm posts this when it CONSUMES the one-shot control modifier while
             // encoding a key. `object: view` and no queue: the clear must land on this
@@ -2099,7 +2123,8 @@ struct LiveTerminalView: UIViewRepresentable {
             //
             // FOCUS TAP: no failure requirement, so it fires on tap 1 and establishes the
             // responder in time for tap 2's menu. Taking focus is idempotent, so firing
-            // again on tap 2 costs nothing.
+            // again on tap 2 costs nothing. On iPhone it leaves a keyboard that is down to
+            // `clearTap`: rising between the two taps, it resized the grid and wiped the word.
             let focusTap = UITapGestureRecognizer(target: self, action: #selector(handleFocusTap(_:)))
             focusTap.delegate = self
             focusTap.cancelsTouchesInView = false
@@ -2411,9 +2436,15 @@ struct LiveTerminalView: UIViewRepresentable {
         /// and wiped the word SwiftTerm had just selected on the same touch-up.
         /// Focus comes from a deliberate terminal tap, not keyboard presence;
         /// selection and Copy still use the same responder.
+        ///
+        /// On iPhone a tap that would RAISE the keyboard takes the responder with the
+        /// keyboard held. Raising it resizes the grid, and SwiftTerm clears the selection on
+        /// every resize, so the first double tap on a pane lost its word. A single tap shows
+        /// the keyboard in `handleClearSelectionTap`; a double tap leaves it down.
         @objc private func handleFocusTap(_ gr: UITapGestureRecognizer) {
             // View-only never takes focus or raises a keyboard.
-            guard !stopped, foreground, !viewOnly, gr.state == .ended else { return }
+            guard !stopped, foreground, !viewOnly, gr.state == .ended, let view else { return }
+            keyboardAwaitsSingleTap = false
             // A TAP THAT STOPS A SCROLL IS NOT A REQUEST FOR THE KEYBOARD, and treating it as one
             // is a defect the owner hit on a real iPhone: scrolling back through output would
             // "randomly" raise the keyboard, which relayouts the terminal band, resizes the PTY and
@@ -2468,7 +2499,14 @@ struct LiveTerminalView: UIViewRepresentable {
             focusSync.clearScrollSuppression()
             directFocusIntended = true
             focusSync.noteFocusRequested(at: tapNow)
-            onTerminalFocusRequest?()
+            if Self.keyboardAnchorsLive, keyboardCoveredHeight == 0,
+               view.keyboardHeld || !view.isFirstResponder {
+                keyboardAwaitsSingleTap = true
+                view.keyboardHeld = true
+                _ = view.becomeFirstResponder()
+            } else {
+                onTerminalFocusRequest?()
+            }
             // Publishes because this recognizer has NO failure requirement, so it fires on tap 1
             // of ANY tap that actually lands on the terminal. That makes it the discriminator for
             // a tap that appears to do nothing: if the probe's publisher changes to focusTap, the
@@ -2487,9 +2525,9 @@ struct LiveTerminalView: UIViewRepresentable {
             publishSelectionProbe("focusTap")
         }
 
-        /// Clears an active selection on a GENUINE single tap. Guarded by
-        /// `require(toFail:)` against SwiftTerm's 2-tap recognizer at attach time, so it
-        /// cannot fire on tap 2 of a word select.
+        /// Clears an active selection on a GENUINE single tap, and shows the keyboard that
+        /// `handleFocusTap` held. Guarded by `require(toFail:)` against SwiftTerm's 2-tap
+        /// recognizer at attach time, so it cannot fire on tap 2 of a word select.
         ///
         /// SwiftTerm's own singleTap clears too, but only when the view is ALREADY first
         /// responder, so on an unfocused pane its tap was spent taking focus and the
@@ -2506,6 +2544,10 @@ struct LiveTerminalView: UIViewRepresentable {
             // pub=focusTap still means the recognizer itself never recognized.
             publishSelectionProbe("clearTapEntry(state=\(gr.state.rawValue) requires=\(clearTapRequirementCount))")
             guard !stopped, foreground, gr.state == .ended, let view else { return }
+            if keyboardAwaitsSingleTap {
+                keyboardAwaitsSingleTap = false
+                requestKeyboardFocus()
+            }
             guard view.hasActiveSelection else { return }
             view.clearSelection()
             // So a test can distinguish "the clear reached the view" from "the highlight
@@ -2819,6 +2861,8 @@ struct LiveTerminalView: UIViewRepresentable {
             reconnectTask = nil
             backfillTask?.cancel()
             backfillTask = nil
+            stopPolling()
+            backfillTask = nil
             releaseGeometryOwnership()
         }
 
@@ -2946,10 +2990,13 @@ struct LiveTerminalView: UIViewRepresentable {
                 parkTask = nil
                 if parked {
                     unpark()
+                } else if pollingMode, !sceneBackgrounded {
+                    startPolling()
                 } else if !sceneBackgrounded {
                     syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
                 }
             } else {
+                stopPolling()
                 finishPresentation()
                 prediction.reset()
                 cancelArmedControl()
@@ -2992,6 +3039,7 @@ struct LiveTerminalView: UIViewRepresentable {
             guard !stopped, backgrounded != sceneBackgrounded else { return }
             sceneBackgrounded = backgrounded
             if backgrounded {
+                stopPolling()
                 hiddenReleaseTask?.cancel()
                 hiddenReleaseTask = nil
                 relockPending = false
@@ -3005,7 +3053,11 @@ struct LiveTerminalView: UIViewRepresentable {
                 }
             } else if foreground {
                 reclaimGeometry()
-                syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
+                if pollingMode, !parked {
+                    startPolling()
+                } else {
+                    syncInputStreamForTransportGeneration(onlyOnNewGeneration: false)
+                }
             }
         }
 
@@ -3053,6 +3105,7 @@ struct LiveTerminalView: UIViewRepresentable {
             heartbeatTask = nil
             backfillTask?.cancel()
             backfillTask = nil
+            stopPolling()
             adoptHistoryCursor(nil)         // the re-seed brings the cursor for its own history
             // ALL of it, not a smaller ring: the re-seed rebuilds the history whole, and on a
             // server whose keyframes carry none the backfill read lands above the seed, which
@@ -3173,6 +3226,10 @@ struct LiveTerminalView: UIViewRepresentable {
         private func start() {
             // A parked pane opens no stream until it is shown: `unpark` clears `parked` first.
             guard !parked else { return }
+            if pollingMode {
+                startPolling()
+                return
+            }
             discardPresentationReadiness()
             streamTask?.cancel()
             sawExited = false
@@ -3497,6 +3554,22 @@ struct LiveTerminalView: UIViewRepresentable {
             if sawExited { return }
             guard !stopped, view != nil else { return }
             onStreamEnded?(error)
+            // Ordinary `herdrdev/herdr` has no `pane.stream`: switch seamlessly to calm
+            // visibility-gated `pane.read` polling without showing an error or reconnect banner.
+            if let error, isPaneStreamUnsupported(error) {
+                pollingMode = true
+                lastPolledText = nil
+                backfillTask?.cancel()
+                backfillTask = nil
+                watchdogTask?.cancel()
+                watchdogTask = nil
+                heartbeatTask?.cancel()
+                heartbeatTask = nil
+                reconnectTask?.cancel()
+                reconnectTask = nil
+                startPolling()
+                return
+            }
             // A PERMANENT server refusal is not a dropped connection. Reconnecting cannot
             // change the answer, so retrying only spins "reconnecting…" forever over a pane
             // that will never be served. Say so once and stop.
@@ -3512,6 +3585,93 @@ struct LiveTerminalView: UIViewRepresentable {
             // Otherwise the feed died while the process may still be live — auto-restart with backoff
             // rather than stranding a dead terminal behind a manual refresh.
             scheduleReconnect(error == nil ? "connection closed" : "connection lost")
+        }
+
+        private func stopPolling() {
+            pollTask?.cancel()
+            pollTask = nil
+            pollSleepTask?.cancel()
+            pollSleepTask = nil
+        }
+
+        private func nudgePollForInput() {
+            guard pollingMode, !stopped, foreground, !sceneBackgrounded, !parked,
+                  !paneGone, !sawExited else { return }
+            pollSchedule.reset()
+            pollSleepTask?.cancel()
+        }
+
+        private func startPolling() {
+            stopPolling()
+            guard pollingMode, !stopped, foreground, !sceneBackgrounded, !parked,
+                  !paneGone, !sawExited else { return }
+            pollSchedule.reset()
+            pollTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                var didSeed = false
+                while !Task.isCancelled {
+                    guard !self.stopped, self.foreground, !self.sceneBackgrounded,
+                          !self.parked, !self.paneGone, !self.sawExited,
+                          let view = self.view else { return }
+                    let delay: Duration
+                    do {
+                        let read = try await self.client.paneRead(
+                            pane: self.paneID, source: .recent, format: .ansi, lines: Self.backfillLines)
+                        guard !Task.isCancelled, !self.stopped, self.foreground,
+                              !self.sceneBackgrounded, !self.parked else { return }
+                        let changed = !didSeed || read.text != self.lastPolledText
+                        self.lastPolledText = read.text
+                        self.noteStreamData()
+                        if changed {
+                            didSeed = true
+                            self.applyPolledRead(read.text, into: view)
+                            self.screenKeeper.seedFed()
+                            self.surface?.removeKeptScreen()
+                            if self.foreground {
+                                self.prediction.outputArrived()
+                                TypingLatencyRecorder.shared.outputArrived()
+                            }
+                            self.publishTopRowProbe()
+                        }
+                        delay = self.pollSchedule.nextAfterRead(changed: changed)
+                    } catch {
+                        if Task.isCancelled { return }
+                        if let notice = Self.permanentRefusalNotice(error) {
+                            self.paneGone = true
+                            self.surface?.removeKeptScreen()
+                            if let view = self.view {
+                                let line = "\r\n\u{1b}[2m\(notice)\u{1b}[0m\r\n"
+                                view.feed(byteArray: [UInt8](line.utf8)[...])
+                            }
+                            return
+                        }
+                        delay = self.pollSchedule.nextAfterError()
+                    }
+
+                    let sleeper = Task<Void, Never> {
+                        _ = try? await Task.sleep(for: delay)
+                    }
+                    self.pollSleepTask = sleeper
+                    await sleeper.value
+                    self.pollSleepTask = nil
+                    if Task.isCancelled { return }
+                    if sleeper.isCancelled {
+                        // Woken early by user input: wait briefly for remote echo, then read.
+                        try? await Task.sleep(for: self.pollSchedule.inputGrace)
+                        if Task.isCancelled { return }
+                    }
+                }
+            }
+        }
+
+        private func applyPolledRead(_ text: String, into view: ReadOnlyTerminalView) {
+            let normalized = normalizePaneReadForTerminal(text)
+            view.feed(byteArray: Self.clearSequence[...])
+            if !normalized.isEmpty {
+                let clean = graphicsFilter.filter(normalized[...])
+                if !clean.isEmpty { view.feed(byteArray: clean[...]) }
+            }
+            view.feed(byteArray: [UInt8]("\u{1b}[0m".utf8)[...])
         }
 
         // MARK: geometry
@@ -4123,11 +4283,17 @@ struct LiveTerminalView: UIViewRepresentable {
         /// recognizer updates the SwiftUI focus binding. An actual native key event
         /// is explicit intent, unlike protocol replies emitted by SwiftTerm itself.
         private func adoptNativeInputFocus() {
-            guard !stopped, !viewOnly, foreground, view?.isFirstResponder == true,
-                  !directFocusIntended else { return }
+            guard !stopped, !viewOnly, foreground, let view, view.isFirstResponder,
+                  !directFocusIntended || view.keyboardHeld else { return }
             focusSync.clearScrollSuppression()
+            requestKeyboardFocus()
+        }
+
+        /// Asks the host for terminal focus, with the keyboard shown.
+        private func requestKeyboardFocus() {
             directFocusIntended = true
             focusSync.noteFocusRequested(at: CACurrentMediaTime())
+            view?.keyboardHeld = false
             onTerminalFocusRequest?()
         }
 
@@ -4259,6 +4425,7 @@ struct LiveTerminalView: UIViewRepresentable {
             guard let sender = ensureInputSender() else {
                 return .failed(PaneInputSender.DeliveryError.stopped)
             }
+            if pollingMode { nudgePollForInput() }
             return sender.enqueueForAck(s)
         }
 
@@ -4271,6 +4438,7 @@ struct LiveTerminalView: UIViewRepresentable {
             guard let sender = ensureInputSender() else {
                 return .failed(PaneInputSender.DeliveryError.stopped)
             }
+            if pollingMode { nudgePollForInput() }
             return sender.enqueueBarrier(operation)
         }
 
@@ -4279,7 +4447,8 @@ struct LiveTerminalView: UIViewRepresentable {
         private func enqueueInput(_ s: String) -> UInt64 {
             guard !viewOnly, !stopped, !s.isEmpty else { return 0 }
             return MainActor.assumeIsolated {
-                ensureInputSender()?.enqueue(s) ?? 0
+                if pollingMode { nudgePollForInput() }
+                return ensureInputSender()?.enqueue(s) ?? 0
             }
         }
 

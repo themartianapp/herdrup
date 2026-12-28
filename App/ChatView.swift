@@ -71,6 +71,9 @@ final class ChatModel {
     private(set) var recap: TranscriptRecap?
     /// One-shot jump trigger from the per-agent prompt history popover/sheet.
     private(set) var promptJumpToken = 0
+    /// Incremented whenever an open ask is answered, dismissed, or found already settled,
+    /// so the hosting pane refreshes its header status without waiting for a poll.
+    private(set) var askSettledRevision = 0
     /// Not tracked: `promptJumpToken` announces a request, and the reader's scroll clears it
     /// per sample.
     @ObservationIgnored private(set) var pendingPromptJumpTurnID: String?
@@ -385,7 +388,7 @@ final class ChatModel {
         if let transcriptError = error as? AgentTranscriptError {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
-            case .unavailable: return "omp's session file can't be read right now."
+            case .unavailable: return "The agent's conversation can't be read right now."
             default: break
             }
         }
@@ -399,20 +402,22 @@ final class ChatModel {
         answeringAskID = askID
         answerProblem = nil
         defer { answeringAskID = nil }
+        var settled = false
         do {
             _ = try await client.agentAnswer(target: target, askID: askID, option: option)
             store.noteAnswered(askID: askID, option: option)
+            settled = true
         } catch let error as APIError {
             switch error.code {
             case "ask_not_pending":
                 // Answered elsewhere (the terminal, the lock screen): the refresh shows it.
-                break
+                settled = true
             case "guest_forbidden":
                 // An older host that keeps answers for the owner: wait for them, as before.
                 answersRefused = true
             case "selection_mismatch":
                 answerProblem = ChatAnswerProblem(
-                    askID: askID, message: "omp's options changed. Check the question in the Terminal.",
+                    askID: askID, message: "The options changed. Check the question in the Terminal.",
                     offersTerminal: true)
             default:
                 answerProblem = ChatAnswerProblem(
@@ -427,6 +432,10 @@ final class ChatModel {
         } catch {
             answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't reach the agent. Try again.",
                                               offersTerminal: false)
+        }
+        if settled {
+            client.noteAgentListChanged()
+            askSettledRevision &+= 1
         }
         await store.refresh(client: client)
     }
@@ -458,6 +467,7 @@ final class ChatModel {
         answerProblem = nil
         draft.errors = [:]
         defer { answeringAskID = nil }
+        var settled = false
         do {
             let result = try await client.agentAnswerForm(target: target, askID: askID, values: draft.values)
             switch result.status {
@@ -467,11 +477,12 @@ final class ChatModel {
                 store.noteFormAnswered(askID: askID, answers: draft.localAnswers, confirmed: false)
             }
             formDrafts[askID] = nil
+            settled = true
         } catch let error as AgentAnswerFormError {
             switch error {
             case .notPending:
                 // Answered elsewhere (the terminal, the lock screen): the refresh shows it.
-                break
+                settled = true
             case .invalid(let field, let reason):
                 let onItsStep = draft.reject(field: field, reason: reason)
                 if error.asksForTerminalAnswer {
@@ -504,6 +515,10 @@ final class ChatModel {
             answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't reach the agent. Try again.",
                                               offersTerminal: false)
         }
+        if settled {
+            client.noteAgentListChanged()
+            askSettledRevision &+= 1
+        }
         await store.refresh(client: client)
     }
 
@@ -515,13 +530,15 @@ final class ChatModel {
         answeringAskID = askID
         answerProblem = nil
         defer { answeringAskID = nil }
+        var settled = false
         do {
             _ = try await client.agentDismissAsk(target: target, askID: askID)
             formDrafts[askID] = nil
+            settled = true
         } catch let error as AgentDismissAskError {
             switch error {
             case .alreadyAnswered:
-                break
+                settled = true
             case .refused(let refusal):
                 answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't dismiss: \(refusal.message)",
                                                   offersTerminal: false)
@@ -531,6 +548,10 @@ final class ChatModel {
         } catch {
             answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't reach the agent. Try again.",
                                               offersTerminal: false)
+        }
+        if settled {
+            client.noteAgentListChanged()
+            askSettledRevision &+= 1
         }
         await store.refresh(client: client)
     }
@@ -723,18 +744,16 @@ final class ChatModel {
     /// the Inbox's turn ends and then replaces it (same id).
     @ObservationIgnored private var listedSuggestions: [AgentTopicSuggestion] = []
 
-    /// One `agent.topics.list` answer, asked for at `requestedAt`. A list asked for after this
-    /// reader's Start or Not now went through is the server's word: a suggestion it lists open
-    /// is open again (an accepted topic that failed to start goes back to open), and the local
-    /// line yields to the card.
-    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], requestedAt: Date) {
+    /// One `agent.topics.list` answer, asked for at `requestedAt`. A fresh list asked for after
+    /// this reader's Start or Not now went through is the server's word: a suggestion it lists
+    /// open is open again (an accepted topic that failed to start goes back to open), and the
+    /// local line yields to the card.
+    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], stale: Bool, requestedAt: Date) {
         guard answersQuestions else { return }
         var changed = suggestions != listedSuggestions
         listedSuggestions = suggestions
-        for suggestion in suggestions {
-            guard let at = settledAt[suggestion.id], at < requestedAt else { continue }
-            settledSuggestions[suggestion.id] = nil
-            settledAt[suggestion.id] = nil
+        for id in settled.reopen(listedOpen: suggestions.map(\.id), stale: stale, requestedAt: requestedAt) {
+            settledSuggestions[id] = nil
             changed = true
         }
         if changed { rebuildRows() }
@@ -757,8 +776,8 @@ final class ChatModel {
     /// transcript's entry (same id) replaces each when it arrives. Not tracked: a change
     /// rebuilds `rows`, which the chat draws (herdrup#790).
     @ObservationIgnored private var settledSuggestions: [String: TranscriptTopicSuggestion] = [:]
-    /// When each local line was recorded: after its call returned.
-    @ObservationIgnored private var settledAt: [String: Date] = [:]
+    /// Which of them the list has not put back to open.
+    @ObservationIgnored private var settled = SettledTopicSuggestions()
 
     private func settleLocally(_ id: String, state: TopicSuggestionState, topicID: String?) {
         let known = listedSuggestions.first { $0.id == id }.map {
@@ -771,7 +790,7 @@ final class ChatModel {
         settledSuggestions[id] = TranscriptTopicSuggestion(title: known.title, reason: known.reason,
                                                            messageIDs: known.messageIDs, state: state,
                                                            topicID: topicID, by: "owner")
-        settledAt[id] = Date()
+        settled.settle(id, at: Date())
         rebuildRows()
     }
 
@@ -828,7 +847,7 @@ final class ChatModel {
             case .unavailable:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
-                assign(\.failure, "omp's session file can't be read right now.")
+                assign(\.failure, "The agent's conversation can't be read right now.")
             case .cursorExpired:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
@@ -954,6 +973,11 @@ private enum ChatRow: Identifiable, Equatable {
     case outgoing(TranscriptOutgoingMessage)
     /// Where an open topic suggestion's subject began: a quiet line before its first message.
     case mark(suggestionID: String, title: String)
+
+    var hasRunningStep: Bool {
+        guard case .item(.work(let work)) = self else { return false }
+        return work.live && work.steps.contains { $0.status == .running }
+    }
 
     var id: String {
         switch self {
@@ -1380,7 +1404,7 @@ extension View {
 
 /// A presentation around the pane covers it, handed down by the views that own it, each ORing
 /// its own into what it received: `RootView` (an invite or a pairing code) and then
-/// `TerminalHomeView` (the New agent or Gestures sheet, the fork notice, a roster sheet or
+/// `TerminalHomeView` (the New agent or Gestures sheet, a roster sheet or
 /// dialog). The pane reads its own presenters' reports (`ChatCoveredKey`), but no preference
 /// reaches it from above.
 private struct ChatCoveredAboveKey: EnvironmentKey {
@@ -1567,6 +1591,7 @@ struct ChatView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     private var textScale: CGFloat { CGFloat(chatFontSize / ChatTextSize.defaultPoints) }
     @State private var expanded: Set<String> = []
     @State private var atBottom = true
@@ -1688,6 +1713,7 @@ struct ChatView: View {
                 widened = true
             }
             if case .item(.work(let work)) = model.rows[position] {
+                expanded.insert("w:" + work.id)
                 expanded.insert("t:" + work.id)
                 expanded.insert("s:" + work.id)
                 for item in work.steps { expanded.insert("d:" + item.id) }
@@ -2105,8 +2131,8 @@ struct ChatView: View {
                     let label = elapsed.map { "Compacting context… · \($0)" } ?? "Compacting context…"
                     ChatWorkingDots(intent: label, accessibilityID: "chat-compacting", accessibilityPrefix: nil)
                 }
-            } else if agentStatus == "working" || model.working != nil {
-                ChatWorkingDots(intent: model.working?.intent)
+            } else if (agentStatus == "working" || model.working != nil), !hidesWorkingFooter {
+                ChatWorkingDots(intent: workingFooterIntent)
             }
         }
         recapDivider
@@ -2130,6 +2156,33 @@ struct ChatView: View {
 
     private var showsSleepingFallback: Bool {
         !wakePhase.isAwake && model.rows.isEmpty && model.unsupported
+    }
+
+    /// Suppresses the tail working dots when the final row is already a live work row
+    /// showing the active step, so a running step shows once, not twice.
+    private var hidesWorkingFooter: Bool {
+        let lastWork: TranscriptWork?
+        if case .item(.work(let work)) = model.rows.last {
+            lastWork = work
+        } else {
+            lastWork = nil
+        }
+        return ActivityWords.shouldHideWorkingFooter(
+            lastWork: lastWork,
+            live: live,
+            showDetails: showDetails,
+            workingIntent: model.working?.intent,
+            hasTrailingRows: false
+        )
+    }
+
+    private var workingFooterIntent: String? {
+        if showDetails {
+            return model.working?.intent
+        }
+        // A step above the last reply already shows this sentence: then only "Working".
+        guard let working = model.working, !(live && model.rows.contains(where: \.hasRunningStep)) else { return nil }
+        return ActivityWords.liveStepLabel(tool: working.tool, hasThoughts: false, intent: working.intent)
     }
 
     /// Inline sleeping / waking / wake-failed note below the chat history (neutral card,
@@ -2284,12 +2337,23 @@ struct ChatView: View {
     /// answer state of its own question), so a change elsewhere leaves it equal and undrawn.
     private func chatRow(_ row: ChatRow, hits: [TranscriptSearchHit], actions: ChatRowActions) -> ChatRowView {
         var keys = Set<String>()
-        if !expanded.isEmpty, case .item(.work(let work)) = row {
-            for key in ["t:" + work.id, "s:" + work.id] where expanded.contains(key) { keys.insert(key) }
-            let summaryOpen = keys.contains("s:" + work.id)
-            for step in work.steps where expanded.contains("d:" + step.id) {
-                if summaryOpen || ChatRowView.showsCollapsedRunningStep(step, in: work, paneLive: live) {
-                    keys.insert("d:" + step.id)
+        var rowShowDetails = false
+        var rowWorking: TranscriptWorking?
+        if case .item(.work(let work)) = row {
+            rowShowDetails = showDetails
+            // The snapshot describes a running step that is drawn: then no other row takes its sentence.
+            if live && work.live && !showDetails, !model.rows.contains(where: \.hasRunningStep) {
+                rowWorking = model.working
+            }
+            if !expanded.isEmpty {
+                for key in ["w:" + work.id, "t:" + work.id, "s:" + work.id] where expanded.contains(key) {
+                    keys.insert(key)
+                }
+                let summaryOpen = keys.contains("s:" + work.id) || keys.contains("w:" + work.id)
+                for step in work.steps where expanded.contains("d:" + step.id) {
+                    if summaryOpen || ChatRowView.showsCollapsedRunningStep(step, in: work, paneLive: live) {
+                        keys.insert("d:" + step.id)
+                    }
                 }
             }
         }
@@ -2324,7 +2388,9 @@ struct ChatView: View {
             }
         }
         return ChatRowView(
-            row: row, viewer: viewer, client: client, live: live, expanded: keys, recorded: recorded,
+            row: row, viewer: viewer, client: client, live: live, showDetails: rowShowDetails,
+            working: rowWorking,
+            expanded: keys, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
             problem: askID != nil && model.answerProblem?.askID == askID ? model.answerProblem : nil,
             answersRefused: model.answersRefused,
@@ -4182,7 +4248,11 @@ private struct ChatRowView: View, Equatable {
     let client: HerdrClient
     /// The pane is live (not a paused share), so active work steps may animate.
     let live: Bool
-    /// This row's open thought, step list and step details (`t:`, `s:`, `d:` keys).
+    /// True on `.work` rows when the user enabled "Show details"; false in simple view and on non-work rows.
+    let showDetails: Bool
+    /// The page's working snapshot — populated ONLY on a live `.work` row in simple view.
+    let working: TranscriptWorking?
+    /// This row's open thought, step list and step details (`w:`, `t:`, `s:`, `d:` keys).
     let expanded: Set<String>
     /// The prompt is one this device sent ("In transcript").
     let recorded: Bool
@@ -4221,6 +4291,8 @@ private struct ChatRowView: View, Equatable {
             && lhs.viewer == rhs.viewer
             && lhs.client === rhs.client
             && lhs.live == rhs.live
+            && lhs.showDetails == rhs.showDetails
+            && lhs.working == rhs.working
             && lhs.expanded == rhs.expanded
             && lhs.recorded == rhs.recorded
             && lhs.answering == rhs.answering
@@ -4335,9 +4407,11 @@ private struct ChatRowView: View, Equatable {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     askCard(id: id, ask: ask, pending: pending)
-                    Button("Open question") { actions.openQuestion(id) }
-                        .font(Typography.app(13 * textScale))
-                        .accessibilityIdentifier("chat-question-open")
+                    if item.showsOpenQuestionAction {
+                        Button("Open question") { actions.openQuestion(id) }
+                            .font(Typography.app(13 * textScale))
+                            .accessibilityIdentifier("chat-question-open")
+                    }
                 }
                 .frame(maxWidth: sizeClass == .regular ? 520 : .infinity, alignment: .leading)
             }
@@ -4521,6 +4595,103 @@ private struct ChatRowView: View, Equatable {
 
     @ViewBuilder
     private func workView(_ work: TranscriptWork) -> some View {
+        if !showDetails {
+            simpleWorkView(work)
+        } else {
+            detailedWorkView(work)
+        }
+    }
+
+    @ViewBuilder
+    private func simpleWorkView(_ work: TranscriptWork) -> some View {
+        let workKey = "w:" + work.id
+        let thoughtKey = "t:" + work.id
+        let workLive = live && work.live
+        let summary = ActivityWords.summarize(work)
+        let lineText = workLive ? ActivityWords.liveLabel(for: work, working: working) : summary.text
+        let isOpen = expanded.contains(workKey)
+        let hasThoughts = !work.thoughts.isEmpty
+        if !lineText.isEmpty {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+                Button { toggle(workKey) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackSmall) {
+                        if workLive {
+                            ChatWorkingWave(dotSize: 4, spacing: 3)
+                                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                        }
+                        Text(lineText)
+                            .font(Typography.app(13.5 * textScale))
+                            .foregroundStyle(Palette.textDim)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Self.chevron(open: isOpen, color: Palette.textFaint)
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(workLive && lineText != ActivityWords.workingLiveLabel
+                                    ? "Working: \(lineText)" : lineText)
+                .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+                .accessibilityHint(isOpen ? "Collapses the steps" : "Opens the steps")
+                .accessibilityIdentifier("chat-work-simple")
+
+                if isOpen {
+                    if !work.steps.isEmpty {
+                        stepList(work.steps, workLive: workLive, compact: false)
+                            .transition(AppMotion.opacityTransition)
+                    }
+                    if hasThoughts {
+                        if !work.steps.isEmpty {
+                            VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
+                                Button { toggle(thoughtKey) } label: {
+                                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                                        Self.chevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
+                                        Text("Thought")
+                                            .font(Typography.app(13.5 * textScale, .semibold))
+                                            .foregroundStyle(Palette.textDim)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Thought")
+                                .accessibilityHint(expanded.contains(thoughtKey) ? "Collapses the thought" : "Shows the whole thought")
+                                .accessibilityIdentifier("chat-thought")
+                                if expanded.contains(thoughtKey) {
+                                    ChatMarkdownView(markdown: work.thoughts.joined(separator: "\n\n"), tone: .thought)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .stableContextMenu { messageMenu(work.thoughts.joined(separator: "\n\n"), markdown: true) }
+                                        .padding(.vertical, DesignTokens.Space.stackTight)
+                                        .padding(.leading, DesignTokens.Space.stackLarge)
+                                        .overlay(alignment: .leading) { Rectangle().fill(Palette.hairlineQuiet).frame(width: 2) }
+                                        .padding(.leading, 5)
+                                        .transition(AppMotion.opacityTransition)
+                                        .accessibilityIdentifier("chat-thought-open")
+                                }
+                            }
+                            .padding(.leading, DesignTokens.Space.stackLarge)
+                            .transition(AppMotion.opacityTransition)
+                        } else {
+                            ChatMarkdownView(markdown: work.thoughts.joined(separator: "\n\n"), tone: .thought)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .stableContextMenu { messageMenu(work.thoughts.joined(separator: "\n\n"), markdown: true) }
+                                .padding(.vertical, DesignTokens.Space.stackTight)
+                                .padding(.leading, DesignTokens.Space.stackLarge)
+                                .overlay(alignment: .leading) { Rectangle().fill(Palette.hairlineQuiet).frame(width: 2) }
+                                .padding(.leading, 5)
+                                .transition(AppMotion.opacityTransition)
+                                .accessibilityIdentifier("chat-thought-open")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailedWorkView(_ work: TranscriptWork) -> some View {
         let thoughtKey = "t:" + work.id
         let stepsKey = "s:" + work.id
         VStack(alignment: .leading, spacing: 10) {
@@ -5519,7 +5690,6 @@ enum ChatDay {
 /// pane does not re-evaluate on every progress tick; the player observes the rest.
 struct ChatListenComposerSwap<Composer: View>: View {
     private let enabled: Bool
-    private let hasDraft: Bool
     private let cardInsets: EdgeInsets
     private let onShow: () -> Void
     private let onOpenVoiceSettings: (() -> Void)?
@@ -5528,11 +5698,10 @@ struct ChatListenComposerSwap<Composer: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cardHeight: CGFloat = 0
 
-    init(enabled: Bool, hasDraft: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
+    init(enabled: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
          onOpenVoiceSettings: (() -> Void)? = nil,
          @ViewBuilder composer: () -> Composer) {
         self.enabled = enabled
-        self.hasDraft = hasDraft
         self.cardInsets = cardInsets
         self.onShow = onShow
         self.onOpenVoiceSettings = onOpenVoiceSettings
@@ -5548,19 +5717,10 @@ struct ChatListenComposerSwap<Composer: View>: View {
             .accessibilityHidden(playing)
             .overlay(alignment: .bottom) {
                 if playing {
-                    VStack(spacing: DesignTokens.Space.stackTight) {
-                        if hasDraft {
-                            Text("Draft kept · tap × to keep typing")
-                                .font(Typography.app(DesignTokens.Text.AccountLabel.size))
-                                .foregroundStyle(Palette.textFaint)
-                                .lineLimit(1)
-                                .accessibilityIdentifier("listen-draft-kept")
-                        }
-                        ChatListenPlayerBar(
-                            minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom),
-                            onOpenVoiceSettings: onOpenVoiceSettings
-                        )
-                    }
+                    ChatListenPlayerBar(
+                        minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom),
+                        onOpenVoiceSettings: onOpenVoiceSettings
+                    )
                     .padding(cardInsets)
                     .transition(AppMotion.opacityTransition)
                 }

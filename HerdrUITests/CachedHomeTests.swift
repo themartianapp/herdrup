@@ -75,7 +75,7 @@ final class CachedHomeTests: XCTestCase {
         XCTAssertTrue(app.buttons["connecting…"].exists(within: 2),
                       "a tapped Retry showed nothing while it tried")
         record(app, "retry-2-connecting")
-        XCTAssertTrue(app.staticTexts["herdr here is too old"].exists(within: 10),
+        XCTAssertTrue(app.staticTexts["herdr here needs an update"].exists(within: 10),
                       "the Retry's failure kept the first failure's guidance")
         XCTAssertFalse(notRunning.exists)
         let triedAgain = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'tried again at'"))

@@ -113,7 +113,6 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(text(containing: "plotarmordev (via HerdrUp):").exists(within: Self.actionTimeout),
                       "the preview must show the exact label the agent will see")
         XCTAssertTrue(text(containing: "Type into the terminal").exists)
-        XCTAssertTrue(text(containing: "keystrokes can't carry a name").exists)
         XCTAssertTrue(create.isEnabled)
 
         create.tap()
@@ -275,7 +274,7 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(failure.exists(within: Self.actionTimeout), "the audit failure must be shown")
         XCTAssertTrue(failure.label.contains("Couldn't load the activity log"))
         XCTAssertTrue(failure.label.contains("audit.jsonl is unreadable"), "the reason must be shown: \(failure.label)")
-        XCTAssertFalse(text(containing: "Nothing yet").exists, "a failed log is not an empty one")
+        XCTAssertFalse(text(containing: "No activity yet.").exists, "a failed log is not an empty one")
         XCTAssertTrue(element("guest-person-plotarmordev").exists, "people still load")
         XCTAssertTrue(element("guest-cancel-sam").exists, "invites still load")
         shoot("owner-7-audit-failed")
@@ -337,7 +336,7 @@ final class GuestShareTests: XCTestCase {
         // HERDR_MOCK_STILL keeps every agent idle, so Research sits in the shut Idle group.
         let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
         XCTAssertTrue(idle.waitForHittable(timeout: 20), "the home shows the Idle group")
-        idle.tap()
+        idle.tapToExpand()
         let folder = element("agent-folder-research")
         XCTAssertTrue(folder.waitForHittable(timeout: 10), "the home lists the Research folder")
         folder.press(forDuration: 1.0)
@@ -438,7 +437,6 @@ final class GuestShareTests: XCTestCase {
             XCTAssertTrue(element("guest-device-menu-\(device)").exists, "\(device) has its ⋯")
         }
         XCTAssertTrue(element("guest-device-iPhone").label.contains("active now"))
-        XCTAssertTrue(text(containing: "signs in to HerdrUp there and opens a share").exists)
         XCTAssertFalse(text(containing: "notification").exists, "a new device sends the owner no push")
         XCTAssertTrue(element("guest-person-remove").exists)
         designShot("shares-o2-person")

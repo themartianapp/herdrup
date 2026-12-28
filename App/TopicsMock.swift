@@ -91,6 +91,11 @@ final class TopicsMock: @unchecked Sendable {
     /// sends `start_failed` (herdr#494).
     static let startFailsAfter = UITestConfig.environment["HERDR_MOCK_TOPICS_START_FAILS"]
         .flatMap(Double.init)
+    /// `HERDR_MOCK_TOPICS_STALE_AFTER_SETTLE=1`: once a suggestion was accepted or dismissed,
+    /// every list is herdr's kept one (`stale`), which still carries that suggestion as open.
+    private static var staleAfterSettle: Bool {
+        UITestConfig.environment["HERDR_MOCK_TOPICS_STALE_AFTER_SETTLE"] != nil
+    }
     /// `HERDR_MOCK_TOPICS_SUGGEST_AFTER=<seconds>`: the list carries no open suggestion until
     /// that long after the mock starts, as an agent that suggests a topic while the reader is
     /// already in its Inbox.
@@ -242,6 +247,8 @@ final class TopicsMock: @unchecked Sendable {
     private var startToFail: (topic: String, suggestion: String)?
     /// The owner's `agent.topics.changed` subscribers (`HERDR_MOCK_TOPICS_START_FAILS`).
     private var subscribers: [UUID: AsyncThrowingStream<String, Error>.Continuation] = [:]
+    /// TopicsPane's DEBUG `topics-subscribers` probe.
+    var subscriberCount: Int { lock.withLock { subscribers.count } }
 
     /// The owner's `agent.topics.changed` subscription: acknowledged, then `start_failed`
     /// whenever a started topic fails (`HERDR_MOCK_TOPICS_START_FAILS`). Never finishes.
@@ -311,7 +318,9 @@ final class TopicsMock: @unchecked Sendable {
                 ]
                 if Self.suggests {
                     let shown = Date() >= suggestionsFrom ? suggestions : []
-                    result["suggestions"] = shown.filter { $0.state == "open" }.map { suggestion -> [String: Any] in
+                    let stale = Self.staleAfterSettle && shown.contains { $0.state != "open" }
+                    result["stale"] = stale
+                    result["suggestions"] = shown.filter { stale || $0.state == "open" }.map { suggestion -> [String: Any] in
                         ["suggestion_id": suggestion.id, "title": suggestion.title, "reason": suggestion.reason,
                          "message_ids": suggestion.messageIDs, "created_unix_ms": suggestion.createdMs]
                     }
