@@ -465,6 +465,9 @@ struct GuestPaneView: View {
                 Task { await chatModel.refresh(client: client) }
             }
         }
+        .onChange(of: chatModel.askSettledRevision) { _, _ in
+            Task { await refresh() }
+        }
         .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
         }
