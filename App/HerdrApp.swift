@@ -8190,27 +8190,14 @@ struct TerminalPaneContent: View {
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
                         .padding(.leading, topicsColumnInset)
-                        // An open suggestion shows in the Inbox as soon as the list (or its
-                        // `agent.topics.changed`) has it, before the transcript entry lands.
-                        // Every list answer reaches the chat, so the server's state for a
-                        // suggestion always wins over a local Start / Not now line.
                         .onAppear {
-                            let chat = chatModel
-                            topicsModel.onListed = { open, stale, requestedAt in
-                                chat.setListedSuggestions(open, stale: stale, requestedAt: requestedAt)
-                            }
-                            chat.setListedSuggestions(topicsModel.suggestions, stale: true, requestedAt: .distantPast)
+                            topicsModel.connect(inboxChat: chatModel)
                             // A started topic that ended before its first turn (`start_failed`,
-                            // or gone from a list, which Topics' own follow keeps refreshing):
-                            // back to the Inbox, where its suggestion shows open again.
+                            // or gone from a list): back to the Inbox, where its suggestion
+                            // shows open again.
                             topicsModel.onStartFailed = { _ in
                                 if mode == .topics { setMode(.chat) }
                             }
-                        }
-                        // Topics beside or over the Inbox follows the same model itself.
-                        .task(id: topicsModel.suggestionsServed && !showingTopics) {
-                            guard topicsModel.suggestionsServed, !showingTopics else { return }
-                            await topicsModel.follow(client: client, eventsPaneID: paneID)
                         }
                     }
                 }
@@ -8454,8 +8441,8 @@ struct TerminalPaneContent: View {
         // (`topics_unsupported` stops; `topics_unreachable` backs off 60 s to 10 min). The task
         // restarts, so the schedule starts over, when the pane comes to the front, the agent's
         // status changes, or its session's topic files change (`topic_sessions`, a new or
-        // switched session); an `agent.topics.changed` for this pane restarts it too. The
-        // Topics view keeps the list current after that.
+        // switched session); an `agent.topics.changed` for this pane restarts it too.
+        // `TopicsFollow` keeps the list current after that.
         .task(id: [topicsCapable ? "topics" : "", ChatPreference.isOmp(agent?.agent) ? "omp" : "",
                    isForeground ? "front" : "", agent?.agentStatus ?? "",
                    (agent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
@@ -8463,6 +8450,9 @@ struct TerminalPaneContent: View {
                   !topicsModel.offered else { return }
             await topicsModel.discover(client: client, eventsPaneID: paneID)
         }
+        .modifier(TopicsFollow(client: client, model: topicsModel, eventsPaneID: paneID,
+                               showsInboxChat: showingChat && isForeground && scenePhase.mountsChat,
+                               showsTopics: showingTopics && isForeground && scenePhase.mountsChat))
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
         .onChange(of: wakePhase.isAwake) { wasAwake, isAwake in
