@@ -132,19 +132,39 @@ final class TopicsListRoundsTests: XCTestCase {
         XCTAssertEqual(bench.calls, 2, "one more round for both")
     }
 
+    /// The second request is queued on the main actor before the first worker starts.
+    func testBackToBackRefreshesRecoverFromTheFirstFailure() async {
+        let rounds = TopicsListRounds()
+        let bench = Bench()
+        bench.server = ["t-new"]
+        bench.failing = [1]
+        let second = Task { await rounds.refresh { await bench.fetch() } }
+        await rounds.refresh { await bench.fetch() }
+        await second.value
+        XCTAssertEqual(bench.local, ["t-new"], "the queued refresh must survive a failed first call")
+    }
+
     /// herdrup#1591: Topics opens while another part of the page has a list on its way, and that
     /// part's task is cancelled. The refresh Topics asked for still answers.
     func testARefreshDuringAListSurvivesTheCancelOfTheOneThatStartedIt() async {
         let rounds = TopicsListRounds(sleep: { _ in })
         let bench = Bench()
         bench.holding = [1]
-        let first = Task { await rounds.refresh { await bench.fetch() } }
+        var left = false
+        let first = Task {
+            await rounds.refresh { await bench.fetch() }
+            left = true
+        }
         await settle { bench.isHolding }
+        XCTAssertTrue(bench.isHolding)
         bench.server = ["t-new"]
         await rounds.refresh { await bench.fetch() }
         first.cancel()
+        await settle { left }
+        XCTAssertTrue(left, "the cancelled subscriber can leave before the slow list answers")
         bench.release()
         await first.value
+        await settle { bench.local == ["t-new"] }
         XCTAssertEqual(bench.local, ["t-new"], "the second list answered")
     }
 

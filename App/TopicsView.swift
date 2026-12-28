@@ -84,8 +84,10 @@ final class TopicsModel: ObservableObject {
     /// The list's refresh rounds: coalesced refreshes, and Start's wait for a list that
     /// started after the accept (herdrup#795).
     private let rounds = TopicsListRounds()
-    /// The owner's `agent.topics.changed` stream is running; the poll is only a backstop then.
-    private var eventsLive = false
+    /// Shared by one follow's stream and poll, never by its replacement.
+    @MainActor private final class Subscription {
+        var live = false
+    }
 
     /// A guest polls this often while Topics is on screen (no event stream).
     static let pollSeconds: UInt64 = 15
@@ -312,31 +314,34 @@ final class TopicsModel: ObservableObject {
         // Back on Topics after Organise's deadline: no stale spinner, even without a list.
         checkOrganiseClock()
         await refresh(client: client)
+        guard !Task.isCancelled else { return }
+        let subscription = Subscription()
         await withTaskGroup(of: Void.self) { group in
             if let eventsPaneID {
-                group.addTask { await self.followEvents(client: client, paneID: eventsPaneID) }
+                group.addTask { await self.followEvents(client: client, paneID: eventsPaneID, subscription: subscription) }
             }
-            group.addTask { await self.poll(client: client) }
+            group.addTask { await self.poll(client: client, subscription: subscription) }
         }
     }
 
-    private func poll(client: HerdrClient) async {
+    private func poll(client: HerdrClient, subscription: Subscription) async {
         while !Task.isCancelled {
-            let seconds = Self.mockPollSeconds ?? (eventsLive ? Self.backstopSeconds : Self.pollSeconds)
+            let seconds = Self.mockPollSeconds ?? (subscription.live ? Self.backstopSeconds : Self.pollSeconds)
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             guard !Task.isCancelled else { return }
             await refresh(client: client)
         }
     }
 
-    private func followEvents(client: HerdrClient, paneID: String) async {
-        defer { eventsLive = false }
+    private func followEvents(client: HerdrClient, paneID: String, subscription: Subscription) async {
+        defer { subscription.live = false }
         while !Task.isCancelled {
             do {
                 for try await line in client.subscribeTopicChanges() {
+                    guard !Task.isCancelled else { return }
                     switch line {
                     case .started:
-                        eventsLive = true
+                        subscription.live = true
                     case .changed(let change) where change.paneID == paneID:
                         if change.reason == .startFailed { startFailed(topicID: change.topicID) }
                         await refresh(client: client)
@@ -347,7 +352,7 @@ final class TopicsModel: ObservableObject {
             } catch is APIError {
                 return   // the server refuses the subscription: the 15 s poll keeps up
             } catch {}
-            eventsLive = false
+            subscription.live = false
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
