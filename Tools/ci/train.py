@@ -19,7 +19,8 @@ commits are its only record of who is in it: `step` reads the members back from 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
 closed, went red or was withdrawn, or main has since changed a file the batch changes or one
-that affects everything: close its pull request, then start again). `main_ahead` counts the commits on main that the batch was
+that affects everything, or the batch changes one of those and main anything the app is built
+from: close its pull request, then start again). `main_ahead` counts the commits on main that the batch was
 not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
@@ -32,6 +33,8 @@ import sys
 import tempfile
 import time
 import urllib.request
+
+from ci_scope import is_no_ui_path
 
 REPO = "themartianapp/herdrup"
 READY = "ci/batch"
@@ -162,11 +165,15 @@ def verdict(checks, required):
 
 def overlap(head, main):
     """Files that make `head` untested on top of `main`: changed on both sides since they parted,
-    or on either side and shared by everything."""
+    or on either side and shared by everything. A shared file of the app build in `head` stays
+    tested when main gained only files that build never reads (the relay, docs)."""
     ours, theirs = changed(main, head), changed(head, main)
     if not theirs:
         return []
-    return sorted(ours & theirs | {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)})
+    shared = {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)}
+    if all(is_no_ui_path(f) for f in theirs):
+        shared = {f for f in shared if f in theirs or f.startswith(".github/")}
+    return sorted(ours & theirs | shared)
 
 
 def only_launch_failures(cases):

@@ -148,6 +148,7 @@ class Trains(unittest.TestCase):
         return t.run("git", *args).stdout.strip()
 
     def commit(self, name, text):
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
         Path(name).write_text(text)
         self.git("add", name)
         self.git("commit", "-q", "-m", name + text)
@@ -250,7 +251,6 @@ class Trains(unittest.TestCase):
     def main_gains(self, name, text):
         self.git("fetch", "-q", "origin")
         self.git("switch", "-q", "--detach", "origin/main")
-        Path(name).parent.mkdir(parents=True, exist_ok=True)
         self.commit(name, text)
         self.git("push", "-q", "origin", "HEAD:refs/heads/main")
 
@@ -280,6 +280,21 @@ class Trains(unittest.TestCase):
         step = self.landing("project.yml")
         self.main_gains("other", "1")
         self.assertEqual(step()["overlap"], ["project.yml"])
+
+    def test_a_shared_file_in_the_batch_lands_when_main_gained_nothing_the_app_is_built_from(self):
+        for name in ("project.yml", ".macserve.json", "Tools/ci/x"):
+            self.root = self.git("rev-parse", "origin/main")
+            step = self.landing(name)
+            self.main_gains("GuestRelay/src/x", name)
+            self.main_gains("docs/x.md", name)
+            result = step()
+            self.assertEqual((result["state"], result["overlap"]), ("landed", []), name)
+        for ours, theirs in ((".github/workflows/x.yml", "GuestRelay/src/y"), ("GuestRelay/src/z", "GuestRelay/src/z"),
+                             ("a", ".github/workflows/y.yml")):
+            self.root = self.git("rev-parse", "origin/main")
+            step = self.landing(ours)
+            self.main_gains(theirs, "main")
+            self.assertEqual(step()["state"], "stale", (ours, theirs))
 
     def test_main_moving_during_the_landing_stops_it_or_is_reported(self):
         step = self.landing("a")
