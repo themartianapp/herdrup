@@ -5069,7 +5069,7 @@ struct TerminalHomeView: View {
         }
         if rosterValidated {
             ChatToolsMemory.store.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
-            SidePanelMemory.store.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
+            SidePanelMemory.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
         }
     }
 
@@ -7515,7 +7515,7 @@ struct TerminalPaneContent: View {
     private var toolsCoverChat: Bool { toolsVisible && toolsWidth == nil }
 
     private func saveSidePanelMemory() {
-        SidePanelMemory.store.save(tools.panel, for: toolsMemoryKey)
+        SidePanelMemory.save(tools.panel, for: toolsMemoryKey)
     }
 
     private func toggleSidePanel() {

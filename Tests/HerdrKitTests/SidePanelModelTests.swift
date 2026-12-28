@@ -326,4 +326,56 @@ final class SidePanelModelTests: XCTestCase {
             XCTAssertFalse(state.isOpen)
         }
     }
+
+    func testMemoryStoreSnapshotRoundTripBoundsAndMachineRemoval() throws {
+        var store = SidePanelMemoryStore(maxEntries: 4)
+        let keyA = ChatToolsAgentKey(machine: "user@box:22#main", paneID: "w1:p1")
+        let keyA2 = ChatToolsAgentKey(machine: "user@box:22#", paneID: "w1:p2")
+        let keyB = ChatToolsAgentKey(machine: "user@other:22#main", paneID: "w1:p1")
+
+        let report = ChatFile.fromPath("reports/q4.pdf", paneId: "w1:p1", hostId: "h1")
+        var stateA = SidePanelState(
+            isOpen: true,
+            tabs: [.file(report), .browser, .terminal],
+            selection: .tab(SidePanelTab.file(report).id),
+            isFullSize: true,
+            width: 420,
+            phoneDetent: .full,
+            browserRequestedURL: "http://127.0.0.1:9999/__herdr_start/secret-token",
+            browserOpenedByAgent: "agent-x"
+        )
+        store.save(stateA, for: keyA)
+        store.save(SidePanelState(isOpen: false, tabs: [.files], selection: .tab(SidePanelTab.files.id)), for: keyA2)
+        store.save(SidePanelState(isOpen: true, tabs: [.prompts], selection: .tab(SidePanelTab.prompts.id)), for: keyB)
+
+        let data = try XCTUnwrap(store.encodeSnapshot())
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(text.contains("secret-token"), "Transient browser URLs/tokens must never be persisted")
+        XCTAssertFalse(text.contains("agent-x"), "Transient agent banner must not be persisted")
+
+        var restored = SidePanelMemoryStore(snapshotData: data, maxEntries: 4)
+        let resA = restored.restore(for: keyA, canDockSideBySide: true)
+        XCTAssertTrue(resA.shouldShow)
+        XCTAssertTrue(resA.state.isOpen)
+        XCTAssertFalse(resA.state.isFullSize)
+        XCTAssertEqual(resA.state.width, 420)
+        XCTAssertEqual(resA.state.phoneDetent, .full)
+        XCTAssertEqual(resA.state.tabs.map(\.id), stateA.tabs.map(\.id))
+        XCTAssertEqual(resA.state.selection, stateA.selection)
+        XCTAssertNil(resA.state.browserRequestedURL)
+        XCTAssertNil(resA.state.browserOpenedByAgent)
+
+        // Removing machine "user@box:22" clears both "user@box:22#main" and "user@box:22#"
+        // while keeping "user@other:22#main".
+        restored.removeMachine(exactOrPrefix: "user@box:22")
+        XCTAssertNil(restored.state(for: keyA))
+        XCTAssertNil(restored.state(for: keyA2))
+        XCTAssertNotNil(restored.state(for: keyB))
+
+        // Byte cap evicts oldest entries cleanly.
+        let tiny = try XCTUnwrap(store.encodeSnapshot(maxBytes: 20))
+        XCTAssertLessThanOrEqual(tiny.count, 64)
+        let emptyRestored = SidePanelMemoryStore(snapshotData: tiny, maxEntries: 4)
+        XCTAssertEqual(emptyRestored.count, 0)
+    }
 }

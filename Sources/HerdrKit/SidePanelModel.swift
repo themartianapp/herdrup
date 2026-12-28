@@ -499,10 +499,217 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
         order.removeAll { $0 == key }
     }
 
+    /// Removes every entry belonging to `machine` (exact match).
+    public mutating func removeMachine(exact machine: String) {
+        guard !machine.isEmpty else { return }
+        let doomed = entries.keys.filter { $0.machine == machine }
+        for key in doomed {
+            remove(key)
+        }
+    }
+
+    /// Removes every entry belonging to `machinePrefix` or any named session on it
+    /// (`"<machinePrefix>#<session>"`), used when a saved machine is forgotten.
+    public mutating func removeMachine(exactOrPrefix machinePrefix: String) {
+        guard !machinePrefix.isEmpty else { return }
+        let prefixWithHash = machinePrefix + "#"
+        let doomed = entries.keys.filter { key in
+            key.machine == machinePrefix || key.machine.hasPrefix(prefixWithHash)
+        }
+        for key in doomed {
+            remove(key)
+        }
+    }
+
     private mutating func touch(_ key: ChatToolsAgentKey) {
         if let idx = order.firstIndex(of: key) {
             order.remove(at: idx)
         }
         order.append(key)
+    }
+
+    // MARK: - Bounded persistence (tabs + open state only; no contents, no tokens)
+
+    public static let defaultMaxSnapshotBytes = 256 * 1024
+    private static let snapshotVersion = 1
+
+    private struct Snapshot: Codable {
+        let version: Int
+        let entries: [Entry]
+    }
+
+    private struct Entry: Codable {
+        let machine: String
+        let paneID: String
+        let isOpen: Bool
+        let tabs: [PersistedTab]
+        let selection: PersistedSelection
+        let width: Double?
+        let phoneDetent: SidePanelSheetDetent
+    }
+
+    private enum PersistedTab: Codable {
+        case file(PersistedFile)
+        case browser
+        case files
+        case prompts
+        case terminal
+    }
+
+    private struct PersistedFile: Codable {
+        let id: String
+        let title: String
+        let path: String
+        let kind: ChatFileKind
+        let mime: String
+        let size: Int?
+        let namedAt: Int64
+        let exists: Bool
+        let paneId: String
+        let hostId: String
+    }
+
+    private enum PersistedSelection: Codable {
+        case startPage
+        case tab(String)
+    }
+
+    /// Restores a bounded store from previously encoded snapshot bytes.
+    /// Drops any corrupt entries, secret/hidden file tabs, and entries beyond `maxEntries`.
+    public init(snapshotData: Data, maxEntries: Int = 64) {
+        self.init(maxEntries: maxEntries)
+        guard let decoded = try? JSONDecoder().decode(Snapshot.self, from: snapshotData),
+              decoded.version == Self.snapshotVersion
+        else { return }
+
+        for entry in decoded.entries.suffix(self.maxEntries) {
+            guard !entry.paneID.isEmpty else { continue }
+            var restoredTabs: [SidePanelTab] = []
+            restoredTabs.reserveCapacity(min(entry.tabs.count, SidePanelState.defaultMaxTabs))
+            for tab in entry.tabs {
+                if restoredTabs.count >= SidePanelState.defaultMaxTabs { break }
+                switch tab {
+                case .file(let f):
+                    guard !ChatFile.isBlockedSecretOrHiddenPath(f.path) else { continue }
+                    let chatFile = ChatFile(
+                        id: f.id,
+                        title: f.title,
+                        path: f.path,
+                        kind: f.kind,
+                        mime: f.mime,
+                        size: f.size,
+                        namedAt: f.namedAt,
+                        exists: f.exists,
+                        paneId: f.paneId,
+                        hostId: f.hostId
+                    )
+                    let tabItem = SidePanelTab.file(chatFile)
+                    if !restoredTabs.contains(where: { $0.id == tabItem.id }) {
+                        restoredTabs.append(tabItem)
+                    }
+                case .browser:
+                    if !restoredTabs.contains(.browser) { restoredTabs.append(.browser) }
+                case .files:
+                    if !restoredTabs.contains(.files) { restoredTabs.append(.files) }
+                case .prompts:
+                    if !restoredTabs.contains(.prompts) { restoredTabs.append(.prompts) }
+                case .terminal:
+                    if !restoredTabs.contains(.terminal) { restoredTabs.append(.terminal) }
+                }
+            }
+
+            let selection: SidePanelSelection
+            switch entry.selection {
+            case .startPage:
+                selection = .startPage
+            case .tab(let id):
+                if restoredTabs.contains(where: { $0.id == id }) {
+                    selection = .tab(id)
+                } else {
+                    selection = .startPage
+                }
+            }
+
+            let state = SidePanelState(
+                isOpen: entry.isOpen,
+                tabs: restoredTabs,
+                selection: selection,
+                isFullSize: false,
+                width: entry.width,
+                phoneDetent: entry.phoneDetent,
+                browserRequestedURL: nil,
+                browserOpenedByAgent: nil
+            )
+            let key = ChatToolsAgentKey(machine: entry.machine, paneID: entry.paneID)
+            save(state, for: key)
+        }
+    }
+
+    /// Encodes a bounded JSON snapshot containing only per-agent tab metadata and panel open state
+    /// (never file contents, never browser URLs/tokens, never secret file paths).
+    public func encodeSnapshot(maxBytes: Int = defaultMaxSnapshotBytes) -> Data? {
+        var encodedEntries: [Entry] = []
+        encodedEntries.reserveCapacity(order.count)
+
+        for key in order {
+            guard let state = entries[key] else { continue }
+            let safeTabs: [PersistedTab] = state.tabs.prefix(SidePanelState.defaultMaxTabs).compactMap { tab in
+                switch tab {
+                case .file(let f):
+                    guard !ChatFile.isBlockedSecretOrHiddenPath(f.path) else { return nil }
+                    return .file(PersistedFile(
+                        id: f.id,
+                        title: f.title,
+                        path: f.path,
+                        kind: f.kind,
+                        mime: f.mime,
+                        size: f.size,
+                        namedAt: f.namedAt,
+                        exists: f.exists,
+                        paneId: f.paneId,
+                        hostId: f.hostId
+                    ))
+                case .browser: return .browser
+                case .files: return .files
+                case .prompts: return .prompts
+                case .terminal: return .terminal
+                }
+            }
+            let safeTabIDs = Set(safeTabs.map { tab -> String in
+                switch tab {
+                case .file(let f): return "file:\(f.id)"
+                case .browser: return "tool:browser"
+                case .files: return "tool:files"
+                case .prompts: return "tool:prompts"
+                case .terminal: return "tool:terminal"
+                }
+            })
+            let persistedSelection: PersistedSelection
+            switch state.selection {
+            case .startPage:
+                persistedSelection = .startPage
+            case .tab(let id):
+                persistedSelection = safeTabIDs.contains(id) ? .tab(id) : .startPage
+            }
+            encodedEntries.append(Entry(
+                machine: key.machine,
+                paneID: key.paneID,
+                isOpen: state.isOpen,
+                tabs: safeTabs,
+                selection: persistedSelection,
+                width: state.width,
+                phoneDetent: state.phoneDetent
+            ))
+        }
+
+        let encoder = JSONEncoder()
+        while true {
+            let snapshot = Snapshot(version: Self.snapshotVersion, entries: encodedEntries)
+            guard let data = try? encoder.encode(snapshot) else { return nil }
+            if data.count <= maxBytes || encodedEntries.isEmpty {
+                return data
+            }
+            encodedEntries.removeFirst()
+        }
     }
 }

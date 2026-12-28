@@ -622,7 +622,7 @@ struct GuestPaneView: View {
         .onChange(of: availability) { _, state in
             if state == .lost || state == .removedFromFolder {
                 ChatToolsMemory.store.remove(toolsMemoryKey)
-                SidePanelMemory.store.remove(toolsMemoryKey)
+                SidePanelMemory.remove(toolsMemoryKey)
             }
         }
         .composerAttachPicker(
@@ -697,7 +697,7 @@ struct GuestPaneView: View {
     }
 
     private func saveSidePanelMemory() {
-        SidePanelMemory.store.save(tools.panel, for: toolsMemoryKey)
+        SidePanelMemory.save(tools.panel, for: toolsMemoryKey)
     }
 
     private func toggleSidePanel() {

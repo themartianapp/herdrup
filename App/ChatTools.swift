@@ -24,13 +24,65 @@ extension ChatTool {
     #endif
 }
 
-/// Step 2 side panel state remembered per agent (tabs, active tab, width, sheet height).
+/// Step 2 side panel state remembered per agent (tabs, active tab, width, sheet height),
+/// persisted across app launches in UserDefaults (bounded, metadata only, no contents/tokens)
+/// and cleared when a machine is removed.
 @MainActor enum SidePanelMemory {
-    static var store = SidePanelMemoryStore()
+    private static let storageKey = "herdr.sidePanelMemory.v1"
+
+    static var store: SidePanelMemoryStore = loadInitial()
+
+    private static func loadInitial() -> SidePanelMemoryStore {
+        #if DEBUG
+        if ScreenshotMock.mode != nil { return SidePanelMemoryStore() }
+        #endif
+        guard let data = UserDefaults.standard.data(forKey: storageKey) else {
+            return SidePanelMemoryStore()
+        }
+        return SidePanelMemoryStore(snapshotData: data)
+    }
+
+    static func persist() {
+        #if DEBUG
+        if ScreenshotMock.mode != nil { return }
+        #endif
+        if let data = store.encodeSnapshot() {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+
+    static func save(_ state: SidePanelState, for key: ChatToolsAgentKey) {
+        store.save(state, for: key)
+        persist()
+    }
+
+    static func prune(machine: String, livePaneIDs: Set<String>, keeping protectedPaneID: String? = nil) {
+        let before = store.count
+        store.prune(machine: machine, livePaneIDs: livePaneIDs, keeping: protectedPaneID)
+        if store.count != before {
+            persist()
+        }
+    }
+
+    static func remove(_ key: ChatToolsAgentKey) {
+        store.remove(key)
+        persist()
+    }
+
+    static func removeMachine(hostKey: String) {
+        store.removeMachine(exactOrPrefix: hostKey)
+        persist()
+    }
+
+    static func removeGuestMachine(accessID: String) {
+        store.removeMachine(exact: "guest:\(accessID)")
+        persist()
+    }
 
     #if DEBUG
     static func resetForUITest() {
         store = SidePanelMemoryStore()
+        UserDefaults.standard.removeObject(forKey: storageKey)
     }
     #endif
 }
