@@ -130,6 +130,25 @@ class Pass(unittest.TestCase):
         self.runner().pass_once()
         self.assertEqual(self.statuses(), [("a", "pending"), ("a", "success")])
 
+    def test_failed_selection_does_not_block_another_head_or_lose_the_first(self):
+        self.opened = [self.pull(1, HEAD), self.pull(2, "c" * 40)]
+        runner = self.runner()
+        runner.rows_for = unittest.mock.Mock(side_effect=[q.subprocess.CalledProcessError(1, ["gh", "api"]), ROWS[:1]])
+        runner.pass_once()
+        self.assertEqual(self.statuses(), [("c", "pending")])
+        self.jobs = [{"id": "job-c", "state": "exited", "exit": 1}]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses()[-1], ("a", "pending"))
+
+    def test_failed_job_cannot_publish_success_from_partial_output(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        (self.dir / "out").mkdir()
+        (self.dir / "out" / "summary.tsv").write_text("T000-r1\tPASS\n")
+        self.jobs = [{"id": "job-a", "state": "exited", "exit": 1}]
+        self.runner().pass_once()
+        self.assertEqual(self.statuses()[-1], ("a", "error"))
+
     def test_a_run_without_results_is_an_error(self):
         self.opened = [self.pull(1, HEAD)]
         self.runner().pass_once()

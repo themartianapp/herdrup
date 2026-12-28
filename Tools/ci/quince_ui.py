@@ -181,12 +181,16 @@ class Runner:
         (work / "order.tsv").write_text(order(rows))
         run("git", "init", "-q", str(work))
         done = run("fleet-job", "submit", "--role", "isim", "--name", "quince-ui-" + head[:8], "--cpu", "4", "--mem", "11",
-                   "--needs", "docker", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
+                   "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
         return done.split()[-1], str(work)
 
     def start(self, number, head, branch, artifact):
         try:
             rows = self.rows_for(head, branch, artifact)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            # A failed fetch must not block other heads or be remembered as a completed run.
+            print(f"{head[:8]} selection unavailable ({e.cmd[0]}): {e}; retry next pass", flush=True)
+            return
         except (ValueError, KeyError, zipfile.BadZipFile) as e:
             self.prs[number] = {"head": head, "job": None}
             self.post(head, "error", f"not run: {e}"[:140])
@@ -205,7 +209,10 @@ class Runner:
         summary = Path(item["work"]) / "out" / "summary.tsv"
         text = summary.read_text() if summary.exists() else ""
         rows = [tuple(r) for r in item["rows"]]
-        self.post(item["head"], *(verdict(rows, text) if text else ("error", f"no result, {job['state']}, exit {job.get('exit')}")))
+        if job["state"] == "exited" and job.get("exit") == 0 and text:
+            self.post(item["head"], *verdict(rows, text))
+        else:
+            self.post(item["head"], "error", f"incomplete run, {job['state']}, exit {job.get('exit')}")
         item["job"] = None
 
     def pass_once(self):
