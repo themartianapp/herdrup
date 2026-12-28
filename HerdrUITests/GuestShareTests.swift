@@ -265,6 +265,59 @@ final class GuestShareTests: XCTestCase {
         XCTAssertFalse(row.exists)
     }
 
+    /// Drags the open page down from `top`, a text near its top, until `shown` is there.
+    private func pullToRefresh(from top: XCUIElement, until shown: XCUIElement) {
+        for _ in 0..<3 where !shown.exists {
+            let start = top.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 450)))
+            _ = shown.exists(within: 5)
+        }
+    }
+
+    /// herdrup#1602: when `machine.status` fails, mcb-air (no agents) is not known, so Shared
+    /// access must say that a read failed, and pull to refresh must bring mcb-air's guest back.
+    func testAFailedMachineListShowsInSharedAccessUntilAPullReadsItAgain() {
+        launch("sharedaccess", environment: ["HERDR_MOCK_SAVED_PEER_GUEST": "1",
+                                             "HERDR_MOCK_MACHINE_STATUS": "fail-once"])
+        openSharedAccess()
+        XCTAssertTrue(element("guest-person-plotarmordev").exists(within: Self.actionTimeout))
+        let failure = text(containing: "Jerry's Mac Studio: transport_error: connection refused")
+        XCTAssertTrue(failure.exists(within: Self.actionTimeout), "the failed machine list must be shown")
+        let sam = element("guest-person-sam")
+        XCTAssertFalse(sam.exists, "mcb-air is not known yet")
+        shoot("owner-8-machines-failed")
+
+        pullToRefresh(from: text(containing: "PEOPLE"), until: sam)
+        XCTAssertTrue(sam.exists, "pull to refresh must read the machines again")
+        XCTAssertTrue(failure.gone(within: Self.actionTimeout), "the note goes once the machines are read")
+    }
+
+    /// The same failure in Settings → Machines → Federation.
+    func testAFailedMachineListShowsInFederationUntilAPullReadsItAgain() {
+        launch("sharedaccess", environment: ["HERDR_MOCK_MACHINE_STATUS": "fail-once"])
+        let card = element("settings-machine-card")
+        XCTAssertTrue(card.exists(within: 20), "Settings should list the machine")
+        card.tap()
+        XCTAssertTrue(text(containing: "pi-burj").exists(within: Self.actionTimeout), "Machines did not open")
+        let failure = text(containing: "Jerry's Mac Studio: transport_error: connection refused")
+        XCTAssertTrue(failure.exists(within: Self.actionTimeout), "the failed machine list must be shown")
+        let saved = text(containing: "mcb-air")
+        XCTAssertFalse(saved.exists, "mcb-air is not known yet")
+        shoot("owner-9-federation-failed")
+
+        pullToRefresh(from: element("settings-machine-hero"), until: saved)
+        XCTAssertTrue(saved.exists, "pull to refresh must read the machines again")
+        XCTAssertTrue(failure.gone(within: Self.actionTimeout), "the note goes once the machines are read")
+    }
+
+    /// A herdr from before `machine.status` has no saved machines to name: that is no failure.
+    func testAHerdrWithoutMachineStatusShowsNoFailure() {
+        launch("sharedaccess", environment: ["HERDR_MOCK_MACHINE_STATUS": "unsupported"])
+        openSharedAccess()
+        XCTAssertTrue(element("guest-person-plotarmordev").exists(within: Self.actionTimeout))
+        XCTAssertFalse(text(containing: "Jerry's Mac Studio: ").exists, "an older herdr is not a failure")
+    }
+
     /// A failed guest.audit must read as a failure, not as a guest who did nothing, and must
     /// not hide the people and invites that did load.
     func testAFailedAuditSaysSoInsteadOfAnEmptyLog() {

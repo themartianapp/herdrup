@@ -10595,6 +10595,9 @@ struct SettingsView: View {
     /// Saved machines include profiles that have no agents yet; the agent-derived
     /// peer list remains a fallback for an older daemon without `machine.status`.
     @State private var savedMachines: [SavedMachineStatus]?
+    /// Why the last `machine.status` failed, if it did: a machine may be missing from
+    /// `savedMachines`, so Shared access and Federation say so.
+    @State private var savedMachinesFailure: GuestAccessModel.Failure?
     @State private var pendingFederate: SavedMachineStatus?
     @State private var federationBusyID: String?
     @State private var federationError: String?
@@ -10712,12 +10715,7 @@ struct SettingsView: View {
         // `try?` so an older daemon without `accounts.list` (or a transient failure)
         // just leaves the section empty rather than surfacing an error here.
         .task { accounts = (try? await ownerClient?.accountsList()) ?? [] }
-        .task {
-            savedMachines = try? await ownerClient?.machineStatuses()
-            // A saved machine that runs no agents is only known from `machine.status`, and it
-            // can still hold guests: read Shared access again once the profiles arrive.
-            await loadGuestAccess()
-        }
+        .task { await reloadMachines() }
         // Fetch the daemon version. `try?` so an older daemon without `server.staged_update`
         // leaves it nil (the version line is simply absent).
         .task { stagedUpdate = try? await ownerClient?.stagedUpdate() }
@@ -10946,6 +10944,7 @@ struct SettingsView: View {
                 federationFooter
             }
         }
+        .refreshable { await pullMachines() }
     }
 
     private func accountsDetail(showBack: Bool) -> some View {
@@ -11070,7 +11069,33 @@ struct SettingsView: View {
             }
         }
         .task { await loadGuestAccess() }
-        .refreshable { await loadGuestAccess() }
+        .refreshable { await pullMachines() }
+    }
+
+    /// Reads the saved machines, then who has access on each: a saved machine that runs no
+    /// agents is only known from `machine.status`, and it can still hold guests. A failed read
+    /// keeps the last machines; a herdr without `machine.status` has none to name.
+    private func reloadMachines() async {
+        guard case .owner(let client) = mode else { return }
+        do {
+            savedMachines = try await client.machineStatuses()
+            savedMachinesFailure = nil
+        } catch {
+            if GuestAccessModel.isMissingFeature(error) {
+                savedMachinesFailure = nil
+            } else if !Task.isCancelled {
+                savedMachinesFailure = GuestAccessModel.Failure(
+                    machine: GuestMachine(alias: nil, label: machineName),
+                    message: GuestAdminError.message(error))
+            }
+        }
+        await loadGuestAccess()
+    }
+
+    /// Pull to refresh, in a task of its own: the machines redraw the page before the guests are
+    /// read, and SwiftUI may cancel a refresh whose view changes.
+    private func pullMachines() async {
+        await Task { await reloadMachines() }.value
     }
 
     /// The connected machine plus every federated peer: each keeps its own guest store,
@@ -11078,9 +11103,9 @@ struct SettingsView: View {
     private func loadGuestAccess() async {
         guard case .owner(let client) = mode else { return }
         let machines = GuestMachine.directory(
-            localLabel: guestMachineLabel.isEmpty ? host : guestMachineLabel,
+            localLabel: machineName,
             savedMachines: savedMachines ?? [], agentPeers: machinePeers)
-        await guestAccess.load(client: client, machines: machines)
+        await guestAccess.load(client: client, machines: machines, savedMachinesFailure: savedMachinesFailure)
     }
 
     /// About › Support the project: the tip jar. Its root row shows only once StoreKit has
@@ -11751,7 +11776,11 @@ struct SettingsView: View {
             // One group, as proposal B draws it: the machines, then "How to add a machine".
             VStack(spacing: 0) {
                 if machines.isEmpty && extraPeers.isEmpty {
-                    federationEmpty
+                    // A failed read is not "none": the note below says it.
+                    if savedMachinesFailure == nil {
+                        federationEmpty
+                        rowDivider
+                    }
                 } else {
                     ForEach(Array(machines.enumerated()), id: \.element.id) { index, machine in
                         savedMachineRow(machine, peer: peers.first { $0.alias == machine.profileID })
@@ -11761,14 +11790,19 @@ struct SettingsView: View {
                         peerRow(peer)
                         if index < extraPeers.count - 1 { rowDivider }
                     }
+                    rowDivider
                 }
-                rowDivider
                 actionGlyphRow("How to add a machine", systemImage: "plus.circle") {
                     showFederationSetup = true
                 }
             }
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
+            if let savedMachinesFailure {
+                Text(savedMachinesFailure.text)
+                    .font(Typography.app(13)).foregroundStyle(Palette.waiting)
+                    .padding(.horizontal, 32).padding(.top, 8)
+            }
         }
     }
 
@@ -11784,6 +11818,7 @@ struct SettingsView: View {
         }
         do {
             savedMachines = try await client.machineStatuses()
+            savedMachinesFailure = nil
         } catch {
             federationError = "Change applied, but status could not refresh: \(error)"
         }
@@ -13595,6 +13630,9 @@ struct MockTransport: HerdrTransport {
         if requestLine.contains("gram.delete") { return MockWireFixtures.gramOk }
         if requestLine.contains("agent.prompt") { return Self.agentPrompted }
         if requestLine.contains("pane.set_pty_size") { return MockWireFixtures.panePtySize }
+        if requestLine.contains(#""method":"machine.status""#) {
+            return #"{"id":"mock","result":{"type":"machine_status","machines":{}}}"#
+        }
         return #"{"id":"mock","result":{}}"#
     }
 
