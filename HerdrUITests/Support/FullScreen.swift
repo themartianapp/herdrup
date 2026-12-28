@@ -17,11 +17,16 @@ extension XCUIApplication {
         return frame.minX == 0 && frame.minY == 0
     }
 
-    /// iPad: when the app's window is not full screen, drags its bottom-right corner to the
-    /// screen's, up to three times, and fails the calling test unless the window then fills
-    /// the screen. iPadOS resizes a floating window around its centre (SettingsTests), so a
-    /// corner dragged to the screen's corner asks for more than the screen and the window
-    /// settles at full size. A no-op on iPhone and on a window already full screen.
+    /// iPad: returns a window that is not full screen to it, in up to three gestures, and fails
+    /// the calling test unless the window then fills the screen. A no-op on iPhone and on a
+    /// window already full screen.
+    ///
+    /// A window with room on its right and below was shrunk: its bottom-right corner is dragged
+    /// to the screen's. iPadOS resizes a floating window around its centre
+    /// (SettingsTests), so this asks for more than the screen and the window settles at full
+    /// size. A window that reaches the right or bottom edge was moved, by a drag that caught its title bar
+    /// (#1573: from 0,0 to 133,32, and three later tests failed in it). Dragging its corner
+    /// changes nothing; a double tap on the title bar makes it fill the screen.
     func restoreFullScreen(file: StaticString = #filePath, line: UInt = #line) {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
         if state != .runningForeground {
@@ -34,13 +39,24 @@ extension XCUIApplication {
         window.waitForSettledFrame()
         let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for _ in 0..<3 where !isFullScreen {
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.997, dy: 0.997))
-                .press(forDuration: 0.3, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)))
+            if window.frame.maxX >= screen.frame.maxX - 4 || window.frame.maxY >= screen.frame.maxY - 4 {
+                window.titleBar.doubleTap()
+            } else {
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.997, dy: 0.997))
+                    .press(forDuration: 0.3, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)))
+            }
             window.waitForSettledFrame()
         }
         XCTAssertTrue(isFullScreen,
-                      "the app window stayed at \(window.frame) after three drags to the screen's corner: "
+                      "the app window stayed at \(window.frame) after three tries to fill the screen: "
                       + "later launches would inherit that window", file: file, line: line)
+    }
+}
+
+extension XCUIElement {
+    /// iPad: a point on this window's title bar, clear of its controls.
+    var titleBar: XCUICoordinate {
+        coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0)).withOffset(CGVector(dx: 0, dy: 14))
     }
 }
 

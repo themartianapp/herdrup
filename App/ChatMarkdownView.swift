@@ -117,6 +117,14 @@ struct ChatMarkdownBlocksView: View {
                 }
                 ChatMarkdownBlocksView(blocks: body, tone: tone)
             }
+        case .chart(let chart):
+            ChatChartView(chart: chart, tone: tone)
+        case .stats(let title, let items):
+            ChatStatsView(title: title, items: items, tone: tone)
+        case .steps(let title, let items):
+            ChatStepsView(title: title, items: items, tone: tone)
+        case .tree(let title, let items):
+            ChatTreeView(title: title, items: items, tone: tone)
         }
     }
 

@@ -451,9 +451,6 @@ struct McpConnectSheet: View {
                         .stroke(codeFocused ? Palette.brand : Palette.hairline, lineWidth: 1)
                 )
                 .accessibilityIdentifier("mcp-connect-code")
-            Text("Enter the 8-character code shown in your browser.")
-                .font(Typography.app(12))
-                .foregroundStyle(Palette.textFaint)
         }
     }
 

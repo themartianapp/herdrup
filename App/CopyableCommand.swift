@@ -3,7 +3,7 @@ import UIKit
 
 /// A command the reader is meant to run on their computer, shown on the phone so it can be
 /// COPIED: the screen is a phone showing a command for a laptop, so copy-then-paste is the
-/// whole point. Used by the first-run card, the pairing sheet, the fork notice and the
+/// whole point. Used by the first-run card, the pairing sheet and the
 /// "herdr isn't running" screen, so every "run this" in the app looks and behaves the same.
 ///
 /// Clipboard WRITE only (`UIPasteboard.general.string`), the same pattern as

@@ -131,6 +131,40 @@ final class TopicsTests: TopicsTestCase {
         XCTAssertTrue(sent.firstMatch.exists(within: 10), "the guest's message reaches the topic")
     }
 
+    /// #971: the shared agent stops while the guest has a topic open. The composer goes off, and
+    /// the page says why above the topic, also on iPhone where the topic is its own screen.
+    func testGuestSeesWhyAnOpenTopicCannotSend() {
+        let app = launch("guestchat", ["HERDR_MOCK_GUEST_STOPS_IN_TOPIC": "1"])
+        let tab = app.buttons["guest-tab-topics"]
+        XCTAssertTrue(tab.exists(within: 12))
+        tab.tap()
+        let diokan = row("t-diokan", in: app)
+        XCTAssertTrue(diokan.exists(within: 8))
+        diokan.tap()
+        XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app))
+        let pill = app.descendants(matching: .any)["guest-status-pill"].firstMatch
+        XCTAssertTrue(poll(15, every: 0.3) { pill.exists && pill.label.uppercased().contains("NOT RUNNING") },
+                      "the open topic says the agent isn't running")
+        XCTAssertTrue(topicChatOpen("Diokan term sheet", in: app), "the topic stays open")
+        attach(app, "topics-guest-agent-stopped")
+    }
+
+    /// herdrup#1544: with Topics over or beside the Inbox, both on screen, the page follows the
+    /// agent's topics once, not once for each of them.
+    func testTopicsWithTheInboxFollowsTheAgentOnce() {
+        let app = launch("chatview", ["HERDR_MOCK_TOPICS_SUGGEST": "1", "HERDR_MOCK_TOPICS_START_FAILS": "1"])
+        openHerdrApp(app)
+        XCTAssertTrue(app.descendants(matching: .any)["chat-topic-suggestion-sg-scroll"].firstMatch.exists(within: 12),
+                      "the Inbox has the agent's suggestions, so it follows them")
+        _ = openTopics(app)
+        let subscribers = probe("topics-subscribers", in: app)
+        XCTAssertTrue(poll(10, every: 0.3) { subscribers.exists && subscribers.label == "1" },
+                      "one subscription, got \(subscribers.label)")
+        // Kept: a negative check; a second follow has time to subscribe.
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(subscribers.label, "1", "still one")
+    }
+
     // MARK: Post-merge review of #745
 
     /// #758: the agent's first topics lists fail (`topics_unreachable`, as an agent that offers

@@ -160,16 +160,14 @@ final class SettingsTests: XCTestCase {
 
         let willRun = app.staticTexts.containing(
             NSPredicate(format: "label CONTAINS[c] %@", "will run")).firstMatch
-        let ignored = app.staticTexts.containing(
-            NSPredicate(format: "label CONTAINS[c] %@", "are ignored")).firstMatch
 
         if !willRun.exists { row.tap() }
         XCTAssertTrue(willRun.exists(within: 5),
                       "turning the switch on must say scripts will run")
 
         row.tap()
-        XCTAssertTrue(ignored.exists(within: 5),
-                      "and turning it off must say they are ignored")
+        XCTAssertTrue(willRun.waitForNonExistence(timeout: 5),
+                      "and the warning must go when it is off")
     }
 
     /// THE BEHAVIOUR, not the copy: a received document whose script rewrites the page
@@ -949,7 +947,7 @@ final class SettingsTests: XCTestCase {
             environment: ["HERDR_MOCK_STILL": "1", "HERDR_STEADY_CARET": "1",
                           "HERDR_DICTATION_LIMIT": "open herdr app"]
         )
-        XCTAssertTrue(app.staticTexts["llm-opt"].firstMatch.exists(within: 15), "the home should list its agents")
+        XCTAssertTrue(app.staticTexts["herdr-app"].firstMatch.exists(within: 15), "the home should list its agents")
         pressVoiceShortcut(app)
         XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 15), "the command should still run")
         let notice = app.staticTexts["voice-command-notice"].firstMatch
