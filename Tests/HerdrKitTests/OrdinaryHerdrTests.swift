@@ -106,13 +106,13 @@ final class OrdinaryHerdrTests: XCTestCase {
             stdin: AsyncStream<ByteBuffer>,
             onOutput: @escaping @Sendable (ExecCommandOutput) async -> Void
         ) async throws {
-            var input = ""
+            var lines = LineAccumulator()
             for await chunk in stdin {
-                input += String(buffer: chunk)
+                guard let request = lines.append(chunk).first else { continue }
+                let reply = onRequest(request)
+                await onOutput(.stdout(ByteBuffer(string: reply + "\n")))
+                return
             }
-            let firstLine = input.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-            let reply = onRequest(firstLine)
-            await onOutput(.stdout(ByteBuffer(string: reply + "\n")))
         }
     }
 

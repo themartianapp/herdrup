@@ -78,7 +78,8 @@ private final class HangingExecHandler: ChannelInboundHandler {
 /// Child channel handler simulating a herdr host over real SSH:
 /// - `api-bridge --multi`: channel #1 answers initial open `ping`, then stalls forever
 ///   (including on follow-up `probe()` pings); channel #2+ answers all requests normally.
-/// - `remote-api-bridge`: answers `pane.input.stream` open line, then stalls all frame ACKs.
+/// - `remote-api-bridge`: answers ordinary requests and the `pane.input.stream` open line,
+///   then stalls all input frame ACKs.
 /// - any other exec (`sibling` check): replies `"sibling-ok\n"` and exits 0.
 private final class StallingHerdrExecHandler: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
@@ -180,6 +181,13 @@ private final class StallingHerdrExecHandler: ChannelInboundHandler {
                 : ScriptedBridge.reply(to: line, result: #"{"ok":true,"via":"multi-2"}"#)
             sendStdout(reply + "\n", context: context)
         case .stalledPaneInput(let answeredOpen):
+            if !answeredOpen, line.contains(#""method":"agent.list""#) || line.contains(#""method":"ping""#) {
+                let result = line.contains("agent.list") ? #"{"type":"agent_list","agents":[]}"# : #"{"type":"pong"}"#
+                let reply = ScriptedBridge.reply(to: line, result: result)
+                sendStdout("{\"id\":\"other\"}\n" + String(reply.dropLast()), context: context)
+                sendStdout(String(reply.suffix(1)) + "\n", context: context)
+                return
+            }
             // Answer ONLY pane.input.stream open; stall every input frame ACK forever!
             if !answeredOpen, line.contains(#""method":"pane.input.stream""#) {
                 mode = .stalledPaneInput(answeredOpen: true)
@@ -1380,14 +1388,11 @@ final class TerminalUXReliabilityTests: XCTestCase {
         try await periodicServer.close()
     }
 
-    /// F1 end-to-end loopback SSH regression:
-    /// `RequestChannel.expire` followed by a stalled bridge `probe()` on a healthy SSH server
-    /// must close/reopen ONLY that lane and retain the exact same `SSHClient` (`===`).
-    func testStalledBridgeExpireAndFollowUpProbeKeepsHealthySSHClientAlive() async throws {
+    private func startBridgeServer() async throws -> Channel {
         let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
         let auth = KeepaliveTestAnyPassword()
         let sharedState = StallingHerdrExecHandler.makeSharedState()
-        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+        return try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(NIOSSHHandler(
@@ -1407,6 +1412,48 @@ final class TerminalUXReliabilityTests: XCTestCase {
                 }
             }
             .bind(host: "127.0.0.1", port: 0).get()
+    }
+
+    func testOrdinaryBridgeReadsMatchingReplyBeforeClosingSSHChannel() async throws {
+        let server = try await startBridgeServer()
+        let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
+        let credentials = SSHCredentials(
+            host: "127.0.0.1", port: port, username: "u", password: "p", remoteSocketPath: "")
+        let core = SSHConnectionCore(
+            credentials: credentials, hostKeyValidator: .acceptAnything(),
+            connectTimeoutNanoseconds: 10_000_000_000)
+        let store = RemoteBridgeHostStore()
+        store.markRemoteBridge(host: credentials.host)
+        let transport = CitadelTransport(credentials: credentials, connection: core,
+                                         backend: .ssh(core), requestChannelSettings: testSettings(),
+                                         remoteBridgeStore: store)
+        do {
+            let list = try await transport.roundTrip(requestLine("list", method: "agent.list"))
+            XCTAssertEqual(RequestChannel.responseID(list), "list")
+            XCTAssertTrue(list.contains("agent_list"))
+            let ping = try await transport.roundTrip(requestLine("check", method: "ping"), onBytesReceived: { _ in })
+            XCTAssertEqual(RequestChannel.responseID(ping), "check")
+            XCTAssertTrue(ping.contains("pong"))
+            do {
+                _ = try await transport.roundTrip(requestLine("silent", method: "pane.read"))
+                XCTFail("An unanswered request must not leave the reader waiting")
+            } catch TransportError.requestTimedOut {}
+            let after = try await transport.roundTrip(requestLine("after", method: "ping"))
+            XCTAssertEqual(RequestChannel.responseID(after), "after")
+        } catch {
+            await transport.close()
+            try? await server.close()
+            throw error
+        }
+        await transport.close()
+        try await server.close()
+    }
+
+    /// F1 end-to-end loopback SSH regression:
+    /// `RequestChannel.expire` followed by a stalled bridge `probe()` on a healthy SSH server
+    /// must close/reopen ONLY that lane and retain the exact same `SSHClient` (`===`).
+    func testStalledBridgeExpireAndFollowUpProbeKeepsHealthySSHClientAlive() async throws {
+        let server = try await startBridgeServer()
         let port = try XCTUnwrap(server.localAddress?.port.flatMap { UInt16(exactly: $0) })
 
         let credentials = SSHCredentials(
