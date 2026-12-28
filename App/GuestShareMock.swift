@@ -12,6 +12,8 @@ import SwiftUI
 /// - `HERDR_MOCK_OWNER_NAME`: preset "Your name"; `-` clears it to exercise the first-share ask.
 /// - `HERDR_MOCK_GUEST_INVITE=1`: start with one pending invite (for "sam").
 /// - `HERDR_MOCK_SAVED_PEER_GUEST=1`: the agent-less saved machine mcb-air holds guest `sam`.
+/// - `HERDR_MOCK_MACHINE_STATUS`: `fail-once` fails the first `machine.status`; `unsupported`
+///   refuses each one, as a herdr from before that method does.
 /// - `HERDR_MOCK_AUDIT_FAIL=1`: the connected machine's `guest.audit` fails.
 /// - `HERDR_MOCK_GOES_DOWN=1`: the connected machine drops at the first `guest.revoke`: that
 ///   call and every later one fails, so the reload after an action fails too.
@@ -117,6 +119,8 @@ final class GuestShareMockStore: @unchecked Sendable {
     /// `HERDR_MOCK_GOES_DOWN=1`, and whether the connected machine has dropped.
     private let goesDown = UITestConfig.environment["HERDR_MOCK_GOES_DOWN"] == "1"
     private var down = false
+    /// `HERDR_MOCK_MACHINE_STATUS`; nil once `fail-once` has failed.
+    private var machineStatusFault = UITestConfig.environment["HERDR_MOCK_MACHINE_STATUS"]
 
     private static let fingerprint = "SHA256:9f3a·e71c·04bd·c21e"
     private static let grant: [String: Any] = ["terminal_id": "t-llm", "agent_name": "llm-opt",
@@ -239,6 +243,21 @@ final class GuestShareMockStore: @unchecked Sendable {
         ["invite_id": id, "name": name, "grant": grant, "owner_name": "Jerry",
          "machine_label": GuestShareMock.machineLabel, "created_ms": createdMs,
          "expires_ms": createdMs + ttlSecs * 1000, "used_by": NSNull(), "share_gram": shareGram]
+    }
+
+    /// The error line this `machine.status` gets, or nil when it answers.
+    func machineStatusError() -> String? {
+        lock.withLock {
+            switch machineStatusFault {
+            case "fail-once":
+                machineStatusFault = nil
+                return #"{"id":"mock","error":{"code":"transport_error","message":"connection refused"}}"#
+            case "unsupported":
+                return #"{"id":"mock","error":{"code":"invalid_request","message":"unknown variant `machine.status`"}}"#
+            default:
+                return nil
+            }
+        }
     }
 
     func answer(method: String, params: [String: Any]) -> [String: Any] {
@@ -382,7 +401,9 @@ struct GuestShareMockTransport: HerdrTransport {
             return try await base.roundTrip(requestLine)
         }
         if method == "agent.list" { return Self.agentList }
-        if method == "machine.status" { return Self.machineStatus }
+        if method == "machine.status" {
+            return GuestShareMockStore.shared.machineStatusError() ?? Self.machineStatus
+        }
         if GuestShareMock.folderShare, method == "ping" { return Self.folderSharePong }
         if GuestShareMock.folderShare, method == "agent.groups.get" { return Self.folderGroups }
         guard method.hasPrefix("guest.") else { return try await base.roundTrip(requestLine) }

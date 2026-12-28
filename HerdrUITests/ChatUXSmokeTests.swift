@@ -611,6 +611,40 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Dictation - recovered", fullScreen: true)
     }
 
+    /// A cloud recording that runs into the two-minute limit still types what it heard, and says
+    /// that the rest is missing.
+    func testDictationStoppedAtTheLimitKeepsTheTextAndSaysSo() {
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1",
+                                       "HERDR_DICTATION_LIMIT": "Check the latest build"])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(field.exists(within: 10))
+        field.tap()
+        field.typeText("Draft")
+        app.buttons.matching(identifier: "composer-dictation").firstMatch.tap()
+        let alert = app.alerts["Dictation"]
+        XCTAssertTrue(alert.staticTexts["Recording stopped at the two-minute limit."].exists(within: 15))
+        XCTAssertFalse(alert.buttons["Retry"].exists, "the text arrived, so there is nothing to retry")
+        record(app, "Dictation - two-minute limit", fullScreen: true)
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == "Draft Check the latest build" })
+    }
+
+    /// The same limit in a dictation the voice shortcut started: its command still runs, and the
+    /// island says that recording stopped, without an alert over the composer.
+    func testVoiceShortcutDictationStoppedAtTheLimitStillSends() {
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1",
+                                       "HERDR_DICTATION_LIMIT": "Check the latest build press enter"])
+        XCTAssertTrue(app.textViews["terminal-reply-input"].exists(within: 10))
+        app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [.command, .shift])
+        let notice = app.staticTexts["voice-command-notice"].firstMatch
+        XCTAssertTrue(notice.exists(within: 15))
+        XCTAssertEqual(notice.label, "Recording stopped at the two-minute limit.")
+        XCTAssertFalse(app.alerts["Dictation"].exists)
+        let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Check the latest build"))
+        XCTAssertTrue(sent.firstMatch.exists(within: 10), "\"press enter\" should still send the message")
+        record(app, "Dictation - two-minute limit, voice shortcut", fullScreen: true)
+    }
+
     func testGrowingDraftLeavesTheLastLineReachable() {
         let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1"])
         let field = app.textViews["terminal-reply-input"]

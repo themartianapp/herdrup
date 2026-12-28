@@ -1966,7 +1966,7 @@ final class TerminalUXReliabilityTests: XCTestCase {
         var sync = TerminalFocusSync()
 
         // 1) Scroll-arrest tap at t = 10.0 suppresses SwiftTerm's delayed singleTap (~0.3 s later).
-        sync.noteScrollTapSuppressed(at: 10.0, window: 0.35)
+        sync.suppressDelayedSingleTap(at: 10.0, window: 0.35)
         XCTAssertFalse(
             sync.shouldAllowBecomeFirstResponder(now: 10.30, directFocusIntended: false),
             "delayed singleTap after scrollTapIgnored must not steal first responder"

@@ -6,8 +6,8 @@ final class VoiceAudioCaptureTests: XCTestCase {
     @MainActor
     func testFailedRequestsKeepExactAudioUntilDeliveryOrExplicitRemoval() throws {
         let store = DictationRecoveryStore()
-        XCTAssertNil(store.keep([]))
-        let clip = try XCTUnwrap(store.keep(Array(repeating: -2, count: 16_000)))
+        XCTAssertNil(store.keep([], hitLimit: false))
+        let clip = try XCTUnwrap(store.keep(Array(repeating: -2, count: 16_000), hitLimit: false))
         XCTAssertEqual(Array(clip.wav.suffix(4)), [254, 255, 254, 255])
         for _ in 0..<3 {
             XCTAssertTrue(store.begin(clip.id))
@@ -17,8 +17,8 @@ final class VoiceAudioCaptureTests: XCTestCase {
             XCTAssertEqual(store.clip(clip.id)?.wav, clip.wav)
         }
         for _ in 0..<12 {
-            XCTAssertNil(store.keep([1]), "Accidental taps must not consume recovery slots")
-            let command = try XCTUnwrap(store.keep(Array(repeating: 3, count: 8_000)))
+            XCTAssertNil(store.keep([1], hitLimit: false), "Accidental taps must not consume recovery slots")
+            let command = try XCTUnwrap(store.keep(Array(repeating: 3, count: 8_000), hitLimit: false))
             XCTAssertTrue(store.begin(command.id))
             store.discardCommand(command.id)
             store.finish(command.id, transcript: "late command")

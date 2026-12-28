@@ -41,6 +41,7 @@ final class GuestAccessModel: ObservableObject {
         let machine: GuestMachine
         let message: String
         var id: String { machine.alias ?? "" }
+        var text: String { "\(machine.label): \(message)" }
     }
 
     @Published private(set) var people: [Person] = []
@@ -104,7 +105,8 @@ final class GuestAccessModel: ObservableObject {
     /// named more machines) cannot overwrite a newer one.
     private var generation = 0
 
-    func load(client: HerdrClient, machines: [GuestMachine]) async {
+    /// `savedMachinesFailure`: the saved machines could not be read, so `machines` may lack one.
+    func load(client: HerdrClient, machines: [GuestMachine], savedMachinesFailure: Failure?) async {
         generation += 1
         let mine = generation
         let results = await withTaskGroup(of: (Int, MachineResult).self) { group in
@@ -131,10 +133,10 @@ final class GuestAccessModel: ObservableObject {
             return out.sorted { $0.0 < $1.0 }.map(\.1)
         }
         guard mine == generation else { return }
-        apply(results)
+        apply(results, savedMachinesFailure: savedMachinesFailure)
     }
 
-    private func apply(_ results: [MachineResult]) {
+    private func apply(_ results: [MachineResult], savedMachinesFailure: Failure?) {
         let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
         var people: [Person] = []
         var invites: [Invite] = []
@@ -175,6 +177,10 @@ final class GuestAccessModel: ObservableObject {
                     device: guest.flatMap { Self.deviceName(entry.fingerprint, in: $0) }))
             }
         }
+        // One note per machine: its failed guest list already says it did not answer.
+        if let savedMachinesFailure, !failures.contains(where: { $0.id == savedMachinesFailure.id }) {
+            failures.append(savedMachinesFailure)
+        }
         self.people = people.sorted { ($0.person.lastSeenMs ?? 0) > ($1.person.lastSeenMs ?? 0) }
         self.invites = invites.sorted { ($0.invite.createdMs ?? 0) > ($1.invite.createdMs ?? 0) }
         self.log = log.sorted { $0.entry.tsMs > $1.entry.tsMs }
@@ -208,7 +214,7 @@ final class GuestAccessModel: ObservableObject {
         return guest.device.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    private static func isMissingFeature(_ error: Error) -> Bool {
+    static func isMissingFeature(_ error: Error) -> Bool {
         guard let api = error as? APIError else { return false }
         return api.code == "unsupported" || api.isUnknownMethod
     }
@@ -238,7 +244,7 @@ struct GuestAccessSection: View {
                      + (link.status.lastError.map { ": \($0)" } ?? ""), tint: Palette.waiting)
             }
             ForEach(model.failures) { failure in
-                note("\(failure.machine.label): \(failure.message)", tint: Palette.waiting)
+                note(failure.text, tint: Palette.waiting)
             }
             if !model.invites.isEmpty {
                 GuestStyle.sectionLabel("PENDING INVITES")
