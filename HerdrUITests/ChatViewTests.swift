@@ -297,7 +297,12 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(panel.exists(within: 5), "the tools panel should open")
 
         let pad = UIDevice.current.userInterfaceIdiom == .pad
-        if !pad { app.buttons["Back"].firstMatch.tap() }
+        if !pad {
+            // The phone panel is a modal sheet; Back is behind it.
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            XCTAssertTrue(panel.gone(within: 5))
+            app.buttons["Back"].firstMatch.tap()
+        }
         openAgent("keephair", in: app)
         XCTAssertTrue(app.terminalSurface.exists(within: 10), "keephair should open")
         XCTAssertTrue(panel.gone(within: 5), "another agent has its own (closed) panel")

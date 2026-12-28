@@ -6,8 +6,7 @@ private typealias Size = DesignTokens.Size
 private typealias TypeStyle = DesignTokens.Text
 
 /// The "Made in this chat" start page opened by `+` in the side panel (SPEC-step2.md §4, v2-H.png).
-/// Shows a two-column grid of files made in this chat (collapsing to one column at accessibility
-/// text sizes), followed by a flat hairline-separated "Open something else" list.
+/// Tool shortcuts stay visible while the sites and files scroll below them.
 struct SidePanelStartPage: View {
     let files: [ChatFile]
     let showHeadingInBody: Bool
@@ -32,8 +31,21 @@ struct SidePanelStartPage: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            toolShortcuts
+            Rectangle()
+                .fill(Palette.hairlineQuiet)
+                .frame(height: Size.hairline)
+            scrollContent
+        }
+        .background(Palette.ground)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("side-panel-start-page")
+    }
+
+    private var scrollContent: some View {
         let now = Date()
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: Space.stackLarge) {
                 if showHeadingInBody {
                     Text("Made in this chat")
@@ -41,6 +53,10 @@ struct SidePanelStartPage: View {
                         .foregroundStyle(Palette.text)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("side-panel-start-heading")
+                }
+
+                if !sites.isEmpty {
+                    runningSitesSection
                 }
 
                 if files.isEmpty {
@@ -65,21 +81,12 @@ struct SidePanelStartPage: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("side-panel-files-grid")
                 }
-
-                if !sites.isEmpty {
-                    runningSitesSection
-                }
-
-                openSomethingElseSection
             }
             .padding(.horizontal, Space.screenInset)
             .padding(.top, Space.stackLarge)
             .padding(.bottom, Space.screenInset)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Palette.ground)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("side-panel-start-page")
     }
 
     private func fileCard(_ file: ChatFile, now: Date) -> some View {
@@ -174,64 +181,48 @@ struct SidePanelStartPage: View {
         }
     }
 
-    private var openSomethingElseSection: some View {
-        VStack(alignment: .leading, spacing: Space.stackSmall) {
-            Text("Open something else")
-                .font(Typography.app(TypeStyle.PillDetail.size, .medium))
-                .foregroundStyle(Palette.textDim)
-                .padding(.top, Space.stackMedium)
-                .accessibilityAddTraits(.isHeader)
-
-            VStack(spacing: 0) {
-                if showsBrowser {
-                    toolRow(title: "Browser", icon: "globe", id: "side-panel-open-browser") {
-                        onOpenBrowser()
-                    }
-                }
-                toolRow(title: "Files", icon: "folder", id: "side-panel-open-files") {
-                    onOpenTool(.files)
-                }
-                toolRow(title: "Your messages", icon: "clock.arrow.circlepath", id: "side-panel-open-prompts") {
-                    onOpenTool(.prompts)
-                }
-                toolRow(title: "Terminal", icon: "terminal", id: "side-panel-open-terminal", showDivider: false) {
-                    onOpenTool(.terminal)
-                }
+    private var toolShortcuts: some View {
+        let count = dynamicTypeSize.isAccessibilitySize ? 2 : (showsBrowser ? 4 : 3)
+        let column = GridItem(.flexible(), spacing: Space.stackTight, alignment: .top)
+        return LazyVGrid(columns: Array(repeating: column, count: count), spacing: Space.stackSmall) {
+            if showsBrowser {
+                shortcut("Browser", icon: "globe", id: "side-panel-open-browser", action: onOpenBrowser)
+            }
+            shortcut("Files", icon: "folder", id: "side-panel-open-files") {
+                onOpenTool(.files)
+            }
+            shortcut("Messages", icon: "clock.arrow.circlepath", id: "side-panel-open-prompts") {
+                onOpenTool(.prompts)
+            }
+            .accessibilityLabel("Your messages")
+            shortcut("Terminal", icon: "terminal", id: "side-panel-open-terminal") {
+                onOpenTool(.terminal)
             }
         }
+        .padding(.horizontal, Space.stackSmall)
+        .padding(.vertical, Space.stackMedium)
     }
 
-    private func toolRow(
-        title: String,
+    private func shortcut(
+        _ title: String,
         icon: String,
         id: String,
-        showDivider: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
-        VStack(spacing: 0) {
-            Button(action: action) {
-                HStack(spacing: Space.avatarGap) {
-                    Image(systemName: icon)
-                        .font(.system(size: Size.icon, weight: .medium))
-                        .foregroundStyle(Palette.textDim)
-                        .frame(width: Size.icon + Space.stackSmall, alignment: .center)
-                    Text(title)
-                        .font(Typography.app(TypeStyle.CardTitle.size, .regular))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Size.disclosureRow)
-                .contentShape(Rectangle())
+        Button(action: action) {
+            VStack(spacing: Space.stackTight) {
+                Image(systemName: icon)
+                    .font(.system(size: Size.icon, weight: .medium))
+                    .frame(height: Size.icon)
+                Text(title)
+                    .font(Typography.app(TypeStyle.PillDetail.size, .medium))
+                    .lineLimit(2)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(id)
-
-            if showDivider {
-                Rectangle()
-                    .fill(Palette.hairlineQuiet)
-                    .frame(height: Size.hairline)
-            }
+            .foregroundStyle(Palette.text)
+            .frame(maxWidth: .infinity, minHeight: Size.disclosureRow, alignment: .top)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 }

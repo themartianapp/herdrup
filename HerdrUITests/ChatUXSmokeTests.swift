@@ -387,6 +387,11 @@ final class ChatUXSmokeTests: XCTestCase {
                           "Expected shell \(shellCopyLabel), got \(copy.label)")
         }
 
+        // Dismiss the phone sheet before using the underlying navigation bar.
+        if !wide {
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            XCTAssertTrue(panel.gone(within: 5))
+        }
         // Switch to Agent B: B has its own closed state.
         selectAgent("llm-opt", in: app)
         XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
