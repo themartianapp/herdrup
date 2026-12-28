@@ -230,7 +230,7 @@ struct GuestAccessSection: View {
             GuestStyle.sectionLabel("PEOPLE", top: 6)
             peopleCard
             if model.people.contains(where: { $0.person.accountBound }) {
-                note("With a HerdrUp account, a person is one row whatever devices they use. Removing them removes every device.",
+                note("Removing a person removes all their devices.",
                      tint: Palette.textFaint)
             }
             ForEach(model.troubledLinks) { link in
@@ -385,7 +385,7 @@ struct GuestAccessSection: View {
         Group {
             if model.log.isEmpty && model.logFailures.isEmpty {
                 GuestStyle.card {
-                    Text(model.loaded ? "Nothing yet. Every message and file a guest sends is recorded here."
+                    Text(model.loaded ? "No activity yet."
                                       : "Loading…")
                         .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -433,7 +433,7 @@ struct GuestAccessSection: View {
                 .focused($ownerNameFocused)
                 .herdrField(focused: ownerNameFocused)
                 .accessibilityIdentifier("guest-settings-owner-name")
-            Text("People you share with see “Shared by \(GuestOwnerName.normalized(ownerName) ?? "you")”. New invites use it.")
+            Text("Shown on new invites as “Shared by \(GuestOwnerName.normalized(ownerName) ?? "you")”.")
                 .font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
                 .padding(.horizontal, 2)
         }

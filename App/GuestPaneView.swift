@@ -1059,19 +1059,18 @@ struct GuestPaneView: View {
         .clipped()
     }
 
-    private var centerMessage: (icon: String, title: String, detail: String)? {
+    private var centerMessage: (icon: String, title: String, detail: String?)? {
         switch availability {
         case .paused:
             return ("pause.fill", "\(displayAccess.agentName) isn't running",
-                    "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript.")
+                    "Past messages and files stay in Chat.")
         case .removedFromFolder:
             let title = displayAccess.folderDeleted ? "Folder deleted" : "Removed from folder"
             let detail = folderRemovedReason
                 ?? "\(displayAccess.agentName) is no longer in folder \(displayAccess.displayTitle). Go back to see the remaining agents."
             return ("folder.badge.minus", title, detail)
         case .offline:
-            return ("wifi.slash", "\(displayAccess.machineLabel) is offline",
-                    "HerdrUp will reconnect when \(displayAccess.ownerName)'s machine is back online.")
+            return ("wifi.slash", "\(displayAccess.machineLabel) is offline", nil)
         case .lost:
             return ("lock.fill", "Your access to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) has ended",
                     "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) again.")
@@ -1116,7 +1115,6 @@ struct GuestPaneView: View {
                     ComposerDraftScope {
                         ChatListenComposerSwap(
                             enabled: showingChat,
-                            hasDraft: !reply.isEmpty,
                             cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
                             onShow: { replyFocused = false },
                             onOpenVoiceSettings: onOpenVoiceSettings
@@ -1882,7 +1880,7 @@ struct SharedByChip: View {
 private struct GuestCenterMessage: View {
     let icon: String
     let title: String
-    let detail: String
+    let detail: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1894,10 +1892,12 @@ private struct GuestCenterMessage: View {
                 .padding(.bottom, 12)
             Text(title)
                 .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-                .padding(.bottom, 6)
-            Text(detail)
-                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                .lineSpacing(5)
+                .padding(.bottom, detail == nil ? 0 : 6)
+            if let detail {
+                Text(detail)
+                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                    .lineSpacing(5)
+            }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

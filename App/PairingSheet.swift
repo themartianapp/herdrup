@@ -172,8 +172,7 @@ struct PairingSheet: View {
             // Pairing only authorises this phone; it doesn't start herdr, so say how.
             message(
                 title: "Connected",
-                body: "\(nickname) is saved on this device. If herdr isn't running on that "
-                    + "computer yet, start it there:"
+                body: "If herdr isn't running there yet, run:"
                     + (activeConnection.map {
                         "\n\nOpening it closes \($0)." } ?? ""),
                 systemImage: "checkmark.seal.fill",
@@ -271,8 +270,7 @@ struct PairingSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12))
                 if let activeConnection {
-                    Text("You're connected to \(activeConnection). Pairing keeps that "
-                         + "connection; you choose whether to switch afterwards.")
+                    Text("Your connection to \(activeConnection) stays open.")
                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                         .accessibilityIdentifier("pairing-confirm-active")
                 }
@@ -428,8 +426,6 @@ struct PairingCommandGuidance: View {
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(Palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-            Text("then point the camera at the code it prints.")
-                .font(Typography.app(13)).foregroundStyle(Palette.textDim)
 
             VStack(spacing: 3) {
                 Text("QR looks distorted? Open a clean version with")

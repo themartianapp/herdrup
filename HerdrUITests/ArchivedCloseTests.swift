@@ -31,7 +31,7 @@ final class ArchivedCloseTests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Close huurjacht?"].exists(within: 6),
                       "Close should ask for confirmation, naming the agent")
-        XCTAssertTrue(app.staticTexts["It leaves the Archived list. Its transcript stays on the machine."].exists)
+        XCTAssertTrue(app.staticTexts["Removes from Archived; transcript stays."].exists)
         // iOS 26 action sheets have no visible Cancel button: tapping outside dismisses.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
         XCTAssertTrue(app.staticTexts["Close huurjacht?"].gone(within: 6),

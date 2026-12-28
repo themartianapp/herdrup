@@ -889,8 +889,7 @@ struct TopicsPane: View {
                 .frame(height: 48).padding(.horizontal, 16)
                 .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
             }
-            Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
-                                      : "Choose a topic.")
+            Text(model.topics.isEmpty ? "No topics yet." : "Choose a topic.")
                 .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center).padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1080,7 +1079,7 @@ private struct TopicsList: View {
                         }
                     }
                     if model.showsEmptyState {
-                        Text("No topics yet. A topic is a lasting line of work with its own conversation.")
+                        Text("No topics yet.")
                             .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                             .padding(.horizontal, 10).padding(.top, 16)
                             .accessibilityIdentifier("topics-empty")
@@ -1215,8 +1214,10 @@ private struct TopicsList: View {
         return Button(action: onOpenInbox) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Inbox").font(Typography.app(metrics.rowTitle, .semibold)).foregroundStyle(Palette.text)
-                Text(inboxPreview?.isEmpty == false ? inboxPreview! : "The agent's own conversation")
-                    .font(Typography.app(metrics.rowLine)).foregroundStyle(Palette.textDim).lineLimit(1)
+                if let preview = inboxPreview, !preview.isEmpty {
+                    Text(preview)
+                        .font(Typography.app(metrics.rowLine)).foregroundStyle(Palette.textDim).lineLimit(1)
+                }
             }
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1410,7 +1411,7 @@ extension TopicsList {
     }
 }
 
-/// "About topics": what a topic is, the Inbox, starting, parallel work and closing.
+/// "About topics": what a topic is, the Inbox, parallel work and closing.
 private struct AboutTopicsView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -1420,8 +1421,6 @@ private struct AboutTopicsView: View {
          "Topics are separate conversations with the same agent, one per subject (for example \"Q4 board pack\"). Each keeps its own history, so subjects don't mix."],
         ["The Inbox",
          "The Inbox is the agent's main conversation. Messages from outside (other agents, Gram, reviews) arrive there. Replies to something a topic started go back to that topic."],
-        ["Starting a topic",
-         "Tap New topic and give it a title and a first message. Topics are not created automatically. The short summary under each topic is written automatically after each reply."],
         ["Working in parallel",
          "Several topics can work at the same time. A topic can look at another topic's conversation, and the Inbox knows what every topic is doing."],
         ["Closing",
@@ -1669,7 +1668,6 @@ private struct TopicChat: View {
                 ComposerDraftScope {
                     ChatListenComposerSwap(
                         enabled: isActive,
-                        hasDraft: !draft.reply.isEmpty,
                         cardInsets: Self.composerInsets,
                         onShow: { focused = false },
                         onOpenVoiceSettings: onOpenVoiceSettings

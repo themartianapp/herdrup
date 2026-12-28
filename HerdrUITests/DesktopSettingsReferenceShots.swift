@@ -86,7 +86,6 @@ final class DesktopSettingsReferenceShots: DesktopReferenceCaptureCase {
                 NSPredicate(format: "label == %@", link)).firstMatch, in: index.frame)
         }
         requireSettingsVisible(footer, in: index.frame)
-        requireSettingsVisible(index.staticTexts["dark only, on purpose"], in: index.frame)
         XCTAssertTrue(app.buttons["settings-machine-card"].isSelected,
                       "scrolling About into view must not invent an About destination")
         requireSettingsVisible(app.descendants(matching: .any)["settings-machine-hero"], in: detailViewport)

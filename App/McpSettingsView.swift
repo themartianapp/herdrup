@@ -198,9 +198,9 @@ struct McpSettingsView: View {
             }
             Button("Cancel", role: .cancel) { revokeTarget = nil }
         } message: { conn in
-            Text(conn.isEnded
-                ? "This removes \(conn.label) and cleans up any remaining machine grants."
-                : "This immediately cuts \(conn.label)'s access on your machines and closes active sessions.")
+            if !conn.isEnded {
+                Text("This immediately cuts \(conn.label)'s access on your machines and closes active sessions.")
+            }
         }
         .sheet(item: $editAgentsTarget) { conn in
             McpEditAgentsSheet(connection: conn, model: model) {
@@ -539,9 +539,6 @@ struct McpEditAgentsSheet: View {
                         ForEach(states) { state in
                             machineEditCard(state)
                         }
-                        Text("Changes apply live on your machines without re-authenticating \(connection.label).")
-                            .font(Typography.app(13))
-                            .foregroundStyle(Palette.textDim)
                         if let errorMessage {
                             FieldErrorLine(errorMessage)
                         }
