@@ -19,7 +19,7 @@ commits are its only record of who is in it: `step` reads the members back from 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
 closed, went red or was withdrawn, or main has since changed a file the batch changes or one
-that affects everything: close its pull request, then start again). A change to simulator shards
+that affects everything: close its pull request, then start again). A change to UI test selectors
 with Swift sources may cross unrelated non-app changes. `main_ahead` counts the commits on main that the batch was
 not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
@@ -164,6 +164,30 @@ def verdict(checks, required):
     return ("waiting", open_) if open_ else ("green", [])
 
 
+def only_ui_selectors(main, head):
+    """The same simulator configuration except for test lists in existing UI shards."""
+    configs = []
+    for rev in (main, head):
+        blob = git("show", f"{rev}:{SIMULATOR_CONFIG}", check=False)
+        if blob.returncode:
+            return False
+        try:
+            config = json.loads(blob.stdout)
+            shards = config["ui_test"]["shards"]
+        except (ValueError, KeyError, TypeError):
+            return False
+        if not isinstance(shards, dict):
+            return False
+        for name, tests in shards.items():
+            if not isinstance(tests, list) or not tests or not all(
+                    isinstance(test, str) and re.fullmatch(r"Herdr(UI|InApp|Font)Tests/\w+(/\w+)?", test)
+                    for test in tests):
+                return False
+            shards[name] = None
+        configs.append(config)
+    return configs[0] == configs[1]
+
+
 def overlap(head, main):
     """Files that make `head` untested on top of `main`: changed on both sides since they parted,
     or on either side and shared by everything. Simulator shards stay tested over changes
@@ -173,11 +197,12 @@ def overlap(head, main):
         return []
     shared = {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)}
     # A project or package manifest can make a previously unrelated path a build input.
-    # A simulator shard change cannot. Keep the barrier for any other shared file.
+    # So can a script shard. Only test selectors can cross unrelated main changes.
     if (shared == {SIMULATOR_CONFIG} and SIMULATOR_CONFIG in ours
             and all(is_no_ui_path(f) for f in theirs)
             and all(f == SIMULATOR_CONFIG or (f.startswith(BUILD_DIRS) and f.endswith(".swift"))
-                    for f in ours)):
+                    for f in ours)
+            and only_ui_selectors(main, head)):
         return sorted(ours & theirs)
     return sorted(ours & theirs | shared)
 

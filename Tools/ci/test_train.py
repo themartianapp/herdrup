@@ -154,9 +154,9 @@ class Trains(unittest.TestCase):
         self.git("commit", "-q", "-m", name + text)
         return self.git("rev-parse", "HEAD")
 
-    def pull(self, number, name, text):
+    def pull(self, number, name, text, base=None):
         """A draft pull request changing one file from the batch base."""
-        self.git("switch", "-q", "--detach", self.root)
+        self.git("switch", "-q", "--detach", base or self.root)
         head = self.commit(name, text)
         # Forced: a test may make the same pull request again, one second later.
         self.git("push", "-q", "--force", "origin", f"HEAD:refs/heads/pr{number}")
@@ -254,12 +254,16 @@ class Trains(unittest.TestCase):
         self.commit(name, text)
         self.git("push", "-q", "origin", "HEAD:refs/heads/main")
 
-    def landing(self, *members):
+    def landing(self, *members, config=None):
         """step --land of a new green batch holding pull requests that change these files."""
-        self.root = self.git("rev-parse", "origin/main")
+        base = self.git("rev-parse", "origin/main")
         self.train = FakeGitHub([FULL])
-        self.train.open([self.pull(n, f, t.fresh_name()) for n, f in enumerate(members, 1)], t.fresh_name())
-        number = len(members) + 1
+        changes = {f: t.fresh_name() for f in members}
+        if config is not None:
+            changes[t.SIMULATOR_CONFIG] = json.dumps(config)
+        pulls = [self.pull(n, f, text, base) for n, (f, text) in enumerate(changes.items(), 1)]
+        self.train.open(pulls, t.fresh_name())
+        number = len(pulls) + 1
         self.check(number, "SUCCESS")
         return lambda: self.train.step(number, False, True)
 
@@ -281,18 +285,35 @@ class Trains(unittest.TestCase):
         self.main_gains("other", "1")
         self.assertEqual(step()["overlap"], ["project.yml"])
 
+    def simulator_config(self):
+        tests = ["HerdrUITests/SettingsTests"]
+        config = {"ui_test": {"shards": {"smoke": tests}}, "scheme": "Herdr"}
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(config))
+        tests.append("HerdrUITests/AccountTests")
+        return config
+
+    def test_scripts_and_settings_cannot_cross_relay_changes(self):
+        config = self.simulator_config()
+        for delta in ({"script": {"shards": {"lint": {"run": "GuestRelay/lint.py"}}}},
+                      {"scheme": "Other"}, {"ui_test": {"shards": {"smoke": ["GuestRelay/lint.py"]}}}):
+            with self.subTest(delta=delta):
+                step = self.landing(config=config | delta)
+                self.main_gains("GuestRelay/lint.py", t.fresh_name())
+                self.assertEqual(step()["state"], "stale")
+
     def test_swift_and_simulator_shards_can_land_over_relay_changes(self):
-        step = self.landing(".macserve.json", "App/AccountLoginSheet.swift")
+        step = self.landing("App/AccountLoginSheet.swift", config=self.simulator_config())
         self.main_gains("GuestRelay/src/x", "relay")
         self.main_gains("docs/x.md", "docs")
         result = step()
         self.assertEqual((result["state"], result["overlap"]), ("landed", []))
 
     def test_a_manifest_can_make_a_non_ui_file_an_input(self):
+        config = self.simulator_config()
         for name in ("Package.swift", "project.yml", "Vendor/V/Package.swift",
                      ".github/actions/verify/Package.swift", "Tools/ci/Package.swift"):
             with self.subTest(name=name):
-                step = self.landing(".macserve.json", name, "App/Example.swift")
+                step = self.landing(name, "App/Example.swift", config=config)
                 self.main_gains("LICENSE", name)
                 self.assertEqual(step()["state"], "stale")
 
