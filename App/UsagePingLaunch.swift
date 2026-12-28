@@ -24,16 +24,18 @@ enum UsagePingLaunch {
         #endif
     }()
 
-    private static let firstSteps: FirstSteps? = {
-        #if DEBUG
-        guard let stub = UITestConfig.environment["HERDR_FIRST_STEP_URL"],
-              let endpoint = URL(string: stub)
-        else { return nil }
-        return FirstSteps(endpoint: endpoint)
-        #else
-        return FirstSteps()
-        #endif
-    }()
+    #if DEBUG
+    private static var firstSteps: FirstSteps? {
+        UITestConfig.cached {
+            guard let stub = UITestConfig.environment["HERDR_FIRST_STEP_URL"],
+                  let endpoint = URL(string: stub)
+            else { return nil }
+            return FirstSteps(endpoint: endpoint)
+        }
+    }
+    #else
+    private static let firstSteps: FirstSteps? = FirstSteps()
+    #endif
 
     private static func clientMetadata() -> (platform: UsagePing.Platform, version: String, build: String) {
         let process = ProcessInfo.processInfo
