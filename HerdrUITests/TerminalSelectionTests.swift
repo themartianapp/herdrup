@@ -731,13 +731,13 @@ final class TerminalSelectionTests: TerminalInteractionTestCase {
     /// A pane that mounts while the reply field's keyboard is up (a refresh, a switch from
     /// Chat) knows it: a double tap keeps the keyboard up and its word selected (#1592).
     /// The pane used to take the keyboard for down, and put it away on the first tap.
-    func testDoubleTapOnAPaneMountedUnderTheKeyboardKeepsBoth() {
+    func testDoubleTapOnAPaneMountedUnderTheKeyboardKeepsBoth() throws {
         launch("resize")
         command("natural") { $0["naturalFit"] as? Bool == true }
         settled()
         app.textViews["terminal-reply-input"].tap()
         XCTAssertTrue(app.keyboards.element.exists(within: 10), "the reply field raises the keyboard")
-        app.buttons["terminal-refresh"].tap()
+        try XCTUnwrap(onscreen("terminal-refresh", requiringHittable: true), "the pane's refresh button").tap()
         wait { $0["opens"] as? Int == 2 && $0["covered"] as? Bool == false && $0["top"] != nil }
         settled()
         XCTAssertTrue(app.keyboards.element.exists, "premise: a refresh leaves the keyboard up")
