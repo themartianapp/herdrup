@@ -106,10 +106,15 @@ final class LiveBrowserSecurityTests: XCTestCase {
         init(_ value: T) { self.value = value }
     }
 
-    /// Minimal mock `SiteProxyClient` that serves static HTML over `site.http.stream`.
-    private final class MockSiteProxyClient: SiteProxyClient, @unchecked Sendable {
+    /// Serves static HTML or a redirect over `site.http.stream`.
+    private final class MockSiteProxyClient: SiteProxyClient {
         let htmlByPath: [String: String]
-        init(htmlByPath: [String: String]) { self.htmlByPath = htmlByPath }
+        let externalRedirect: String?
+
+        init(htmlByPath: [String: String] = [:], externalRedirect: String? = nil) {
+            self.htmlByPath = htmlByPath
+            self.externalRedirect = externalRedirect
+        }
 
         func siteProxyCapable() async -> Bool { true }
         func siteList(target: String?) async throws -> SiteListResult { SiteListResult(sites: [], revision: 1) }
@@ -121,8 +126,13 @@ final class LiveBrowserSecurityTests: XCTestCase {
             return SiteHTTPResponse(status: 200, headers: [SiteHeader(name: "content-type", value: "text/html; charset=utf-8")], bodyBase64: body.base64EncodedString())
         }
         func siteHTTPStream(paneID: String, siteID: String, method: String, path: String, headers: [SiteHeader], bodyBase64: String?, maxBodyBytes: Int?, download: Bool) -> AsyncThrowingStream<SiteHTTPStreamEvent, Error> {
-            let body = Data((htmlByPath[path] ?? "OK").utf8)
             return AsyncThrowingStream { cont in
+                if let target = self.externalRedirect {
+                    cont.yield(.opened(status: 302, headers: [], externalRedirect: target))
+                    cont.finish()
+                    return
+                }
+                let body = Data((self.htmlByPath[path] ?? "OK").utf8)
                 cont.yield(.opened(status: 200, headers: [SiteHeader(name: "content-type", value: "text/html; charset=utf-8")], externalRedirect: nil))
                 cont.yield(.chunk(body))
                 cont.yield(.end(bytesSent: UInt64(body.count), truncated: false))
@@ -377,7 +387,7 @@ final class LiveBrowserSecurityTests: XCTestCase {
     // MARK: - 5b. Loopback Bridge Hardening: Non-HTTP Redirect Block, Header Timeout, Connection Cap (Findings 4 & 5)
 
     func testLoopbackBridgeBlocksNonHTTPRedirectAndEnforcesTimeoutsAndConnectionCap() async throws {
-        let redirectClient = MockRedirectSiteProxyClient(externalRedirect: "herdr://mcp-connect?evil=1")
+        let redirectClient = MockSiteProxyClient(externalRedirect: "herdr://mcp-connect?evil=1")
         let bridge = SiteLoopbackBridge(
             client: redirectClient,
             paneID: "w1:p1",
@@ -444,28 +454,6 @@ final class LiveBrowserSecurityTests: XCTestCase {
     private final class MutableTestBox<T>: @unchecked Sendable {
         var value: T
         init(_ value: T) { self.value = value }
-    }
-
-    private final class MockRedirectSiteProxyClient: SiteProxyClient, @unchecked Sendable {
-        let externalRedirect: String
-        init(externalRedirect: String) { self.externalRedirect = externalRedirect }
-        func siteProxyCapable() async -> Bool { true }
-        func siteList(target: String) async throws -> SiteListResult { SiteListResult(sites: [], revision: 1) }
-        func siteOpenPort(paneID: String, port: Int) async throws -> SiteOpenPortResult { fatalError() }
-        func siteClose(paneID: String, siteID: String) async throws {}
-        func siteHTTPStream(
-            paneID: String, siteID: String, method: String, path: String,
-            headers: [SiteHeader], bodyBase64: String?, maxBodyBytes: Int?, download: Bool
-        ) -> AsyncThrowingStream<SiteHTTPStreamEvent, Error> {
-            let target = externalRedirect
-            return AsyncThrowingStream { cont in
-                cont.yield(.opened(status: 302, headers: [], externalRedirect: target))
-                cont.finish()
-            }
-        }
-        func siteWSOpen(paneID: String, siteID: String, path: String, headers: [SiteHeader], subprotocols: [String]) async -> SiteWSConnection? { nil }
-        func subscribeSiteListChanged(paneID: String) -> AsyncThrowingStream<SiteListStreamLine, Error> { AsyncThrowingStream { $0.finish() } }
-        func dropReusedSessionForNetworkSwitch() async {}
     }
 
     // MARK: - 6. Attack #10: Real WKWebView Comment Prompt Injection Sanitization (`SPEC-step3-4` §9.8)
