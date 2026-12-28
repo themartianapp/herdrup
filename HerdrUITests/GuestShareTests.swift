@@ -336,7 +336,7 @@ final class GuestShareTests: XCTestCase {
         // HERDR_MOCK_STILL keeps every agent idle, so Research sits in the shut Idle group.
         let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
         XCTAssertTrue(idle.waitForHittable(timeout: 20), "the home shows the Idle group")
-        idle.tap()
+        idle.tapToExpand()
         let folder = element("agent-folder-research")
         XCTAssertTrue(folder.waitForHittable(timeout: 10), "the home lists the Research folder")
         folder.press(forDuration: 1.0)

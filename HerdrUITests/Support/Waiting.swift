@@ -76,6 +76,11 @@ extension XCUIElement {
     func gone(within timeout: TimeInterval) -> Bool {
         poll(timeout, every: 0.2) { !exists }
     }
+
+    /// Opens a group row ("Idle") of the agent list. One idle agent alone is already shown open.
+    func tapToExpand() {
+        if value as? String != "expanded" { tap() }
+    }
 }
 
 /// Hittability under a continuously re-sorting roster is a state to WAIT for, not to

@@ -23,7 +23,7 @@ final class AgentListChromeTests: XCTestCase {
         }
         XCTAssertTrue(back.isHittableOnScreen)
         back.tap()
-        XCTAssertTrue(app.staticTexts["connect to your machine"].exists(within: 5))
+        XCTAssertTrue(app.staticTexts["See and steer the coding agents on your computer"].exists(within: 5))
     }
 
     /// iPad: Back leads in full screen (no window controls on the left), joins the
