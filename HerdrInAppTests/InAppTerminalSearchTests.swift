@@ -120,28 +120,26 @@ final class InAppTerminalSearchTests: InAppTestCase {
                       "previous must move back")
     }
 
-    /// A tap on the reply field right after one on the terminal keeps the focus: the terminal's
-    /// delayed single tap used to take it back, and the draft was typed into the agent (#1593).
-    /// In-process because XCUITest waits for the app to idle between two taps, which outlasts
-    /// the double-tap window.
+    /// No UI original: XCUITest waits for idle between taps. Deliver SwiftTerm's delayed
+    /// responder request immediately after the reply takes focus, within the same turn.
     func testReplyFieldKeepsFocusRightAfterATerminalTap() async throws {
         try await launchResize()
-        let terminal = try require(await waitForNode {
+        let pane = try require(await waitForNode {
             $0.element.object is LiveTerminalView.ReadOnlyTerminalView && $0.isHittable
         })
-        let reply = try require(await waitForNode { $0.identifier == "terminal-reply-input" && $0.isHittable })
+        let field = try await headerButton("terminal-reply-input")
+        let terminal = try XCTUnwrap(pane.element.object as? LiveTerminalView.ReadOnlyTerminalView)
+        let reply = try XCTUnwrap(field.element.object as? UITextView)
         let sent = probe()["input"] as? String
 
-        try await hammer.fingerTap(at: CGPoint(x: terminal.frame.midX, y: terminal.frame.midY))
-        let firstTap = CACurrentMediaTime()
-        try await hammer.fingerTap(at: CGPoint(x: reply.frame.midX, y: reply.frame.midY))
-        try XCTSkipIf(CACurrentMediaTime() - firstTap > 0.3, "too slow to tap twice in the double-tap window")
-        // Past the double-tap window, where the delayed tap acts.
-        try await hammer.wait(1)
-        try await type("draft")
+        XCTAssertTrue(terminal.becomeFirstResponder())
+        XCTAssertTrue(reply.becomeFirstResponder())
+        XCTAssertFalse(terminal.becomeFirstResponder(), "the delayed single tap reclaimed focus")
+        XCTAssertTrue(reply.isFirstResponder)
 
-        let typed = await waitUntilTrue(timeout: 5) { self.node(id: "terminal-reply-input")?.value == "draft" }
-        XCTAssertTrue(typed, "the reply field lost the focus. Receipt: \(probe())")
+        try await type("draft")
+        assertHolds(await waitUntilTrue(timeout: 5) { reply.text == "draft" },
+                    "the reply field lost focus")
         XCTAssertEqual(probe()["input"] as? String, sent, "the draft went to the terminal")
     }
 }
