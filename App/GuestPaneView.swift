@@ -330,23 +330,13 @@ struct GuestPaneView: View {
                                  guestTools: guestToolsCapable)
                         // Typing redraws this page; the chat skips it (`ChatView ==`).
                         .equatable()
-                        // Open suggestions show in the chat from the list, before the transcript has them.
-                        // Every list answer reaches the chat: the server's state wins over a local line.
                         .onAppear {
-                            let chat = chatModel
-                            topicsModel.onListed = { open, stale, requestedAt in
-                                chat.setListedSuggestions(open, stale: stale, requestedAt: requestedAt)
-                            }
-                            chat.setListedSuggestions(topicsModel.suggestions, stale: true, requestedAt: .distantPast)
+                            topicsModel.connect(inboxChat: chatModel)
                             // A started topic that ended before its first turn (gone from the
                             // list: a guest has no events): back to the Inbox and its suggestion.
                             topicsModel.onStartFailed = { _ in
                                 if tab == .topics { tab = showsChat ? .chat : .terminal }
                             }
-                        }
-                        .task(id: topicsModel.suggestionsServed && availability == .running) {
-                            guard topicsModel.suggestionsServed, availability == .running else { return }
-                            await topicsModel.follow(client: client, eventsPaneID: nil)
                         }
                         .id(displayAccess.agentTarget)
                     }
@@ -442,7 +432,7 @@ struct GuestPaneView: View {
         // schedule (`topics_unsupported` stops; `topics_unreachable` backs off 60 s to 10 min).
         // A guest has no event stream: the task restarts, so the schedule starts over, when the
         // share comes back running after a pause, a reconnect or the host going offline, and
-        // when the agent's status changes. The Topics tab then polls the list every 15 s.
+        // when the agent's status changes. `TopicsFollow` then polls the list every 15 s.
         .task(id: [displayAccess.agentTarget, topicsCapable ? "topics" : "",
                    ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
                    availability == .running ? "running" : "", matchedAgent?.agentStatus ?? "",
@@ -451,6 +441,9 @@ struct GuestPaneView: View {
                   !topicsModel.offered else { return }
             await topicsModel.discover(client: client)
         }
+        .modifier(TopicsFollow(client: client, model: topicsModel, eventsPaneID: nil,
+                               showsInboxChat: showingChat && availability == .running && scenePhase.mountsChat,
+                               showsTopics: showingTopics && availability == .running && scenePhase.mountsChat))
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
         .onChange(of: matchedAgent, initial: true) { _, next in
