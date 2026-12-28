@@ -1414,6 +1414,12 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `agent.transcript` also serves Antigravity CLI (`agy`) agents by reading their SQLite
     /// conversation database. Clients offer Chat for `agy` only when this is true.
     public let transcriptAgy: Bool
+    /// `agent.transcript` also serves Claude Code (`claude`) agents by reading their session
+    /// JSONL. Clients offer Chat for `claude` only when this is true.
+    public let transcriptClaude: Bool
+    /// `agent.transcript` also serves Codex (`codex`) agents by reading their rollout JSONL.
+    /// Clients offer Chat for `codex` only when this is true.
+    public let transcriptCodex: Bool
     /// `pair.add_key`: the owner's own connection can add another device's SSH key (pairing
     /// from another device). False: the approver lists the machine as needing a herdr update.
     public let pairAddKey: Bool
@@ -1487,6 +1493,8 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case agentTopicSuggestions = "agent_topic_suggestions"
         case transcriptRelayEntries = "transcript_relay_entries"
         case transcriptAgy = "transcript_agy"
+        case transcriptClaude = "transcript_claude"
+        case transcriptCodex = "transcript_codex"
         case pairAddKey = "pair_add_key"
         case promptLog = "prompt_log"
         case agentTranscriptReview = "agent_transcript_review"
@@ -1532,6 +1540,8 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         agentTopicSuggestions = try c.decodeIfPresent(Bool.self, forKey: .agentTopicSuggestions) ?? false
         transcriptRelayEntries = try c.decodeIfPresent(Bool.self, forKey: .transcriptRelayEntries) ?? false
         transcriptAgy = try c.decodeIfPresent(Bool.self, forKey: .transcriptAgy) ?? false
+        transcriptClaude = try c.decodeIfPresent(Bool.self, forKey: .transcriptClaude) ?? false
+        transcriptCodex = try c.decodeIfPresent(Bool.self, forKey: .transcriptCodex) ?? false
         pairAddKey = try c.decodeIfPresent(Bool.self, forKey: .pairAddKey) ?? false
         promptLog = try c.decodeIfPresent(Bool.self, forKey: .promptLog) ?? false
         agentTranscriptReview = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptReview) ?? false

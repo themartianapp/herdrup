@@ -16,9 +16,10 @@ relay, which authenticates the guest's device key and encrypts everything after 
 The relay never holds a key that can read the traffic.
 
 The relay also counts active installs: the HerdrUp apps send an anonymous ping at most
-once a day (`POST /v1/ping`, see [Usage ping](#usage-ping)). With the same switch on, the
-iOS app also sends its crash and hang reports (`POST /v1/crash`, see
-[Crash reports](#crash-reports)).
+once a day (`POST /v1/ping`, see [Usage ping](#usage-ping)) and, during a new install's
+first 14 days, one signal per first-use step (`POST /v1/first-step`, see
+[First steps](#first-steps)). With the same switch on, the iOS app also sends its crash
+and hang reports (`POST /v1/crash`, see [Crash reports](#crash-reports)).
 
 ## Privacy
 
@@ -28,9 +29,10 @@ iOS app also sends its crash and hang reports (`POST /v1/crash`, see
   landing page, the `/web/` browser guest and their assets are served before the Worker
   runs. `/i/<payload>` and other `/web/` paths reach the Worker, which hands them the same
   page from `ASSETS` without logging anything.
-  `POST /v1/ping` logs nothing about a ping, accepted or refused: only a missing binding
-  or an internal error logs, with just `endpoint` and `outcome`. `POST /v1/crash` and its
-  admin reads log the same way: nothing about a report or a read.
+  `POST /v1/ping` and `POST /v1/first-step` log nothing about a signal, accepted or
+  refused: only a missing binding or an internal error logs, with just `endpoint` and
+  `outcome`. `POST /v1/crash` and its admin reads log the same way: nothing about a report
+  or a read.
 - **Platform logs:** `wrangler.toml` turns off Workers Logs (including invocation logs,
   which record every request URL), traces and Logpush, so Cloudflare keeps no record of
   invite paths. `wrangler tail` still shows request URLs to whoever runs it, so don't tail
@@ -39,12 +41,15 @@ iOS app also sends its crash and hang reports (`POST /v1/crash`, see
   secret, the next session id, and the ids and expiries of its live short invites (for
   the per-host cap). Each short invite's own Durable Object stores its encrypted blob, the
   owning `host_id` and the expiry; an alarm deletes all three at expiry.
-- **Usage ping:** each accepted ping becomes one Analytics Engine data point in the
-  `herdrup_usage` dataset: the app's random install id, the client, its version and its
-  build. The Worker writes nothing else: not the IP, headers, country or user agent, and
-  it stores the ping nowhere else. The per-IP ping limit keys Cloudflare's rate-limit
-  counter on `CF-Connecting-IP`, as the connect limits do. The install id is 16 random
-  bytes made on the device, derived from no device, Apple or account identifier.
+- **Usage ping and first steps:** each accepted ping becomes one Analytics Engine data
+  point in the `herdrup_usage` dataset: the app's random install id, the client, its
+  version and its build. Each accepted first-step signal becomes one Analytics Engine data
+  point in the `herdrup_first_steps` dataset: the same install id, client, version, build,
+  step name, and (only for `connected` or `connect_failed`) `herdr` or `reason`. The Worker
+  writes nothing else: not the IP, headers, country or user agent, and it stores the
+  signals nowhere else. The shared per-IP ping limit keys Cloudflare's rate-limit counter
+  on `CF-Connecting-IP`, as the connect limits do. The install id is 16 random bytes made
+  on the device, derived from no device, Apple or account identifier.
 - **Crash reports:** each accepted report becomes one R2 object, rebuilt from the
   validated fields of [Crash reports](#crash-reports): app version and build, OS, device
   model, exception, termination reason or hang duration, and stacks as binary names, UUIDs
@@ -83,6 +88,7 @@ iOS app also sends its crash and hang reports (`POST /v1/crash`, see
 | `GET /v1/invite/<id>` | The blob, `application/octet-stream` and `Cache-Control: no-store`. No auth. 404 `not_found` when absent or expired. |
 | `DELETE /v1/invite/<id>` | Same auth as `PUT`. 204 with no body, also when the blob is already gone. Only the host that stored it may delete it. |
 | `POST /v1/ping` | The anonymous usage ping. No auth. The body is exactly the JSON in [Usage ping](#usage-ping), at most 512 bytes. 204 with no body once counted. |
+| `POST /v1/first-step` | A first-use funnel step for a new install. No auth. The body is exactly the JSON in [First steps](#first-steps), at most 512 bytes. 204 with no body once counted. |
 | `POST /v1/crash` | A crash or hang report. No auth. The body is exactly the JSON in [Crash reports](#crash-reports), at most 65536 bytes. 204 with no body once stored. |
 | `GET /v1/crash/reports`, `GET /v1/crash/reports/<key>` | Admin reads of stored reports: `Authorization: Bearer <CRASH_ADMIN_TOKEN>`. 404 when the secret isn't set. See [Crash reports](#crash-reports). |
 
@@ -108,11 +114,11 @@ isn't an upgrade still gets 426, and the host endpoint keeps its HTTP errors.
 | close 4503 | `host_offline` | Guest only. No host socket is connected. |
 | close 4504 | `host_busy` | Guest only. The host already has 32 open sessions. |
 | close 4429 | `rate_limited` | Guest. More than 30 guest connects from one `CF-Connecting-IP` in 60 s, or, on the MCP gateway's entrypoint, more than 120 from one HerdrUp account. Checked in the Worker before any Durable Object is reached. |
-| 429 | `rate_limited` | Keyed by `CF-Connecting-IP`: more than 10 host connects and invite `PUT`/`DELETE` together in 60 s, checked in the Worker before any Durable Object is reached. Also more than 60 pings in 60 s, and more than 10 crash reports in 60 s, each on a separate budget that never spends the connect limits. |
+| 429 | `rate_limited` | Keyed by `CF-Connecting-IP`: more than 10 host connects and invite `PUT`/`DELETE` together in 60 s, checked in the Worker before any Durable Object is reached. Also more than 60 pings and first-step signals together in 60 s, and more than 10 crash reports in 60 s, each on a separate budget that never spends the connect limits. |
 | 426 | `upgrade_required` | Either role. The request isn't a WebSocket upgrade. |
 | 404 | `not_found` | Any other method or path, or a malformed `host_id` or invite `id`. Also `GET /v1/invite/<id>` when the blob is absent or expired, and the crash admin reads when `CRASH_ADMIN_TOKEN` isn't set or the key is malformed or absent. |
-| 405 | `method_not_allowed` | `/v1/ping` or `/v1/crash` with any method but `POST`. Sends `Allow: POST`. |
-| 400 | `bad_request` | Ping. The body is over 512 bytes, isn't UTF-8 JSON, or isn't exactly the ping object: other or missing keys, `v` other than `1`, or a field out of range. |
+| 405 | `method_not_allowed` | `/v1/ping`, `/v1/first-step` or `/v1/crash` with any method but `POST`. Sends `Allow: POST`. |
+| 400 | `bad_request` | Ping or first-step signal. The body is over 512 bytes, isn't UTF-8 JSON, or isn't exactly the contract object: other or missing keys, `v` other than `1`, or a field out of range. |
 | 400 | `bad_request` | Crash report. The body isn't UTF-8 JSON or isn't exactly the report object. Also a crash admin list with a `prefix` not under `v1/`. |
 | 413 | `too_large` | Crash report. The body is over 65536 bytes. |
 | 401 | `unauthorized` | Crash admin reads with a bearer other than `CRASH_ADMIN_TOKEN`. |
@@ -245,6 +251,33 @@ curl "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/analy
 Weekly and monthly actives are the same `count(DISTINCT index1)` over 7 and 30 days.
 Group by `blob2` for versions.
 
+### First steps
+
+During a new install's first 14 days, under the same Settings switch as the daily ping,
+the native apps report once each when a first-use milestone happens:
+
+```
+POST /v1/first-step
+Content-Type: application/json
+
+{"v":1,"install":"<id>","app":"ios","version":"1.4.0","build":"212","step":"connected","herdr":"ordinary"}
+```
+
+- `v`, `install`, `version` and `build` follow the same rules as `/v1/ping`.
+- `app` is one of `ios`, `ipados`, `macos-catalyst`, `android`, `desktop-macos`,
+  `desktop-linux` or `desktop-windows` (not `web`).
+- `step` is one of `opened`, `connect_tried`, `connect_failed`, `connected`,
+  `agent_seen`, `message_sent` or `push_allowed`.
+- `herdr` (`ordinary` or `ours`) is required with `connected` and forbidden with every
+  other step.
+- `reason` (`no_answer`, `login_refused`, `host_key`, `herdr_missing`, `herdr_too_old` or
+  `other`) is required with `connect_failed` and forbidden with every other step.
+
+No other key is allowed, and the body is at most 512 bytes. The Worker shares `PING_LIMIT`
+with `/v1/ping` and writes one data point to the `FIRST_STEPS` binding (dataset
+`herdrup_first_steps`): `index1` is `install`, `blob1..blob6` are `app`, `version`,
+`build`, `step`, `herdr` (or `""`) and `reason` (or `""`), and `double1` is `1`.
+
 ### Crash reports
 
 The app collects its own crash and hang diagnostics from MetricKit (owner decision
@@ -330,8 +363,9 @@ header is ignored and the per-IP limit applies.
 | `GUEST_CONNECT_LIMIT` | Rate limit, 30 per 60 s | Guest connects, keyed by `CF-Connecting-IP` |
 | `GATEWAY_CONNECT_LIMIT` | Rate limit, 120 per 60 s | Guest connects from herdrup-mcp through the `McpGatewayRelay` entrypoint, keyed by the HerdrUp account it names. See [MCP gateway entrypoint](#mcp-gateway-entrypoint). |
 | `HOST_CONNECT_LIMIT` | Rate limit, 10 per 60 s | Host connects plus invite `PUT`/`DELETE`, keyed by `CF-Connecting-IP` |
-| `PING_LIMIT` | Rate limit, 60 per 60 s | `POST /v1/ping`, keyed by `CF-Connecting-IP`; its own budget, apart from the connect limits |
+| `PING_LIMIT` | Rate limit, 60 per 60 s | `POST /v1/ping` and `POST /v1/first-step`, keyed by `CF-Connecting-IP`; its own budget, apart from the connect limits |
 | `USAGE` | Analytics Engine dataset `herdrup_usage` | One data point per accepted ping. Analytics Engine creates the dataset on the first write. |
+| `FIRST_STEPS` | Analytics Engine dataset `herdrup_first_steps` | One data point per accepted first-step signal. Analytics Engine creates the dataset on the first write. |
 | `CRASH_LIMIT` | Rate limit, 10 per 60 s | `POST /v1/crash`, keyed by `CF-Connecting-IP`; its own budget |
 | `CRASHES` | R2 bucket `herdrup-crash-reports` | One object per accepted crash or hang report; a lifecycle rule deletes it after 90 days |
 | `ASSETS` | Static assets from `public/` | The `/i` page and the `/web/` browser guest. The Worker serves `/i` for `/i/<payload>`, and `/web/` for any `/web/` path that matches no file. |

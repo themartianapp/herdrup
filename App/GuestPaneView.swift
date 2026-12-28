@@ -78,11 +78,17 @@ struct GuestPaneView: View {
     @State private var transcriptCapable = false
     /// The host serves `agy` transcripts to guests (its pong's `transcript_agy`).
     @State private var transcriptAgyCapable = false
+    /// The host serves `claude` transcripts to guests (its pong's `transcript_claude`).
+    @State private var transcriptClaudeCapable = false
+    /// The host serves `codex` transcripts to guests (its pong's `transcript_codex`).
+    @State private var transcriptCodexCapable = false
     /// The Chat tab's first appearance in this mount has set the tab from Settings' "omp
     /// agents open in"; after that the guest's own pick stands.
     @State private var chatDefaulted = false
     /// The host serves omp agents' topics (its pong's `agent_topics`).
     @State private var topicsCapable = false
+    /// Device-wide preference: show every step, command and path in chat (default: simple view).
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
     /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
     /// prompt history) for this granted agent.
@@ -239,22 +245,27 @@ struct GuestPaneView: View {
     /// The owner shares this agent's Gram with the guest (the host's hello says so), and a
     /// Gram inbox is there to open.
     private var showsGram: Bool { features.current?.gram == true && onOpenGram != nil }
-    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy agent
-    /// on a host that also advertises `transcript_agy`, until the host says it cannot. A
-    /// hibernated agent keeps Chat available across recoverable `transcript_unsupported` refusals
-    /// so older servers degrade to the Sleeping state instead of dropping to Terminal and waking it.
+    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy,
+    /// claude or codex agent on a host that also advertises its transcript capability, until
+    /// the host says it cannot. A hibernated agent keeps Chat available across recoverable
+    /// `transcript_unsupported` refusals so older servers degrade to the Sleeping state instead
+    /// of dropping to Terminal and waking it.
     private var showsChat: Bool {
         ChatPreference.supportsChat(matchedAgent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable)
+                                    agyCapable: transcriptAgyCapable,
+                                    claudeCapable: transcriptClaudeCapable,
+                                    codexCapable: transcriptCodexCapable)
             && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// A chat-capable shared agent whose transcript was refused (`transcript_unsupported`). A
-    /// fresh omp/agy agent can be refused until its session file or conversation DB opens (#881);
-    /// because hiding the Chat tab unmounts `ChatView`, recovery polling lives at pane scope so
-    /// Chat reappears without closing and reopening the share.
+    /// fresh omp/agy/claude/codex agent can be refused until its session file or conversation
+    /// DB opens (#881); because hiding the Chat tab unmounts `ChatView`, recovery polling lives
+    /// at pane scope so Chat reappears without closing and reopening the share.
     private var chatRecoveryNeeded: Bool {
         ChatPreference.needsRecovery(matchedAgent?.agent, transcriptCapable: transcriptCapable,
                                      agyCapable: transcriptAgyCapable,
+                                     claudeCapable: transcriptClaudeCapable,
+                                     codexCapable: transcriptCodexCapable,
                                      unsupported: chatModel.unsupportedRecoverable)
     }
     private var showingChat: Bool { showsChat && tab == .chat }
@@ -435,6 +446,8 @@ struct GuestPaneView: View {
             let capabilities = try? await client.serverCapabilities()
             transcriptCapable = capabilities?.agentTranscript ?? false
             transcriptAgyCapable = capabilities?.transcriptAgy ?? false
+            transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
+            transcriptCodexCapable = capabilities?.transcriptCodex ?? false
             topicsCapable = capabilities?.agentTopics ?? false
             guestToolsCapable = capabilities?.guestTools ?? false
         }
@@ -464,6 +477,9 @@ struct GuestPaneView: View {
             if !wasAwake && isAwake {
                 Task { await chatModel.refresh(client: client) }
             }
+        }
+        .onChange(of: chatModel.askSettledRevision) { _, _ in
+            Task { await refresh() }
         }
         .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
@@ -877,6 +893,15 @@ struct GuestPaneView: View {
                         else { terminalFontSize = GuestTerminalSize.defaultPoints }
                     })
             }
+            if showingChat {
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    Label(showDetails ? "Hide details" : "Show details",
+                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+                }
+                .accessibilityIdentifier("chat-toggle-details")
+            }
             if let action = guestPush.status(for: access).action {
                 Button { runPushAction(action) } label: {
                     switch action {
@@ -1059,19 +1084,18 @@ struct GuestPaneView: View {
         .clipped()
     }
 
-    private var centerMessage: (icon: String, title: String, detail: String)? {
+    private var centerMessage: (icon: String, title: String, detail: String?)? {
         switch availability {
         case .paused:
             return ("pause.fill", "\(displayAccess.agentName) isn't running",
-                    "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript.")
+                    "Past messages and files stay in Chat.")
         case .removedFromFolder:
             let title = displayAccess.folderDeleted ? "Folder deleted" : "Removed from folder"
             let detail = folderRemovedReason
                 ?? "\(displayAccess.agentName) is no longer in folder \(displayAccess.displayTitle). Go back to see the remaining agents."
             return ("folder.badge.minus", title, detail)
         case .offline:
-            return ("wifi.slash", "\(displayAccess.machineLabel) is offline",
-                    "HerdrUp will reconnect when \(displayAccess.ownerName)'s machine is back online.")
+            return ("wifi.slash", "\(displayAccess.machineLabel) is offline", nil)
         case .lost:
             return ("lock.fill", "Your access to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) has ended",
                     "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) again.")
@@ -1116,7 +1140,6 @@ struct GuestPaneView: View {
                     ComposerDraftScope {
                         ChatListenComposerSwap(
                             enabled: showingChat,
-                            hasDraft: !reply.isEmpty,
                             cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
                             onShow: { replyFocused = false },
                             onOpenVoiceSettings: onOpenVoiceSettings
@@ -1882,7 +1905,7 @@ struct SharedByChip: View {
 private struct GuestCenterMessage: View {
     let icon: String
     let title: String
-    let detail: String
+    let detail: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1894,10 +1917,12 @@ private struct GuestCenterMessage: View {
                 .padding(.bottom, 12)
             Text(title)
                 .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-                .padding(.bottom, 6)
-            Text(detail)
-                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                .lineSpacing(5)
+                .padding(.bottom, detail == nil ? 0 : 6)
+            if let detail {
+                Text(detail)
+                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                    .lineSpacing(5)
+            }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

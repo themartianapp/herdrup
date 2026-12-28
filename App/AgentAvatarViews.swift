@@ -551,8 +551,6 @@ struct AgentAvatarCropView: View {
                 if failed {
                     FieldErrorLine("That photo couldn't be made small enough.")
                 }
-                Text("Drag to move, pinch to zoom.")
-                    .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
             }
             .padding(.top, 16).frame(maxWidth: .infinity)
         }

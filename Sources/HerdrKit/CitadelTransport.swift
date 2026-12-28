@@ -113,6 +113,11 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
     /// The `api-bridge --multi` channels, one per herdr session, shared by every
     /// `forSession` sibling so `close()` on any of them closes all (#390).
     private let requestChannels: RequestChannelPool
+    private let requestTimeout: UInt64
+    /// Shared across `forSession` siblings: remembers whether this host lacks
+    /// `api-bridge` and routes over `remote-api-bridge` until a `ping` advertises
+    /// fork capabilities again.
+    private let bridgeMode: BridgeModeState
 
     /// - Parameters:
     ///   - credentials: host/port/username, the Ed25519 private key, and the
@@ -140,12 +145,15 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
         credentials: SSHCredentials,
         connection: SSHConnectionCore,
         backend: ExecBackend,
-        requestChannelSettings: RequestChannelSettings = RequestChannelSettings()
+        requestChannelSettings: RequestChannelSettings = RequestChannelSettings(),
+        remoteBridgeStore: RemoteBridgeHostStore = .shared
     ) {
         self.credentials = credentials
         self.connection = connection
         self.backend = backend
+        self.requestTimeout = requestChannelSettings.requestTimeout
         let host = credentials.host
+        self.bridgeMode = BridgeModeState(host: host, store: remoteBridgeStore)
         self.requestChannels = RequestChannelPool(
             host: host,
             settings: requestChannelSettings,
@@ -163,6 +171,8 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
         self.connection = sibling.connection
         self.backend = sibling.backend
         self.requestChannels = sibling.requestChannels
+        self.requestTimeout = sibling.requestTimeout
+        self.bridgeMode = sibling.bridgeMode
     }
 
     /// A transport for ANOTHER herdr session on the same machine that shares this
@@ -373,6 +383,7 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
     static func classifyBridgeFailure(stderr: String, exitCode: Int, host: String) -> TransportError {
         if stderr.contains(herdrNotInstalledSentinel) { return .herdrNotInstalled(host: host) }
         if exitCode == 2 && [
+            "unknown command: api-bridge",
             "unrecognized subcommand 'api-bridge'",
             "unknown subcommand 'api-bridge'",
             "invalid subcommand 'api-bridge'",
@@ -380,6 +391,14 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
             "Found argument 'api-bridge' which wasn't expected"
         ].contains(where: { stderr.contains($0) }) {
             return .herdrIncompatible(host: host)
+        }
+        // `herdr remote-api-bridge` reports a missing/stopped daemon socket on stderr
+        // (exit 1) rather than as a JSON `transport_error` line on stdout.
+        if stderr.contains("failed to connect to remote Herdr API socket"),
+           stderr.contains("No such file or directory (os error 2)")
+               || stderr.contains("Connection refused (os error 111)")
+               || stderr.contains("Connection refused (os error 61)") {
+            return .daemonUnavailable(host: host)
         }
         // 127 is a shell's "could not run that command". With the sentinel ruled out,
         // herdr itself never started: the account's shell rejected the command line
@@ -443,23 +462,157 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
         return try await parseBridgeOutput(output, host: host, onBytesReceived: onBytesReceived)
     }
 
+    /// One-shot fallback over `herdr remote-api-bridge` for ordinary `herdrdev/herdr`
+    /// hosts that lack `api-bridge`. Finishing stdin closes BOTH directions of
+    /// RequestChannelLink, so keep it open until the matching reply has arrived.
+    private func remoteBridgeRoundTrip(
+        _ requestLine: String, session: String?, onBytesReceived: ((Int) -> Void)? = nil
+    ) async throws -> String {
+        let command = Self.inputStreamBridgeCommand(session: session)
+        let host = credentials.host
+        let (stdin, stdinSink) = AsyncStream<ByteBuffer>.makeStream()
+        stdinSink.yield(ByteBuffer(string: requestLine + "\n"))
+
+        final class Collector: @unchecked Sendable {
+            private let lock = NSLock()
+            private let host: String
+            private let onBytesReceived: ((Int) -> Void)?
+            private var lines = LineAccumulator()
+            private var stderr = ""
+            private var received = 0
+            private var firstLine: String?
+            private var timedOut = false
+            private let id: String?
+
+            init(host: String, id: String?, onBytesReceived: ((Int) -> Void)?) {
+                self.host = host
+                self.id = id
+                self.onBytesReceived = onBytesReceived
+            }
+
+            private func matches(_ line: String) -> Bool {
+                id == nil || RequestChannel.responseID(line) == id
+            }
+
+            func expire() {
+                lock.withLock { timedOut = firstLine == nil }
+            }
+
+            func receive(_ chunk: ExecCommandOutput) -> Bool {
+                var notifyBytes: Int?
+                let complete = lock.withLock {
+                    if timedOut || firstLine != nil { return true }
+                    switch chunk {
+                    case .stdout(let buffer):
+                        received += buffer.readableBytes
+                        notifyBytes = received
+                        firstLine = lines.append(buffer).first(where: matches)
+                    case .stderr(let buffer):
+                        stderr += String(buffer: buffer)
+                    }
+                    return firstLine != nil
+                }
+                if let notifyBytes { onBytesReceived?(notifyBytes) }
+                return complete
+            }
+
+            func result(exitError: Error?) throws -> String {
+                let (line, remainder, errText) = try lock.withLock {
+                    if timedOut { throw TransportError.requestTimedOut(host: host) }
+                    return (firstLine, lines.hasRemainder ? lines.flush() : nil, stderr)
+                }
+                if let line {
+                    if let error = CitadelTransport.daemonSocketFailure(in: line, host: host) { throw error }
+                    return line
+                }
+                if let remainder, matches(remainder) {
+                    if let error = CitadelTransport.daemonSocketFailure(in: remainder, host: host) { throw error }
+                    return remainder
+                }
+                if let failure = exitError as? RemoteExitError {
+                    throw CitadelTransport.classifyBridgeFailure(
+                        stderr: errText, exitCode: failure.remoteExitCode, host: host)
+                }
+                if let exitError {
+                    throw exitError
+                }
+                if !errText.isEmpty {
+                    throw CitadelTransport.classifyBridgeFailure(stderr: errText, exitCode: 0, host: host)
+                }
+                throw TransportError.closedBeforeResponse
+            }
+        }
+
+        let collector = Collector(host: host, id: RequestChannel.responseID(requestLine),
+                                  onBytesReceived: onBytesReceived)
+        let deadline = Task { [requestTimeout] in
+            try await Task.sleep(nanoseconds: requestTimeout)
+            collector.expire()
+            stdinSink.finish()
+        }
+        defer {
+            deadline.cancel()
+            stdinSink.finish()
+        }
+        var exitError: Error?
+        do {
+            try await backend.openStreamLink(command).run(stdin: stdin) { chunk in
+                if collector.receive(chunk) { stdinSink.finish() }
+            }
+        } catch {
+            exitError = error
+        }
+        try Task.checkCancellation()
+        return try collector.result(exitError: exitError)
+    }
+
+    /// True when `replyLine` is a `ping` pong whose capabilities advertise fork support.
+    /// Fast-paths away from JSON decoding for every non-pong reply.
+    static func pongIndicatesFork(_ replyLine: String) -> Bool {
+        guard replyLine.contains("\"pong\""),
+              let envelope = try? JSONDecoder().decode(ResultEnvelope<PingResult>.self, from: Data(replyLine.utf8))
+        else { return false }
+        return envelope.result.capabilities?.indicatesFork == true
+    }
+
     // MARK: - HerdrTransport
 
     /// Sends one request and returns its reply line: over the session's
     /// `api-bridge --multi` channel when the host supports it and the request fits
-    /// (`RequestChannelPool`), else down the per-request path. Either way a failure
-    /// surfaces as the same `TransportError`.
+    /// (`RequestChannelPool`), else down the per-request path. Hosts without
+    /// `api-bridge` transparently fall back to `remote-api-bridge` and remember it
+    /// per host until a `ping` advertises fork capabilities again.
     public func roundTrip(_ requestLine: String) async throws -> String {
         try await roundTrip(requestLine, inSession: credentials.session)
     }
 
     public func roundTrip(_ requestLine: String, inSession session: String?) async throws -> String {
-        let reply = try await requestChannels.send(requestLine, session: session)
-        // Typing-latency diagnostics: which route this request took (held channel or exec).
-        TypingLatencyRecorder.shared.noteRoute(host: credentials.host, held: reply != nil)
-        if let reply { return reply }
-        return try await Self.perRequestRoundTrip(
-            requestLine, session: session, host: credentials.host, backend: backend)
+        if bridgeMode.usesRemoteBridge {
+            TypingLatencyRecorder.shared.noteRoute(host: credentials.host, held: false)
+            let reply = try await remoteBridgeRoundTrip(requestLine, session: session)
+            if Self.pongIndicatesFork(reply) {
+                bridgeMode.switchToApiBridge()
+                await requestChannels.resetCapability(session: session)
+            }
+            return reply
+        }
+        do {
+            let reply = try await requestChannels.send(requestLine, session: session)
+            // Typing-latency diagnostics: which route this request took (held channel or exec).
+            TypingLatencyRecorder.shared.noteRoute(host: credentials.host, held: reply != nil)
+            if let reply { return reply }
+            return try await Self.perRequestRoundTrip(
+                requestLine, session: session, host: credentials.host, backend: backend)
+        } catch TransportError.herdrIncompatible(_) {
+            bridgeMode.switchToRemoteBridge()
+            await requestChannels.markUnsupported(session: session)
+            let reply = try await remoteBridgeRoundTrip(requestLine, session: session)
+            if Self.pongIndicatesFork(reply) {
+                bridgeMode.switchToApiBridge()
+                await requestChannels.resetCapability(session: session)
+            }
+            return reply
+        }
     }
 
     /// `roundTrip` that reports how many reply BYTES have arrived so far.
@@ -480,9 +633,25 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
         _ requestLine: String, onBytesReceived: ((Int) -> Void)?
     ) async throws -> String {
         guard let onBytesReceived else { return try await roundTrip(requestLine) }
-        return try await Self.perRequestRoundTrip(
-            requestLine, session: credentials.session, host: credentials.host, backend: backend,
-            onBytesReceived: onBytesReceived)
+        if bridgeMode.usesRemoteBridge {
+            let reply = try await remoteBridgeRoundTrip(
+                requestLine, session: credentials.session, onBytesReceived: onBytesReceived)
+            if Self.pongIndicatesFork(reply) {
+                bridgeMode.switchToApiBridge()
+                await requestChannels.resetCapability(session: credentials.session)
+            }
+            return reply
+        }
+        do {
+            return try await Self.perRequestRoundTrip(
+                requestLine, session: credentials.session, host: credentials.host, backend: backend,
+                onBytesReceived: onBytesReceived)
+        } catch TransportError.herdrIncompatible(_) {
+            bridgeMode.switchToRemoteBridge()
+            await requestChannels.markUnsupported(session: credentials.session)
+            return try await remoteBridgeRoundTrip(
+                requestLine, session: credentials.session, onBytesReceived: onBytesReceived)
+        }
     }
 
     /// The app returned to the foreground: every held request channel pings before
@@ -663,11 +832,39 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
     public nonisolated func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let host = credentials.host
+            let session = credentials.session
+            let bridgeMode = bridgeMode
+            let backend = backend
             let (stdin, stdinSink) = AsyncStream<ByteBuffer>.makeStream()
+            let (remoteStdin, remoteStdinSink) = AsyncStream<ByteBuffer>.makeStream()
             let reader = StreamLineReader(host: host, continuation: continuation, stdinSink: stdinSink)
+            let remoteReader = StreamLineReader(host: host, continuation: continuation, stdinSink: remoteStdinSink)
             let task = Task {
+                func runRemoteBridge() async {
+                    do {
+                        let command = Self.inputStreamBridgeCommand(session: session)
+                        remoteStdinSink.yield(ByteBuffer(string: requestLine + "\n"))
+                        try await backend.openStreamLink(command).run(stdin: remoteStdin) { chunk in
+                            remoteReader.receive(chunk)
+                        }
+                        try remoteReader.finish()
+                        continuation.finish()
+                    } catch is CancellationError {
+                        continuation.finish()
+                    } catch let failure as RemoteExitError {
+                        continuation.finish(throwing: remoteReader.failure ?? Self.classifyBridgeFailure(
+                            stderr: remoteReader.stderr, exitCode: failure.remoteExitCode, host: host))
+                    } catch {
+                        continuation.finish(throwing: remoteReader.failure ?? error)
+                    }
+                }
+
+                if bridgeMode.usesRemoteBridge {
+                    await runRemoteBridge()
+                    return
+                }
                 do {
-                    let command = try Self.bridgeCommand(for: requestLine, session: credentials.session)
+                    let command = try Self.bridgeCommand(for: requestLine, session: session)
                     try await backend.openStreamLink(command).run(stdin: stdin) { chunk in
                         reader.receive(chunk)
                     }
@@ -676,16 +873,21 @@ public actor CitadelTransport: HerdrTransport, MachineFederationTransport, Sessi
                 } catch is CancellationError {
                     continuation.finish()
                 } catch let failure as RemoteExitError {
-                    // Apply the same evidence-based classification as roundTrip;
-                    // a bare exit 2 is not proof the command is unsupported.
-                    continuation.finish(throwing: reader.failure ?? Self.classifyBridgeFailure(
-                        stderr: reader.stderr, exitCode: failure.remoteExitCode, host: host))
+                    let classified = reader.failure ?? Self.classifyBridgeFailure(
+                        stderr: reader.stderr, exitCode: failure.remoteExitCode, host: host)
+                    if case TransportError.herdrIncompatible(_) = classified, !reader.emittedAnyLine {
+                        bridgeMode.switchToRemoteBridge()
+                        await runRemoteBridge()
+                        return
+                    }
+                    continuation.finish(throwing: classified)
                 } catch {
                     continuation.finish(throwing: reader.failure ?? error)
                 }
             }
             continuation.onTermination = { _ in
                 stdinSink.finish()
+                remoteStdinSink.finish()
                 task.cancel()
             }
         }
@@ -1050,6 +1252,7 @@ final class StreamLineReader: @unchecked Sendable {
     private var lines = LineAccumulator()
     private var stderrText = ""
     private var failed: Error?
+    private var emitted = false
 
     init(host: String, continuation: AsyncThrowingStream<String, Error>.Continuation,
          stdinSink: AsyncStream<ByteBuffer>.Continuation) {
@@ -1060,6 +1263,7 @@ final class StreamLineReader: @unchecked Sendable {
 
     var failure: Error? { lock.withLock { failed } }
     var stderr: String { lock.withLock { stderrText } }
+    var emittedAnyLine: Bool { lock.withLock { emitted } }
 
     func receive(_ chunk: ExecCommandOutput) {
         lock.withLock {
@@ -1088,7 +1292,36 @@ final class StreamLineReader: @unchecked Sendable {
             stdinSink.finish()
             return
         }
+        emitted = true
         continuation.yield(line)
+    }
+}
+
+/// Thread-safe bridge mode shared by a `CitadelTransport` and its `forSession` siblings.
+private final class BridgeModeState: @unchecked Sendable {
+    private let lock = NSLock()
+    private let host: String
+    private let store: RemoteBridgeHostStore
+    private var remoteBridge: Bool
+
+    init(host: String, store: RemoteBridgeHostStore) {
+        self.host = host
+        self.store = store
+        self.remoteBridge = store.usesRemoteBridge(host: host)
+    }
+
+    var usesRemoteBridge: Bool {
+        lock.withLock { remoteBridge }
+    }
+
+    func switchToRemoteBridge() {
+        lock.withLock { remoteBridge = true }
+        store.markRemoteBridge(host: host)
+    }
+
+    func switchToApiBridge() {
+        lock.withLock { remoteBridge = false }
+        store.clearRemoteBridge(host: host)
     }
 }
 
