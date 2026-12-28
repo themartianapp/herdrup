@@ -155,7 +155,7 @@ class Trains(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def pull(self, number, name, text):
-        """A draft pull request changing one file from the first main."""
+        """A draft pull request changing one file from the batch base."""
         self.git("switch", "-q", "--detach", self.root)
         head = self.commit(name, text)
         # Forced: a test may make the same pull request again, one second later.
@@ -256,6 +256,7 @@ class Trains(unittest.TestCase):
 
     def landing(self, *members):
         """step --land of a new green batch holding pull requests that change these files."""
+        self.root = self.git("rev-parse", "origin/main")
         self.train = FakeGitHub([FULL])
         self.train.open([self.pull(n, f, t.fresh_name()) for n, f in enumerate(members, 1)], t.fresh_name())
         number = len(members) + 1
@@ -268,7 +269,6 @@ class Trains(unittest.TestCase):
         result = step()
         self.assertEqual((result["state"], result["main_ahead"], result["overlap"]), ("landed", 1, []))
         for number, name in enumerate(("a", "project.yml", ".macserve.json", "Tools/ci/x", "Vendor/V/Package.swift")):
-            self.root = self.git("rev-parse", "origin/main")
             step = self.landing("a", "b")
             self.main_gains(name, f"main{number}")
             result = step()
@@ -281,14 +281,20 @@ class Trains(unittest.TestCase):
         self.main_gains("other", "1")
         self.assertEqual(step()["overlap"], ["project.yml"])
 
-    def test_swift_and_build_settings_can_land_over_relay_changes(self):
-        for name in ("project.yml", ".macserve.json", "Package.swift"):
-            self.root = self.git("rev-parse", "origin/main")
-            step = self.landing(name, "App/AccountLoginSheet.swift")
-            self.main_gains("GuestRelay/src/x", name)
-            self.main_gains("docs/x.md", name)
-            result = step()
-            self.assertEqual((result["state"], result["overlap"]), ("landed", []), name)
+    def test_swift_and_simulator_shards_can_land_over_relay_changes(self):
+        step = self.landing(".macserve.json", "App/AccountLoginSheet.swift")
+        self.main_gains("GuestRelay/src/x", "relay")
+        self.main_gains("docs/x.md", "docs")
+        result = step()
+        self.assertEqual((result["state"], result["overlap"]), ("landed", []))
+
+    def test_a_manifest_can_make_a_non_ui_file_an_input(self):
+        for name in ("Package.swift", "project.yml", "Vendor/V/Package.swift",
+                     ".github/actions/verify/Package.swift", "Tools/ci/Package.swift"):
+            with self.subTest(name=name):
+                step = self.landing(".macserve.json", name, "App/Example.swift")
+                self.main_gains("LICENSE", name)
+                self.assertEqual(step()["state"], "stale")
 
     def test_linux_check_inputs_still_invalidate_a_shared_build(self):
         for ours, theirs in (
@@ -298,7 +304,6 @@ class Trains(unittest.TestCase):
             (("GuestRelay/src/z",), "GuestRelay/src/z"),
             (("a",), ".github/workflows/y.yml"),
         ):
-            self.root = self.git("rev-parse", "origin/main")
             step = self.landing(*ours)
             self.main_gains(theirs, "main")
             self.assertEqual(step()["state"], "stale", (ours, theirs))

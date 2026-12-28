@@ -19,8 +19,8 @@ commits are its only record of who is in it: `step` reads the members back from 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
 closed, went red or was withdrawn, or main has since changed a file the batch changes or one
-that affects everything: close its pull request, then start again). Only a Swift and build-settings
-batch may cross unrelated non-app changes with a shared app file. `main_ahead` counts the commits on main that the batch was
+that affects everything: close its pull request, then start again). A change to simulator shards
+with Swift sources may cross unrelated non-app changes. `main_ahead` counts the commits on main that the batch was
 not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
@@ -39,9 +39,8 @@ from ci_scope import BUILD_DIRS, is_no_ui_path
 REPO = "themartianapp/herdrup"
 READY = "ci/batch"
 PREFIX = "train/"
-GLOBAL_CI = (".github/", "Tools/ci/")
 SIMULATOR_CONFIG = ".macserve.json"
-ALONE = GLOBAL_CI + (SIMULATOR_CONFIG,)
+ALONE = (".github/", SIMULATOR_CONFIG, "Tools/ci/")
 # With ALONE, what can affect everything: never separate from another change.
 SHARED = re.compile(r"^(project\.yml|(.*/)?Package\.(swift|resolved))$")
 VERSION = re.compile(r"^[+-]\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\b", re.M)
@@ -167,19 +166,19 @@ def verdict(checks, required):
 
 def overlap(head, main):
     """Files that make `head` untested on top of `main`: changed on both sides since they parted,
-    or on either side and shared by everything. A shared file of the app build in `head` stays
-    tested when main gained only files that build never reads (the relay, docs)."""
+    or on either side and shared by everything. Simulator shards stay tested over changes
+    that skip the simulator, provided the batch cannot change the app's build inputs."""
     ours, theirs = changed(main, head), changed(head, main)
     if not theirs:
         return []
     shared = {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)}
-    # Skipping the simulator does not imply independence of Linux checks. For example,
-    # Tools/ci runs the crash tools' tests and GuestRelay lints the app's Mermaid files.
-    # Only relax the app-build barrier for a train of Swift and its build settings.
-    if shared and not shared & theirs and all(is_no_ui_path(f) for f in theirs):
-        if all(f == SIMULATOR_CONFIG or SHARED.match(f)
-               or (f.startswith(BUILD_DIRS) and f.endswith(".swift")) for f in ours):
-            return sorted(ours & theirs)
+    # A project or package manifest can make a previously unrelated path a build input.
+    # A simulator shard change cannot. Keep the barrier for any other shared file.
+    if (shared == {SIMULATOR_CONFIG} and SIMULATOR_CONFIG in ours
+            and all(is_no_ui_path(f) for f in theirs)
+            and all(f == SIMULATOR_CONFIG or (f.startswith(BUILD_DIRS) and f.endswith(".swift"))
+                    for f in ours)):
+        return sorted(ours & theirs)
     return sorted(ours & theirs | shared)
 
 
