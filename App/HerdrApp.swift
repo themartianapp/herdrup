@@ -4063,7 +4063,7 @@ struct TerminalHomeView: View {
         }
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
         .task(id: scenePhase != .background) {
-            guard scenePhase != .background else { return }
+            guard !isDemo, scenePhase != .background else { return }
             await promptLog.readSavedMachines(client: client)
             await refreshPromptLog()
             // A failed capability ping is not a "no": the live loop's backstop asks again.
