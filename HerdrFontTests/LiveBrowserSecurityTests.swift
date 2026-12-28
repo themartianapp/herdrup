@@ -16,96 +16,6 @@ import XCTest
 @MainActor
 final class LiveBrowserSecurityTests: XCTestCase {
 
-    // MARK: - Loopback TCP Sink Server (same contract as Step 3 `InteractivePageSandboxTests`)
-
-    private final class LoopbackSinkServer: @unchecked Sendable {
-        private let listener: NWListener
-        private let queue = DispatchQueue(label: "herdr.test.livebrowser.sink")
-        private let lock = NSLock()
-        private var recordedHits: [String] = []
-        private var connections: [NWConnection] = []
-        let port: UInt16
-
-        init() throws {
-            let params = NWParameters.tcp
-            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-            let listener = try NWListener(using: params)
-            self.listener = listener
-
-            let ready = DispatchSemaphore(value: 0)
-            var startError: Error?
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    ready.signal()
-                case .failed(let err):
-                    startError = err
-                    ready.signal()
-                default:
-                    break
-                }
-            }
-
-            let box = UncheckedBox(self)
-            listener.newConnectionHandler = { conn in
-                box.value.handle(conn)
-            }
-            listener.start(queue: queue)
-            guard ready.wait(timeout: .now() + 5) == .success else {
-                listener.cancel()
-                throw NSError(domain: "LoopbackSinkServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "sink listener timed out"])
-            }
-            if let startError {
-                listener.cancel()
-                throw startError
-            }
-            guard let boundPort = listener.port?.rawValue, boundPort > 0 else {
-                listener.cancel()
-                throw NSError(domain: "LoopbackSinkServer", code: 2, userInfo: [NSLocalizedDescriptionKey: "sink bound port missing"])
-            }
-            self.port = boundPort
-        }
-
-        var hits: [String] {
-            lock.withLock { recordedHits }
-        }
-
-        func resetHits() {
-            lock.withLock { recordedHits.removeAll() }
-        }
-
-        func stop() {
-            listener.cancel()
-            let conns = lock.withLock { () -> [NWConnection] in
-                let c = connections
-                connections.removeAll()
-                return c
-            }
-            for c in conns { c.cancel() }
-        }
-
-        private func handle(_ conn: NWConnection) {
-            lock.withLock { connections.append(conn) }
-            conn.start(queue: queue)
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-                let firstLine: String
-                if let data, let text = String(data: data, encoding: .utf8) {
-                    firstLine = text.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? "TCP:\(data.count)B"
-                } else {
-                    firstLine = "TCP:\(data?.count ?? 0)B"
-                }
-                self?.lock.withLock { self?.recordedHits.append(firstLine) }
-                let reply = Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nOK".utf8)
-                conn.send(content: reply, completion: .contentProcessed { _ in conn.cancel() })
-            }
-        }
-    }
-
-    private struct UncheckedBox<T>: @unchecked Sendable {
-        let value: T
-        init(_ value: T) { self.value = value }
-    }
-
     /// Serves static HTML or a redirect over `site.http.stream`.
     private final class MockSiteProxyClient: SiteProxyClient {
         let htmlByPath: [String: String]
@@ -241,7 +151,7 @@ final class LiveBrowserSecurityTests: XCTestCase {
     /// `03-network-exfil.html` and `04-navigation-escape.html`. Without this proof, a zero-hit
     /// result in later tests would not be meaningful.
     func testSinkIsReachableWhenProtectionIsOff() async throws {
-        let sink = try LoopbackSinkServer()
+        let sink = try LoopbackSinkServer(protocolKind: .tcp)
         defer { sink.stop() }
 
         let config = WKWebViewConfiguration()
@@ -316,7 +226,7 @@ final class LiveBrowserSecurityTests: XCTestCase {
     // MARK: - 4. Attack #4 & #8: Pinned Loopback Blocks External Main-Frame Navigation & `file://`
 
     func testPinnedLoopbackBlocksExternalNavigationAndFileScheme() async throws {
-        let sink = try LoopbackSinkServer()
+        let sink = try LoopbackSinkServer(protocolKind: .tcp)
         defer { sink.stop() }
 
         let controller = LiveBrowserWebViewController()

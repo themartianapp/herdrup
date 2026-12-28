@@ -1,6 +1,5 @@
 import Foundation
 import HerdrKit
-import Network
 import SwiftUI
 import UIKit
 import WebKit
@@ -15,119 +14,6 @@ import XCTest
 /// asserts zero hits and zero leaks when protections are switched on.
 @MainActor
 final class InteractivePageSandboxTests: XCTestCase {
-
-    // MARK: - In-process Loopback Sink Servers (TCP for HTTP/WS, UDP for STUN)
-
-    private final class LoopbackSinkServer: @unchecked Sendable {
-        private let listener: NWListener
-        private let queue = DispatchQueue(label: "herdr.test.sink")
-        private let lock = NSLock()
-        private var recordedHits: [String] = []
-        private var connections: [NWConnection] = []
-        let port: UInt16
-
-        init(protocolKind: ProtocolKind) throws {
-            let params: NWParameters = (protocolKind == .tcp) ? .tcp : .udp
-            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-            let listener = try NWListener(using: params)
-            self.listener = listener
-
-            let ready = DispatchSemaphore(value: 0)
-            var startError: Error?
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    ready.signal()
-                case .failed(let err):
-                    startError = err
-                    ready.signal()
-                default:
-                    break
-                }
-            }
-
-            let box = UncheckedBox(self)
-            listener.newConnectionHandler = { conn in
-                box.value.handle(conn, protocolKind: protocolKind)
-            }
-            listener.start(queue: queue)
-            guard ready.wait(timeout: .now() + 5) == .success else {
-                listener.cancel()
-                throw NSError(domain: "LoopbackSinkServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "sink listener timed out"])
-            }
-            if let startError {
-                listener.cancel()
-                throw startError
-            }
-            guard let boundPort = listener.port?.rawValue, boundPort > 0 else {
-                listener.cancel()
-                throw NSError(domain: "LoopbackSinkServer", code: 2, userInfo: [NSLocalizedDescriptionKey: "sink bound port missing"])
-            }
-            self.port = boundPort
-        }
-
-        enum ProtocolKind { case tcp, udp }
-
-        var hits: [String] {
-            lock.lock()
-            defer { lock.unlock() }
-            return recordedHits
-        }
-
-        func resetHits() {
-            lock.lock()
-            recordedHits.removeAll()
-            lock.unlock()
-        }
-
-        func stop() {
-            listener.cancel()
-            lock.lock()
-            let conns = connections
-            connections.removeAll()
-            lock.unlock()
-            for conn in conns { conn.cancel() }
-        }
-
-        private func record(_ entry: String) {
-            lock.lock()
-            recordedHits.append(entry)
-            lock.unlock()
-        }
-
-        private func handle(_ conn: NWConnection, protocolKind: ProtocolKind) {
-            lock.lock()
-            connections.append(conn)
-            lock.unlock()
-
-            conn.start(queue: queue)
-            if protocolKind == .udp {
-                conn.receiveMessage { [weak self] data, _, _, _ in
-                    self?.record("UDP:\(data?.count ?? 0)B")
-                    conn.cancel()
-                }
-            } else {
-                conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-                    let firstLine: String
-                    if let data, let text = String(data: data, encoding: .utf8) {
-                        firstLine = text.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? "TCP:\(data.count)B"
-                    } else {
-                        firstLine = "TCP:\(data?.count ?? 0)B"
-                    }
-                    self?.record(firstLine)
-                    let reply = Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nOK".utf8)
-                    conn.send(content: reply, completion: .contentProcessed { _ in
-                        conn.cancel()
-                    })
-                }
-            }
-        }
-    }
-
-    private struct UncheckedBox<T>: @unchecked Sendable {
-        let value: T
-        init(_ value: T) { self.value = value }
-    }
 
     // MARK: - Fixture Staging & Host Harness
 
