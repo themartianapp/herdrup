@@ -58,9 +58,7 @@ struct VoiceIslandHUD: View {
                 .transition(appearTransition)
             }
         }
-        // On a phone with an island the open card covers the status bar's row (its header sits
-        // level with the island), as a system island does; the waiting pill fits between the clock
-        // and the icons. On iPad, Mac and Home-button phones the card floats below the bar.
+        // The waiting pill fits beside the clock. DynamicIslandGeometry decides for the open card.
         .statusBarHidden(Self.openCardHidesStatusBar && (content.map { !isCompact($0) } ?? false))
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: content?.step)
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: opened)
