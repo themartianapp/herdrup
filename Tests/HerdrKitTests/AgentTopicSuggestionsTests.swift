@@ -2,6 +2,40 @@ import Foundation
 import XCTest
 @testable import HerdrKit
 
+/// herdrup#970: when a Start or Not now yields to the server's list.
+final class SettledTopicSuggestionsTests: XCTestCase {
+    private let tapped = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func settledOnce() -> SettledTopicSuggestions {
+        var settled = SettledTopicSuggestions()
+        settled.settle("sg-scroll", at: tapped)
+        return settled
+    }
+
+    /// herdr answers its kept list right after a topic change; it still has the old suggestion.
+    func testAStaleListAskedForAfterTheTapReopensNothing() {
+        var settled = settledOnce()
+        XCTAssertEqual(settled.reopen(listedOpen: ["sg-scroll"], stale: true, requestedAt: tapped + 1), [])
+        XCTAssertTrue(settled.contains("sg-scroll"))
+        // The fresh list that follows without it, then one after a failed start.
+        XCTAssertEqual(settled.reopen(listedOpen: [], stale: false, requestedAt: tapped + 2), [])
+        XCTAssertEqual(settled.reopen(listedOpen: ["sg-scroll"], stale: false, requestedAt: tapped + 60), ["sg-scroll"])
+        XCTAssertFalse(settled.contains("sg-scroll"))
+    }
+
+    func testAListAskedForBeforeTheTapReopensNothing() {
+        var settled = settledOnce()
+        XCTAssertEqual(settled.reopen(listedOpen: ["sg-scroll"], stale: false, requestedAt: tapped - 1), [])
+        XCTAssertTrue(settled.contains("sg-scroll"))
+    }
+
+    func testAFreshListReopensOnlyWhatWasSettled() {
+        var settled = settledOnce()
+        XCTAssertEqual(settled.reopen(listedOpen: ["sg-ci", "sg-scroll"], stale: false, requestedAt: tapped + 1),
+                       ["sg-scroll"])
+    }
+}
+
 /// The Topics switch (`agent_topics_switch`, `agent.topics.set_enabled`, `topics_enabled`), topic
 /// suggestions and Organise (`agent_topic_suggestions`, `agent.topics.accept_suggestion` /
 /// `dismiss_suggestion` / `organise`, `suggestions` on the list, `topic_suggestion` entries).

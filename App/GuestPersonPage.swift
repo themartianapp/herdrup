@@ -196,15 +196,15 @@ struct GuestPersonPage: View {
                     deviceRow(device, item: item)
                 }
             }
-            footnote(person.accountBound
-                     ? "A device is added when \(person.name) signs in to HerdrUp there and opens a share. It shows here and in the activity log."
-                     : "\(person.name) accepted on this device only. Another device needs a new invite.")
+            if !person.accountBound {
+                footnote("Single device only; others need a new invite.")
+            }
             Button("Remove \(person.name)") { confirming = .person }
                 .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                 .disabled(working)
                 .padding(.horizontal, 16).padding(.top, 24)
                 .accessibilityIdentifier("guest-person-remove")
-            Text(removalLine(person))
+            Text("Removes all of \(person.name)'s access on \(item.machine.label).")
                 .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 .padding(.horizontal, 24).padding(.top, 10)
@@ -437,16 +437,6 @@ struct GuestPersonPage: View {
             .font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 18).padding(.top, 8)
-    }
-
-    /// What "Remove <name>" takes away, under the button.
-    private func removalLine(_ person: GuestPerson) -> String {
-        let agents = GuestPeopleText.agentList(person)
-        if person.accountBound, person.devices.count > 1 {
-            return "Removes \(agents) from all \(person.devices.count) devices at once."
-        }
-        let device = person.devices.first.map(GuestPeopleText.deviceName) ?? "device"
-        return "Removes \(agents) from \(person.name)'s \(device)."
     }
 
     private func title(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {

@@ -683,6 +683,29 @@ public struct TopicsOrganiseWait: Sendable, Equatable {
     }
 }
 
+/// The suggestions this reader started or set aside. Each stays settled until the server lists
+/// it open again: a topic that failed to start puts its suggestion back.
+public struct SettledTopicSuggestions: Sendable, Equatable {
+    /// When each was settled: after its call returned.
+    private var settledAt: [String: Date] = [:]
+
+    public init() {}
+
+    public mutating func settle(_ id: String, at now: Date) { settledAt[id] = now }
+
+    public func contains(_ id: String) -> Bool { settledAt[id] != nil }
+
+    /// Takes one list answer, asked for at `requestedAt`, and returns the settled suggestions it
+    /// puts back to open. A stale list is herdr's last one and may predate the Start or Not now,
+    /// so what it still lists open says nothing (herdrup#970).
+    public mutating func reopen(listedOpen ids: [String], stale: Bool, requestedAt: Date) -> [String] {
+        guard !stale else { return [] }
+        let reopened = ids.filter { id in settledAt[id].map { $0 < requestedAt } ?? false }
+        for id in reopened { settledAt[id] = nil }
+        return reopened
+    }
+}
+
 /// The topics list's refresh rounds. Refreshes that arrive while a list call is in flight
 /// coalesce into one more round. `waitUntilListed` is for a caller that needs something in the
 /// list as it is now, such as a suggestion's Start opening the topic it just started

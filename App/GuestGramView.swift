@@ -711,16 +711,7 @@ struct GuestGramConversation: View {
     }
 
     private var emptyText: String {
-        switch selection {
-        case .all:
-            return "What the agents shared with you send from now on shows here, with its files."
-        case .grant(let id):
-            let access = inbox.access(id)
-            if let access, access.isFolder {
-                return "What agents in \(access.displayTitle) send \(access.ownerName) from now on shows here, with its files."
-            }
-            return "What \(access?.agentName ?? "this agent") sends \(access?.ownerName ?? "its owner") from now on shows here, with its files."
-        }
+        "New Gram messages and files appear here."
     }
 
     private func notice(_ text: String, id: String) -> some View {

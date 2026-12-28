@@ -755,6 +755,37 @@ public struct PromptLogPopoverState: Equatable, Sendable {
     }
 }
 
+/// Whether each machine answered its last `prompt_log.list`, by alias (`""` for the connected
+/// herdr), so prompt history says it has no prompts only once every machine answered.
+public struct PromptLogReads: Equatable, Sendable {
+    private var answered: [String: Bool] = [:]
+
+    public init() {}
+
+    /// `answered` is false when the read failed. A machine without prompt history answered too.
+    public mutating func record(alias: String?, answered: Bool) {
+        self.answered[alias ?? ""] = answered
+    }
+
+    /// Forgets removed machines, so one added again is not read yet.
+    public mutating func prune(keepingAliases active: Set<String>) {
+        answered = answered.filter { $0.key.isEmpty || active.contains($0.key) }
+    }
+
+    /// Names the machines whose last read failed; nil when there are none.
+    public func failureNote(for machines: [GuestMachine]) -> String? {
+        let failed = machines.filter { answered[$0.alias ?? ""] == false }
+        guard !failed.isEmpty else { return nil }
+        return "Couldn't load prompts: " + failed.map(\.label).joined(separator: ", ")
+    }
+
+    /// What prompt history says when it has no prompt to list.
+    public func emptyText(for machines: [GuestMachine]) -> String {
+        if let note = failureNote(for: machines) { return note }
+        return machines.allSatisfy { answered[$0.alias ?? ""] == true } ? "No recent prompts" : "Loading…"
+    }
+}
+
 /// Tracks federated peers that answered `unsupported` / unknown method for `prompt_log.list` so
 /// ambient and event-driven refreshes skip them until `reprobeInterval` elapses, a peer's live
 /// reachability changes, the peer leaves and rejoins, or an explicit sheet open forces a re-probe.

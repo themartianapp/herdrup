@@ -212,10 +212,12 @@ final class TopicsModel: ObservableObject {
     /// Why the newest list call failed, for discovery; nil after one succeeds.
     private var lastListError: Error?
 
-    /// Every list answer's open suggestions, with when it was asked for (the page's Inbox
-    /// chat). Called for each answer, changed or not, so a suggestion that went back to open
-    /// after a Start is seen even when the list looks the same as before.
-    var onListed: (@MainActor ([AgentTopicSuggestion], Date) -> Void)?
+    /// Every list answer's open suggestions, with whether it is stale and when it was asked for
+    /// (the page's Inbox chat). Called for each answer, changed or not, so a suggestion that went
+    /// back to open after a Start is seen even when the list looks the same as before.
+    var onListed: (@MainActor ([AgentTopicSuggestion], _ stale: Bool, _ requestedAt: Date) -> Void)?
+    /// The proposals created or set aside in the topics list.
+    private var settled = SettledTopicSuggestions()
     /// A topic a Start opened ended before its first turn while the reader was on it
     /// (`start_failed`, or gone from a list): the page goes back to the Inbox, where the
     /// suggestion shows open again.
@@ -245,15 +247,17 @@ final class TopicsModel: ObservableObject {
                 leaveFailedStart(ended)
             }
             if !list.agent.isEmpty, list.agent != agentName { agentName = list.agent }
-            let open = list.suggestions ?? []
-            if outcome == .applied || !open.isEmpty {
+            let listed = list.suggestions ?? []
+            _ = settled.reopen(listedOpen: listed.map(\.id), stale: list.stale, requestedAt: requestedAt)
+            let open = listed.filter { !settled.contains($0.id) }
+            if outcome == .applied || !listed.isEmpty {
                 // New proposals arrived: Organise has answered.
                 if organiseWait.end(open: open.map(\.id), now: Date()) { finishOrganise() }
                 if open != suggestions {
                     suggestions = open
                     unticked.formIntersection(open.map(\.id))
                 }
-                onListed?(open, requestedAt)
+                onListed?(open, list.stale, requestedAt)
                 let served = list.suggestions != nil ? await client.advertisesTopicSuggestions() : false
                 if suggestionsServed != served { suggestionsServed = served }
             }
@@ -563,13 +567,16 @@ final class TopicsModel: ObservableObject {
                     try await client.agentTopicsDismissSuggestion(target: target, suggestionID: suggestion.id)
                 }
             } catch AgentTopicsError.alreadyAccepted, AgentTopicsError.suggestionNotFound {
-                continue   // someone else got there first
+                // someone else got there first
             } catch is CancellationError {
                 return nil
             } catch {
                 failure = failure ?? Self.describe(error)
+                continue
             }
+            settled.settle(suggestion.id, at: Date())
         }
+        suggestions.removeAll { settled.contains($0.id) }
         unticked = []
         await refresh(client: client)
         return failure
@@ -793,6 +800,7 @@ struct TopicsPane: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background { columnShortcut }
+        .overlay(alignment: .topLeading) { subscribersProbe }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topics-view")
         .task(id: isActive && live) {
@@ -803,6 +811,32 @@ struct TopicsPane: View {
                 await model.refresh(client: client)
             }
         }
+    }
+
+    #if DEBUG
+    @State private var subscribers = 0
+    #endif
+
+    /// For the UI tests (DEBUG, topics mock): `topics-subscribers`, how many
+    /// `agent.topics.changed` streams the page holds open, as a LABEL.
+    @ViewBuilder
+    private var subscribersProbe: some View {
+        #if DEBUG
+        if TopicsMock.startFailsAfter != nil {
+            Color.clear
+                .frame(width: 1, height: 1)
+                .accessibilityElement()
+                .accessibilityIdentifier("topics-subscribers")
+                .accessibilityLabel("\(subscribers)")
+                .allowsHitTesting(false)
+                .task {
+                    while !Task.isCancelled {
+                        subscribers = TopicsMock.owner.subscriberCount
+                        try? await Task.sleep(for: .milliseconds(300))
+                    }
+                }
+        }
+        #endif
     }
 
     /// iPad: the list and its hairline, `columnWidth` + 1 wide.
@@ -855,8 +889,7 @@ struct TopicsPane: View {
                 .frame(height: 48).padding(.horizontal, 16)
                 .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
             }
-            Text(model.topics.isEmpty ? "Start a topic to give the agent a new line of work."
-                                      : "Choose a topic.")
+            Text(model.topics.isEmpty ? "No topics yet." : "Choose a topic.")
                 .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center).padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1046,7 +1079,7 @@ private struct TopicsList: View {
                         }
                     }
                     if model.showsEmptyState {
-                        Text("No topics yet. A topic is a lasting line of work with its own conversation.")
+                        Text("No topics yet.")
                             .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                             .padding(.horizontal, 10).padding(.top, 16)
                             .accessibilityIdentifier("topics-empty")
@@ -1181,8 +1214,10 @@ private struct TopicsList: View {
         return Button(action: onOpenInbox) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Inbox").font(Typography.app(metrics.rowTitle, .semibold)).foregroundStyle(Palette.text)
-                Text(inboxPreview?.isEmpty == false ? inboxPreview! : "The agent's own conversation")
-                    .font(Typography.app(metrics.rowLine)).foregroundStyle(Palette.textDim).lineLimit(1)
+                if let preview = inboxPreview, !preview.isEmpty {
+                    Text(preview)
+                        .font(Typography.app(metrics.rowLine)).foregroundStyle(Palette.textDim).lineLimit(1)
+                }
             }
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1376,7 +1411,7 @@ extension TopicsList {
     }
 }
 
-/// "About topics": what a topic is, the Inbox, starting, parallel work and closing.
+/// "About topics": what a topic is, the Inbox, parallel work and closing.
 private struct AboutTopicsView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -1386,8 +1421,6 @@ private struct AboutTopicsView: View {
          "Topics are separate conversations with the same agent, one per subject (for example \"Q4 board pack\"). Each keeps its own history, so subjects don't mix."],
         ["The Inbox",
          "The Inbox is the agent's main conversation. Messages from outside (other agents, Gram, reviews) arrive there. Replies to something a topic started go back to that topic."],
-        ["Starting a topic",
-         "Tap New topic and give it a title and a first message. Topics are not created automatically. The short summary under each topic is written automatically after each reply."],
         ["Working in parallel",
          "Several topics can work at the same time. A topic can look at another topic's conversation, and the Inbox knows what every topic is doing."],
         ["Closing",
@@ -1636,7 +1669,6 @@ private struct TopicChat: View {
                 ComposerDraftScope {
                     ChatListenComposerSwap(
                         enabled: isActive,
-                        hasDraft: !draft.reply.isEmpty,
                         cardInsets: Self.composerInsets,
                         onShow: { focused = false },
                         onOpenVoiceSettings: onOpenVoiceSettings

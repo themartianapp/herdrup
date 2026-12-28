@@ -385,7 +385,7 @@ final class ChatModel {
         if let transcriptError = error as? AgentTranscriptError {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
-            case .unavailable: return "This agent's session file can't be read right now."
+            case .unavailable: return "The agent's conversation can't be read right now."
             default: break
             }
         }
@@ -412,7 +412,7 @@ final class ChatModel {
                 answersRefused = true
             case "selection_mismatch":
                 answerProblem = ChatAnswerProblem(
-                    askID: askID, message: "omp's options changed. Check the question in the Terminal.",
+                    askID: askID, message: "The options changed. Check the question in the Terminal.",
                     offersTerminal: true)
             default:
                 answerProblem = ChatAnswerProblem(
@@ -723,18 +723,16 @@ final class ChatModel {
     /// the Inbox's turn ends and then replaces it (same id).
     @ObservationIgnored private var listedSuggestions: [AgentTopicSuggestion] = []
 
-    /// One `agent.topics.list` answer, asked for at `requestedAt`. A list asked for after this
-    /// reader's Start or Not now went through is the server's word: a suggestion it lists open
-    /// is open again (an accepted topic that failed to start goes back to open), and the local
-    /// line yields to the card.
-    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], requestedAt: Date) {
+    /// One `agent.topics.list` answer, asked for at `requestedAt`. A fresh list asked for after
+    /// this reader's Start or Not now went through is the server's word: a suggestion it lists
+    /// open is open again (an accepted topic that failed to start goes back to open), and the
+    /// local line yields to the card.
+    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], stale: Bool, requestedAt: Date) {
         guard answersQuestions else { return }
         var changed = suggestions != listedSuggestions
         listedSuggestions = suggestions
-        for suggestion in suggestions {
-            guard let at = settledAt[suggestion.id], at < requestedAt else { continue }
-            settledSuggestions[suggestion.id] = nil
-            settledAt[suggestion.id] = nil
+        for id in settled.reopen(listedOpen: suggestions.map(\.id), stale: stale, requestedAt: requestedAt) {
+            settledSuggestions[id] = nil
             changed = true
         }
         if changed { rebuildRows() }
@@ -757,8 +755,8 @@ final class ChatModel {
     /// transcript's entry (same id) replaces each when it arrives. Not tracked: a change
     /// rebuilds `rows`, which the chat draws (herdrup#790).
     @ObservationIgnored private var settledSuggestions: [String: TranscriptTopicSuggestion] = [:]
-    /// When each local line was recorded: after its call returned.
-    @ObservationIgnored private var settledAt: [String: Date] = [:]
+    /// Which of them the list has not put back to open.
+    @ObservationIgnored private var settled = SettledTopicSuggestions()
 
     private func settleLocally(_ id: String, state: TopicSuggestionState, topicID: String?) {
         let known = listedSuggestions.first { $0.id == id }.map {
@@ -771,7 +769,7 @@ final class ChatModel {
         settledSuggestions[id] = TranscriptTopicSuggestion(title: known.title, reason: known.reason,
                                                            messageIDs: known.messageIDs, state: state,
                                                            topicID: topicID, by: "owner")
-        settledAt[id] = Date()
+        settled.settle(id, at: Date())
         rebuildRows()
     }
 
@@ -828,7 +826,7 @@ final class ChatModel {
             case .unavailable:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
-                assign(\.failure, "This agent's session file can't be read right now.")
+                assign(\.failure, "The agent's conversation can't be read right now.")
             case .cursorExpired:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
@@ -5669,7 +5667,6 @@ enum ChatDay {
 /// pane does not re-evaluate on every progress tick; the player observes the rest.
 struct ChatListenComposerSwap<Composer: View>: View {
     private let enabled: Bool
-    private let hasDraft: Bool
     private let cardInsets: EdgeInsets
     private let onShow: () -> Void
     private let onOpenVoiceSettings: (() -> Void)?
@@ -5678,11 +5675,10 @@ struct ChatListenComposerSwap<Composer: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cardHeight: CGFloat = 0
 
-    init(enabled: Bool, hasDraft: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
+    init(enabled: Bool, cardInsets: EdgeInsets, onShow: @escaping () -> Void,
          onOpenVoiceSettings: (() -> Void)? = nil,
          @ViewBuilder composer: () -> Composer) {
         self.enabled = enabled
-        self.hasDraft = hasDraft
         self.cardInsets = cardInsets
         self.onShow = onShow
         self.onOpenVoiceSettings = onOpenVoiceSettings
@@ -5698,19 +5694,10 @@ struct ChatListenComposerSwap<Composer: View>: View {
             .accessibilityHidden(playing)
             .overlay(alignment: .bottom) {
                 if playing {
-                    VStack(spacing: DesignTokens.Space.stackTight) {
-                        if hasDraft {
-                            Text("Draft kept · tap × to keep typing")
-                                .font(Typography.app(DesignTokens.Text.AccountLabel.size))
-                                .foregroundStyle(Palette.textFaint)
-                                .lineLimit(1)
-                                .accessibilityIdentifier("listen-draft-kept")
-                        }
-                        ChatListenPlayerBar(
-                            minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom),
-                            onOpenVoiceSettings: onOpenVoiceSettings
-                        )
-                    }
+                    ChatListenPlayerBar(
+                        minHeight: max(0, cardHeight - cardInsets.top - cardInsets.bottom),
+                        onOpenVoiceSettings: onOpenVoiceSettings
+                    )
                     .padding(cardInsets)
                     .transition(AppMotion.opacityTransition)
                 }

@@ -179,7 +179,7 @@ struct GuestShareSheet: View {
         guard case .folder(let folder, let visible) = shareTarget else { return nil }
         if visible.isEmpty {
             return folder.members.isEmpty
-                ? "Empty folder · agents you move into it will appear automatically."
+                ? "Empty folder. Added agents appear automatically."
                 : "No live agents in this folder now · they appear when they're running."
         }
         let preview = visible.prefix(4).joined(separator: ", ")
@@ -223,7 +223,7 @@ struct GuestShareSheet: View {
                     Text(isFolder ? "Share folder \(targetDisplayName)" : "Share \(targetDisplayName)")
                         .font(Typography.app(20, .bold)).foregroundStyle(Palette.text)
                     Text(isFolder
-                         ? "They see live agents in this folder on \(machineLabel). Access tracks folder membership automatically — no SSH, no other folders."
+                         ? "Live agents in this folder only; updates automatically."
                          : "They see only this agent on \(machineLabel). No SSH, no other agents.")
                         .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                         .multilineTextAlignment(.center)
@@ -286,7 +286,7 @@ struct GuestShareSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             GuestStyle.sectionLabel("YOUR NAME", top: 0)
             field(text: $ownerDraft, placeholder: "Jerry", identifier: "guest-owner-name")
-            Text("They'll see “Shared by \(GuestOwnerName.normalized(ownerDraft) ?? "you")”. You can change it in Settings → Shared access.")
+            Text("Shown as “Shared by \(GuestOwnerName.normalized(ownerDraft) ?? "you")”.")
                 .font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
                 .padding(.horizontal, 18).padding(.top, 6).padding(.bottom, 18)
         }
@@ -336,13 +336,11 @@ struct GuestShareSheet: View {
     /// a name. The rows state that rather than offer choices the daemon would not honour.
     private var accessCard: some View {
         GuestStyle.card {
-            accessRow(isFolder ? "Watch live terminals in this folder" : "Watch the live terminal",
-                      detail: isFolder ? "Follows agents added to or removed from \(targetDisplayName)" : nil,
-                      on: true)
+            accessRow(isFolder ? "Watch live terminals in this folder" : "Watch the live terminal", on: true)
             GuestStyle.divider
-            accessRow("Send messages and files", detail: "Through the composer, always labeled", on: true)
+            accessRow("Send messages and files", on: true)
             GuestStyle.divider
-            accessRow("Type into the terminal", detail: "Off: keystrokes can't carry a name", on: false)
+            accessRow("Type into the terminal", on: false)
             if isFolder {
                 GuestStyle.divider
                 expiryRow
@@ -358,7 +356,7 @@ struct GuestShareSheet: View {
                 Text("Invite expires in")
                     .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                     .foregroundStyle(Palette.text)
-                Text("Link works once before it expires")
+                Text("Works once.")
                     .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                     .foregroundStyle(Palette.textFaint)
             }
@@ -392,7 +390,7 @@ struct GuestShareSheet: View {
         .padding(.horizontal, DesignTokens.Space.screenInset).padding(.vertical, DesignTokens.Space.stackLarge)
     }
 
-    private func accessRow(_ title: String, detail: String?, on: Bool) -> some View {
+    private func accessRow(_ title: String, on: Bool) -> some View {
         HStack(spacing: 12) {
             ZStack {
                 if on {
@@ -404,13 +402,8 @@ struct GuestShareSheet: View {
                 }
             }
             .frame(width: 22, height: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(Typography.app(15, .semibold))
-                    .foregroundStyle(on ? Palette.text : Palette.textFaint)
-                if let detail {
-                    Text(detail).font(Typography.app(12.5)).foregroundStyle(Palette.textFaint)
-                }
-            }
+            Text(title).font(Typography.app(15, .semibold))
+                .foregroundStyle(on ? Palette.text : Palette.textFaint)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)

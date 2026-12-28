@@ -286,6 +286,7 @@ struct GuestPaneView: View {
     }
     /// iPhone, a topic open: the topic is its own screen, with its own "‹ Topics" and
     /// "Terminal" header, so the guest page's header, status row and tab strip step aside.
+    /// The status row comes back while the agent can't be reached: it says why the composer is off.
     private var topicFullScreen: Bool {
         sizeClass == .compact && showingTopics && topicsModel.topic(topicsModel.selectedTopicID) != nil
     }
@@ -304,6 +305,8 @@ struct GuestPaneView: View {
                     if showsGram || showsChat || showsTopics { tabStrip }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
+            } else if centerMessage != nil {
+                statusRow.padding(.top, 6).padding(.bottom, 8)
             }
             VStack(spacing: 0) {
                 ZStack(alignment: .bottom) {
@@ -342,10 +345,10 @@ struct GuestPaneView: View {
                         // Every list answer reaches the chat: the server's state wins over a local line.
                         .onAppear {
                             let chat = chatModel
-                            topicsModel.onListed = { open, requestedAt in
-                                chat.setListedSuggestions(open, requestedAt: requestedAt)
+                            topicsModel.onListed = { open, stale, requestedAt in
+                                chat.setListedSuggestions(open, stale: stale, requestedAt: requestedAt)
                             }
-                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
+                            chat.setListedSuggestions(topicsModel.suggestions, stale: true, requestedAt: .distantPast)
                             // A started topic that ended before its first turn (gone from the
                             // list: a guest has no events): back to the Inbox and its suggestion.
                             topicsModel.onStartFailed = { _ in
@@ -515,7 +518,7 @@ struct GuestPaneView: View {
                 await chatModel.refresh(client: client)
             }
         }
-        // A shared chat-capable agent opens where Settings' "omp agents open in" says (#735), once
+        // A shared chat-capable agent opens where Settings' "Agents open in" says (#735), once
         // per mount, as the owner's page opens from it; afterwards the guest's own pick stands. If
         // a temporary refusal hid Chat before the guest picked a tab, re-resolve the default on
         // recovery so Topics stays selected when it became available during the refusal (#881).
@@ -535,7 +538,7 @@ struct GuestPaneView: View {
                 tab = .terminal
             }
         }
-        // Settings' "omp agents open in" Topics opens the Topics tab once it exists, once per
+        // Settings' "Agents open in" Topics opens the Topics tab once it exists, once per
         // mount, like Chat above, unless the guest already picked a tab; without topics that
         // setting opens Chat.
         .onChange(of: showsTopics) { _, available in
@@ -1078,19 +1081,18 @@ struct GuestPaneView: View {
         .clipped()
     }
 
-    private var centerMessage: (icon: String, title: String, detail: String)? {
+    private var centerMessage: (icon: String, title: String, detail: String?)? {
         switch availability {
         case .paused:
             return ("pause.fill", "\(displayAccess.agentName) isn't running",
-                    "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript.")
+                    "Past messages and files stay in Chat.")
         case .removedFromFolder:
             let title = displayAccess.folderDeleted ? "Folder deleted" : "Removed from folder"
             let detail = folderRemovedReason
                 ?? "\(displayAccess.agentName) is no longer in folder \(displayAccess.displayTitle). Go back to see the remaining agents."
             return ("folder.badge.minus", title, detail)
         case .offline:
-            return ("wifi.slash", "\(displayAccess.machineLabel) is offline",
-                    "HerdrUp will reconnect when \(displayAccess.ownerName)'s machine is back online.")
+            return ("wifi.slash", "\(displayAccess.machineLabel) is offline", nil)
         case .lost:
             return ("lock.fill", "Your access to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) has ended",
                     "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) again.")
@@ -1135,7 +1137,6 @@ struct GuestPaneView: View {
                     ComposerDraftScope {
                         ChatListenComposerSwap(
                             enabled: showingChat,
-                            hasDraft: !reply.isEmpty,
                             cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
                             onShow: { replyFocused = false },
                             onOpenVoiceSettings: onOpenVoiceSettings
@@ -1901,7 +1902,7 @@ struct SharedByChip: View {
 private struct GuestCenterMessage: View {
     let icon: String
     let title: String
-    let detail: String
+    let detail: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1913,10 +1914,12 @@ private struct GuestCenterMessage: View {
                 .padding(.bottom, 12)
             Text(title)
                 .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-                .padding(.bottom, 6)
-            Text(detail)
-                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                .lineSpacing(5)
+                .padding(.bottom, detail == nil ? 0 : 6)
+            if let detail {
+                Text(detail)
+                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                    .lineSpacing(5)
+            }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

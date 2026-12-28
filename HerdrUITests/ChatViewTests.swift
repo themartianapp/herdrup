@@ -354,7 +354,7 @@ final class ChatViewTests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.exists(within: 10))
         settings.tap()
-        // Preferences › "omp agents open in" is an inline menu picker on the root list
+        // Preferences › "Agents open in" is an inline menu picker on the root list
         // (proposal B, #572): the iPhone root and the iPad sidebar alike.
         let picker = app.buttons["settings-omp-opens-in"]
         XCTAssertTrue(picker.exists(within: 6), "Settings should offer the omp default")
@@ -586,17 +586,32 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-directive-blocks")
     }
 
-    /// Older charts load above while the chat still glides and then come first in the query, so
-    /// the chart counts only once the scrolling has settled.
-    private func bringLineChartIntoView(_ chart: XCUIElement, in chat: XCUIElement) {
-        for _ in 0..<24 {
-            if chart.isHittableOnScreen {
-                chart.waitForSettledFrame()
-                if chart.isHittableOnScreen { return }
+    /// Brings the chart between the header and the composer. A chart under the header still counts
+    /// as hittable, but a hold there grabs the title bar: on iPad that drags the whole window, and
+    /// every later launch inherits it (j_d75eb299). Older charts load above while the chat still
+    /// glides and then come first in the query, so a place counts only once it has settled.
+    private func bringLineChartIntoView(_ chart: XCUIElement, in chat: XCUIElement, app: XCUIApplication) {
+        let header = app.descendants(matching: .any)["chat-switch"].firstMatch
+        let composer = app.descendants(matching: .any)["composer-card"].firstMatch
+        for _ in 0..<40 {
+            let top = (header.frameOnScreen?.maxY ?? chat.frame.minY + 120) + 8
+            let bottom = (composer.frameOnScreen?.minY ?? chat.frame.maxY) - 8
+            guard chart.exists else {
+                chat.swipeDown(velocity: .default)
+                continue
             }
-            chat.swipeDown(velocity: .default)
+            chart.waitForSettledFrame()
+            let frame = chart.frame
+            // Largest text: a chart taller than the free space has to start at its top.
+            let end = min(frame.maxY, frame.minY + (bottom - top) * 0.8)
+            if frame.minY >= top, end <= bottom, chart.isHittableOnScreen { return }
+            if frame.minY < top {
+                chat.swipeDown(velocity: top - frame.minY > 500 ? .default : .slow)
+            } else {
+                chat.swipeUp(velocity: .slow)
+            }
         }
-        XCTFail("line chart should come into view")
+        XCTFail("line chart should come into view between header and composer: \(chart.frame)")
     }
 
     /// `HERDR_MOCK_CHAT_VISUALS=1`: renders `:::chart` (line, bars, ranking, parts, change,
@@ -611,7 +626,7 @@ final class ChatViewTests: XCTestCase {
 
         let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
         XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
-        bringLineChartIntoView(lineChart, in: chat)
+        bringLineChartIntoView(lineChart, in: chat, app: app)
         XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
                                  "line chart fits the column: \(lineChart.frame) in \(chat.frame)")
 
@@ -624,6 +639,7 @@ final class ChatViewTests: XCTestCase {
         lineChart.tap()
 
         // Holding a chart and dragging reads its values; the chat must not scroll meanwhile.
+        bringLineChartIntoView(lineChart, in: chat, app: app)
         let held = lineChart.frame
         lineChart.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
             .press(forDuration: 0.6, thenDragTo:
@@ -694,7 +710,7 @@ final class ChatViewTests: XCTestCase {
         let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
         XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
         // Every one of these swipes starts on a chart once the first chart is on screen.
-        bringLineChartIntoView(lineChart, in: chat)
+        bringLineChartIntoView(lineChart, in: chat, app: app)
         XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
                                  "line chart stays inside the column at 24 pt: \(lineChart.frame) in \(chat.frame)")
         attach(app, "chat-visuals-largest-text")
