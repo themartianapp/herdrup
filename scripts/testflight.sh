@@ -40,10 +40,6 @@ command -v xcodegen >/dev/null || { echo "error: xcodegen not found (brew instal
 
 echo "==> xcodegen generate"
 xcodegen generate
-for plist in App/Info.plist HerdrWidgets/Info.plist HerdrNotificationService/Info.plist HerdrShareExtension/Info.plist; do
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$plist" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD_NUMBER" "$plist"
-done
 
 echo "==> archive ($CONFIG, build $BUILD_NUMBER)"
 xcodebuild archive \
@@ -54,6 +50,7 @@ xcodebuild archive \
   -archivePath "$ARCHIVE" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   -allowProvisioningUpdates
+python3 scripts/check-archive-versions.py "$ARCHIVE" "$BUILD_NUMBER"
 
 if [ "$UPLOAD" = "1" ]; then
   echo "==> export + upload via the signed-in Xcode account"

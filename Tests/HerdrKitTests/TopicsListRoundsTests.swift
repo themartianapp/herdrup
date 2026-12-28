@@ -34,7 +34,8 @@ final class TopicsListRoundsTests: XCTestCase {
             let call = calls
             let snapshot = server
             if holding.contains(call) { await withCheckedContinuation { held = $0 } }
-            if failing.contains(call) { return false }
+            // A cancelled request gets no answer, as from the real client.
+            if Task.isCancelled || failing.contains(call) { return false }
             local = snapshot
             return true
         }
@@ -129,6 +130,22 @@ final class TopicsListRoundsTests: XCTestCase {
         bench.release()
         await first.value
         XCTAssertEqual(bench.calls, 2, "one more round for both")
+    }
+
+    /// herdrup#1591: Topics opens while another part of the page has a list on its way, and that
+    /// part's task is cancelled. The refresh Topics asked for still answers.
+    func testARefreshDuringAListSurvivesTheCancelOfTheOneThatStartedIt() async {
+        let rounds = TopicsListRounds(sleep: { _ in })
+        let bench = Bench()
+        bench.holding = [1]
+        let first = Task { await rounds.refresh { await bench.fetch() } }
+        await settle { bench.isHolding }
+        bench.server = ["t-new"]
+        await rounds.refresh { await bench.fetch() }
+        first.cancel()
+        bench.release()
+        await first.value
+        XCTAssertEqual(bench.local, ["t-new"], "the second list answered")
     }
 
     /// herdrup#807: a counted round fails; during the backoff the poll starts a list and it

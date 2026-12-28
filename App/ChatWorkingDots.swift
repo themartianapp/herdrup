@@ -46,7 +46,10 @@ struct ChatWorkingDots: View {
 
     private var accessibilityLabelText: String {
         if let prefix = accessibilityPrefix {
-            return intent.map { "\(prefix): \($0)" } ?? prefix
+            if let intent, !intent.isEmpty, intent != prefix {
+                return "\(prefix): \(intent)"
+            }
+            return prefix
         }
         return intent?.isEmpty == false ? intent! : "Working"
     }

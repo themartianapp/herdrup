@@ -52,7 +52,7 @@ struct NewAgentView: View {
     private static let kinds = ["claude", "codex", "gemini"]
     /// The harness's own credentials, as the account chip and its list name them.
     private static let defaultAccount = "Default account"
-    private static let folderError = "Use an absolute path (starts with /), or leave blank to use the current folder"
+    private static let folderError = "Absolute path, or leave blank for current folder."
     /// herdr's agent labels (src/detect/mod.rs Agent::ALL), named as their makers name them;
     /// the desktop composer's createModel.ts KIND_NAMES.
     private static let kindNames: [String: String] = [
@@ -364,7 +364,7 @@ struct NewAgentView: View {
         } else if accountUnresolved {
             FieldErrorLine("This machine's accounts didn't load. Load them again, or choose the default account.")
         } else {
-            Text("The task waits in the composer until you send it.")
+            Text("Opens in the chat. You send it.")
                 .font(Typography.app(13))
                 .foregroundStyle(Palette.textDim)
         }

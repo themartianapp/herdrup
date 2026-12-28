@@ -136,12 +136,12 @@ struct GuestAcceptView: View {
                 .font(Typography.app(24, .bold)).tracking(-0.24)
                 .foregroundStyle(Palette.text)
                 .accessibilityIdentifier("guest-accept-title")
-            Text(invite.isFolder
-                 ? "You'll see live agents in this folder as membership changes, and send them messages and files from this phone."
-                 : "You'll be able to watch it work and send it messages and files from this phone.")
-                .font(Typography.app(15)).foregroundStyle(Palette.textDim)
-                .lineSpacing(3.5)
-                .padding(.top, 8)
+            if invite.isFolder {
+                Text("Every agent in this folder, nothing else.")
+                    .font(Typography.app(15)).foregroundStyle(Palette.textDim)
+                    .lineSpacing(3.5)
+                    .padding(.top, 8)
+            }
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
@@ -268,11 +268,6 @@ struct GuestInviteScanSheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                         if let failure {
                             FieldErrorLine(failure)
-                        } else {
-                            Text("Point the camera at the invite code someone shared with you.")
-                                .font(Typography.app(14))
-                                .foregroundStyle(Palette.textDim)
-                                .multilineTextAlignment(.center)
                         }
                     }
                     .padding(20)

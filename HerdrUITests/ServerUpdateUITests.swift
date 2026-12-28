@@ -120,7 +120,7 @@ final class ServerUpdateUITests: XCTestCase {
         let downloading = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label == 'Downloading 12 of 38 MB'"), object: now)
         XCTAssertEqual(XCTWaiter().wait(for: [downloading], timeout: 15), .completed, "now: \(now.label)")
-        XCTAssertTrue(app.staticTexts["Your terminals stay open. You can leave this screen."].exists)
+        XCTAssertTrue(app.staticTexts["You can leave this screen."].exists)
         record(app, "updating")
     }
 
@@ -131,7 +131,7 @@ final class ServerUpdateUITests: XCTestCase {
         XCTAssertTrue(waitForTitle(app, "Update herdr on mac-mini"))
         confirmUpdate(app)
         XCTAssertTrue(waitForTitle(app, "herdr 0.9.5 is running", timeout: 40))
-        XCTAssertTrue(app.staticTexts["All 14 terminals stayed open. Folders and avatars are on."].exists(within: 5))
+        XCTAssertTrue(app.staticTexts["Folders and avatars are on."].exists(within: 5))
         record(app, "done")
     }
 
@@ -141,7 +141,7 @@ final class ServerUpdateUITests: XCTestCase {
         XCTAssertTrue(waitForTitle(app, "Update herdr on mac-mini"))
         confirmUpdate(app)
         XCTAssertTrue(waitForTitle(app, "Update didn't finish", timeout: 30))
-        XCTAssertTrue(app.staticTexts["Nothing changed. herdr 0.9.3 is still running, and your terminals are fine."].exists)
+        XCTAssertTrue(app.staticTexts["Nothing changed. herdr 0.9.3 is still running."].exists)
         XCTAssertTrue(app.staticTexts["The download stopped at 21 of 38 MB."].exists)
         record(app, "failed")
         let copy = app.buttons["server-update-copy-details"]
@@ -158,7 +158,7 @@ final class ServerUpdateUITests: XCTestCase {
         XCTAssertTrue(waitForTitle(app, "Update herdr on mac-mini"))
         confirmUpdate(app)
         XCTAssertTrue(waitForTitle(app, "Update didn't finish", timeout: 40))
-        XCTAssertTrue(app.staticTexts["The new version didn't pass its checks, so herdr switched back to 0.9.3. Your terminals are fine."].exists)
+        XCTAssertTrue(app.staticTexts["Update failed; kept herdr 0.9.3."].exists)
         XCTAssertFalse(app.buttons["server-update-retry"].exists)
         record(app, "rolledback")
     }

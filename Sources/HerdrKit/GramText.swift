@@ -105,7 +105,8 @@ public enum GramText {
             case .table(let header, let rows): return .table(header: header, rows: rows)
             case .quote(let s): return .quote(s)
             case .rule: return .rule
-            case .code, .diagram, .math, .image, .callout, .details, .section: return nil
+            case .code, .diagram, .math, .image, .callout, .details, .section,
+                 .chart, .stats, .steps, .tree: return nil
             }
         }
     }
