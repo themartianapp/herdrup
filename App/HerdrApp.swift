@@ -13067,9 +13067,11 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
     }
 
     private var proofReads = 0
+    private var proofFirstRead: Date?
+    private var proofFailed = false
 
     /// `HERDR_MOCK_PROMPT_LOG_PROOF`: a herdr without prompts. `reprobe`: its saved machine pi has
-    /// no prompt history, and the second read of it fails once. `machines`: the first
+    /// no prompt history, and the first read of it more than 3 s after launch (the sheet's) fails. `machines`: the first
     /// `machine.status` fails. `old`: it has no `machine.status`.
     private func proofReply(_ requestLine: String) -> String? {
         guard let mode = UITestConfig.environment["HERDR_MOCK_PROMPT_LOG_PROOF"] else { return nil }
@@ -13088,7 +13090,14 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
         }
         guard requestLine.contains(#""method":"prompt_log.list""#) else { return nil }
         if Self.stringParam("machine", in: requestLine) == "pi" {
-            if lock.withLock({ proofReads += 1; return proofReads == 2 }) { return internalError }
+            let now = Date()
+            let fails = lock.withLock { () -> Bool in
+                guard let first = proofFirstRead else { proofFirstRead = now; return false }
+                guard !proofFailed, now.timeIntervalSince(first) > 3 else { return false }
+                proofFailed = true
+                return true
+            }
+            if fails { return internalError }
             return #"{"id":"mock","error":{"code":"unsupported","message":"mock"}}"#
         }
         return #"{"id":"mock","result":{"entries":[],"open":0,"unread":0,"revision":1}}"#

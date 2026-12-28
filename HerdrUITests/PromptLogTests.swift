@@ -115,6 +115,8 @@ final class PromptLogTests: XCTestCase {
         let app = XCUIApplication.launched(mock: "promptlog", environment: ["HERDR_MOCK_PROMPT_LOG_PROOF": mode])
         let clockButton = app.buttons["prompt-log-button"]
         XCTAssertTrue(clockButton.exists(within: 12), "clock button should appear when prompt_log capability is advertised")
+        // The reads at launch are over, so the next one is the sheet's.
+        if mode == "reprobe" { Thread.sleep(forTimeInterval: 5) }
         clockButton.tap()
         return app
     }
