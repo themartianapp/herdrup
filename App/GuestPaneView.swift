@@ -328,7 +328,8 @@ struct GuestPaneView: View {
         return { file in openChatFileItem(file) }
     }
     private var guestChatFileSource: (@Sendable (ChatFile) -> (any ChatFileRangeSource)?)? {
-        guestToolsCapable ? chatFileSourceProvider : nil
+        guard guestToolsCapable else { return nil }
+        return chatFileSourceProvider
     }
     private var guestOpenPath: ((String) -> Void)? {
         guard guestToolsCapable else { return nil }
