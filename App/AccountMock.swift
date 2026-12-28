@@ -595,6 +595,7 @@ final class MockAccountURLProtocol: URLProtocol {
 /// the app shows it, with a Settings button standing in for the connected home's tab. A
 /// shared machine opened from the list shows its guest home over `GuestMockTransport`.
 struct AccountMockRoot: View {
+    let onTryDemo: () -> Void
     @ObservedObject private var account = HerdrUpAccount.shared
     @ObservedObject private var devicePairing = DevicePairing.shared
     @State private var showSettings = false
@@ -611,8 +612,8 @@ struct AccountMockRoot: View {
     }
 
     private var gate: some View {
-        AccountOnboardingGate {
-            ConnectView(onConnect: { _ in }, onOpenShared: { openShare = $0 })
+        AccountOnboardingGate(onTryDemo: onTryDemo) {
+            ConnectView(onConnect: { _ in }, onOpenShared: { openShare = $0 }, onTryDemo: onTryDemo)
                 // Bottom trailing: the logo row's trailing edge is the account avatar's.
                 .overlay(alignment: .bottomTrailing) {
                     if !sharesMock {

@@ -8,6 +8,12 @@ public struct SyncState: Codable, Equatable, Sendable {
     public var since: Int
     public var items: [SyncItem]
     public var pending: [SyncChange]
+    /// The sends of settings that may still land, oldest first. Nil for none, and in a state from
+    /// before this field.
+    public var settingSends: [SettingSend]?
+    /// What the engine learned about the settings agreed with the account, by key. It goes before
+    /// the baseline the app keeps, and `AccountLocalSync` moves it there. Nil as `settingSends`.
+    public var agreedSettings: [String: AgreedSetting]?
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -16,16 +22,79 @@ public struct SyncState: Codable, Equatable, Sendable {
     }
 }
 
+/// One send of a setting, kept from before its request goes out until it is known how it ended.
+/// A send without an answer may still land later, so a sync that doesn't show it proves nothing.
+/// It ends when a newer revision of the setting holds its value, or when a pull is past `notAfter`,
+/// after which the service refuses it.
+///
+/// The service returns no id for a write. So another device choosing the same value before
+/// `notAfter` is taken for this send landing, and what was set here since is pushed over it.
+public struct SettingSend: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let key: String
+    public let value: SyncValue
+    /// The setting's revision here when it was sent, or a newer one seen since that this send
+    /// didn't write: its write has a newer one.
+    public internal(set) var baseRev: Int
+    /// The push's `not_after` in the service's milliseconds, nil when the service told no time.
+    public let notAfter: Int?
+    /// `SyncState.agreedSettings` of the key before the send, to put back when it wrote nothing.
+    /// Nil when the baseline the app keeps still held; the app keeps it until the push has ended.
+    public let agreedBefore: AgreedSetting?
+
+    /// Whether `item`, the account's copy of the setting, can be this send's write.
+    func mayHaveWritten(_ item: SyncItem) -> Bool {
+        guard item.rev > baseRev, item.body == .setting(value) else { return false }
+        return notAfter.map { item.updatedMs <= $0 } ?? true
+    }
+}
+
+/// The value of a setting last agreed with the account; nil when nothing is agreed, as while a
+/// send of it is out: whatever the setting is here then counts as an edit.
+public struct AgreedSetting: Codable, Equatable, Sendable {
+    public let value: SyncValue?
+}
+
+extension SyncState {
+    /// Sets or, with nil, removes the entry of `key` in `agreedSettings`.
+    mutating func setAgreed(_ key: String, _ setting: AgreedSetting?) {
+        var next = agreedSettings ?? [:]
+        next[key] = setting
+        agreedSettings = next.isEmpty ? nil : next
+    }
+
+    /// Takes an answered send out: `rev` is what the account holds its value at, nil when it
+    /// wrote nothing, which puts back what was agreed before.
+    mutating func end(_ send: SettingSend, writtenAs rev: Int?) {
+        var sends = settingSends ?? []
+        sends.removeAll { $0.id == send.id }
+        if let rev {
+            // That revision is taken: an older send of the setting would land after it.
+            for index in sends.indices where sends[index].key == send.key {
+                sends[index].baseRev = max(sends[index].baseRev, rev)
+            }
+        }
+        settingSends = sends.isEmpty ? nil : sends
+        setAgreed(send.key, rev == nil ? send.agreedBefore : AgreedSetting(value: send.value))
+    }
+}
+
 /// Where `SyncState` lives: a file in the app, memory in tests.
 public protocol SyncStateStore: Sendable {
     func loadSyncState() throws -> SyncState?
     func saveSyncState(_ state: SyncState) throws
+    /// Deletes the state and the refused sends.
     func deleteSyncState() throws
+    /// The ids of sends known to have written nothing whose end couldn't be saved in the state.
+    /// Kept in another place than the state, so they are on record when saving that fails.
+    func loadRefusedSends() -> [UUID]
+    func saveRefusedSends(_ ids: [UUID])
 }
 
 public final class InMemorySyncStateStore: SyncStateStore, @unchecked Sendable {
     private let lock = NSLock()
     private var state: SyncState?
+    private var refusedSends: [UUID] = []
 
     public init(state: SyncState? = nil) {
         self.state = state
@@ -44,6 +113,17 @@ public final class InMemorySyncStateStore: SyncStateStore, @unchecked Sendable {
     public func deleteSyncState() throws {
         lock.lock(); defer { lock.unlock() }
         state = nil
+        refusedSends = []
+    }
+
+    public func loadRefusedSends() -> [UUID] {
+        lock.lock(); defer { lock.unlock() }
+        return refusedSends
+    }
+
+    public func saveRefusedSends(_ ids: [UUID]) {
+        lock.lock(); defer { lock.unlock() }
+        refusedSends = ids
     }
 }
 
@@ -85,6 +165,9 @@ public struct SyncRejection: Equatable, Sendable {
 ///   service's schema and `SyncSecretScan`. `sync` pushes the queue (≤ 100 changes and 256 KB a
 ///   push), then pulls. A change with `baseRev` that the service refuses comes back in
 ///   `SyncReport.conflicts` with the service's copy.
+/// - **Lost answers.** A push without an answer may have been written, or may still be. Settings
+///   are written down before they go (`SettingSend`), with a time after which the service refuses
+///   them, so a landing seen later is known as this device's own and not as another's edit.
 /// - **Pull.** `GET /v1/sync?since=<rev>`, then `?cursor=<cursor>` while `more`, sending the
 ///   cursor back unchanged; the last page's `rev` is the next `since`. Pages are applied only
 ///   once the last one has arrived, so a pull cut short changes nothing.
@@ -97,6 +180,8 @@ public actor SyncEngine {
     public static let maxPushBytes = 256 * 1024
     /// Full pulls tried in a row when the service keeps answering `410 reset_required`.
     static let maxResets = 3
+    /// How long after it goes a push with settings may still be written.
+    static let landingMs = 120_000
 
     private let session: AccountSession
     private let store: SyncStateStore
@@ -114,12 +199,23 @@ public actor SyncEngine {
     /// Enabled subset of `optInSettingKeys`; ordinary settings outside `optInSettingKeys` are
     /// always eligible for outbound pushes.
     private var enabledOptInSettingKeys: Set<String> = []
+    /// The service's clock in its last answer, and when that arrived.
+    private var serviceClock: (nowMs: Int, readAt: ContinuousClock.Instant)?
+    /// The settings in the push that is out now.
+    private var sending: Set<String> = []
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.session = session
         self.store = store
         self.now = now
-        state = try store.loadSyncState() ?? SyncState()
+        var state = try store.loadSyncState() ?? SyncState()
+        let refused = store.loadRefusedSends()
+        if !refused.isEmpty {
+            for send in state.settingSends ?? [] where refused.contains(send.id) { state.end(send, writtenAs: nil) }
+            // When this fails too, they stay on record for the next launch.
+            if (try? store.saveSyncState(state)) != nil { store.saveRefusedSends([]) }
+        }
+        self.state = state
     }
 
     /// The state as kept, for tests and diagnostics.
@@ -154,6 +250,19 @@ public actor SyncEngine {
     public func unstage(_ key: SyncKey) throws {
         guard state.pending.contains(where: { $0.key == key }) else { return }
         state.pending.removeAll { $0.key == key }
+        try store.saveSyncState(state)
+    }
+
+    /// `SyncState.agreedSettings` without the settings in a push that is still out: a refusal
+    /// would put those back.
+    public func settledAgreedSettings() -> [String: AgreedSetting] {
+        (state.agreedSettings ?? [:]).filter { !sending.contains($0.key) }
+    }
+
+    /// Drops `taken` from `SyncState.agreedSettings`, once the caller has it in its baseline.
+    public func forgetAgreedSettings(_ taken: [String: AgreedSetting]) throws {
+        let left = state.agreedSettings?.filter { taken[$0.key] != $0.value } ?? [:]
+        state.agreedSettings = left.isEmpty ? nil : left
         try store.saveSyncState(state)
     }
 
@@ -225,17 +334,19 @@ public actor SyncEngine {
                 dropPending(change)
             }
         }
+        if serviceClock == nil, eligible.contains(where: { $0.key.collection == .settings }) {
+            // A setting goes with a `not_after`, so the service's clock is read first.
+            try await pull(into: &report, epoch: started)
+        }
         var queue = eligible
         while !queue.isEmpty {
             let batch = try Self.nextBatch(of: queue)
             queue.removeFirst(batch.count)
             var remaining = batch
             while !remaining.isEmpty {
-                let client = session.client
                 let changes = remaining
                 do {
-                    let result = try await session.authorized { try await client.push(changes, accessToken: $0) }
-                    try ensureCurrent(started)
+                    let result = try await send(changes, epoch: started)
                     apply(result, of: changes, into: &report)
                     remaining = []
                 } catch AccountError.refused(400, "invalid_item", let field, let index?, _) where changes.indices.contains(index) {
@@ -252,6 +363,60 @@ public actor SyncEngine {
                 }
             }
             try store.saveSyncState(state)
+        }
+    }
+
+    /// Pushes `changes` in one request. Its settings are saved as sent, and as not agreed, before
+    /// it goes, so that holds however the request or the app ends. A request that provably wrote
+    /// nothing takes exactly that back; one without an answer leaves it.
+    private func send(_ changes: [SyncChange], epoch started: Int) async throws -> SyncPushResult {
+        let settings = changes.compactMap { change -> (key: String, value: SyncValue)? in
+            guard case .setting(let value)? = change.body else { return nil }
+            return (change.key.id, value)
+        }
+        let notAfter = settings.isEmpty ? nil : serviceClock.map {
+            $0.nowMs + Int($0.readAt.duration(to: .now) / Duration.milliseconds(1)) + Self.landingMs
+        }
+        let sends = settings.map {
+            SettingSend(id: UUID(), key: $0.key, value: $0.value, baseRev: serverRev(.setting($0.key)),
+                        notAfter: notAfter, agreedBefore: state.agreedSettings?[$0.key])
+        }
+        if !sends.isEmpty {
+            var journaled = state
+            journaled.settingSends = (state.settingSends ?? []) + sends
+            for send in sends { journaled.setAgreed(send.key, AgreedSetting(value: nil)) }
+            try store.saveSyncState(journaled)
+            state = journaled
+        }
+        sending = Set(sends.map(\.key))
+        defer { sending = [] }
+        let client = session.client
+        do {
+            let result = try await session.authorized {
+                try await client.push(changes, notAfter: notAfter, accessToken: $0)
+            }
+            try ensureCurrent(started)
+            read(clock: result.nowMs)
+            for send in sends {
+                let applied = result.applied.first { $0.key == .setting(send.key) }
+                state.end(send, writtenAs: applied?.rev)
+            }
+            return result
+        } catch let unanswered as SyncPushUnanswered {
+            try ensureCurrent(started)
+            throw unanswered.reason
+        } catch {
+            try ensureCurrent(started)
+            if !sends.isEmpty {
+                for send in sends { state.end(send, writtenAs: nil) }
+                do {
+                    try store.saveSyncState(state)
+                } catch {
+                    // The saved state still has them out; the next launch takes them back.
+                    store.saveRefusedSends(store.loadRefusedSends() + sends.map(\.id))
+                }
+            }
+            throw error
         }
     }
 
@@ -306,12 +471,37 @@ public actor SyncEngine {
 
     // MARK: Pull
 
+    private func read(clock nowMs: Int?) {
+        serviceClock = nowMs.map { ($0, .now) }
+    }
+
+    /// Ends the sends that the account's copy, complete up to `nowMs`, decides.
+    private func settleSends(asOf nowMs: Int?) {
+        guard var sends = state.settingSends else { return }
+        for key in Set(sends.map(\.key)) {
+            guard let item = state.items.first(where: { $0.key == .setting(key) }) else { continue }
+            // One send wrote it. Of several that fit, the one that can land longest stays.
+            let fitting = sends.indices.filter { sends[$0].key == key && sends[$0].mayHaveWritten(item) }
+            if let landed = fitting.min(by: { sends[$0].notAfter ?? .max < sends[$1].notAfter ?? .max }) {
+                state.setAgreed(key, AgreedSetting(value: sends[landed].value))
+                sends.remove(at: landed)
+            }
+            for index in sends.indices where sends[index].key == key {
+                sends[index].baseRev = max(sends[index].baseRev, item.rev)
+            }
+        }
+        if let nowMs {
+            sends.removeAll { send in send.notAfter.map { nowMs > $0 } ?? false }
+        }
+        state.settingSends = sends.isEmpty ? nil : sends
+    }
+
     private func pull(into report: inout SyncReport, epoch started: Int) async throws {
         var resets = 0
         var since = state.since
         while true {
             do {
-                let (items, rev) = try await pullPages(since: since)
+                let (items, rev, nowMs) = try await pullPages(since: since)
                 try ensureCurrent(started)
                 if since == 0 {
                     // A full pull replaces this device's copy (DESIGN §5.5): what it doesn't
@@ -321,6 +511,7 @@ public actor SyncEngine {
                 }
                 for item in items { store(item, force: false) }
                 state.since = rev
+                settleSends(asOf: nowMs)
                 return
             } catch AccountError.refused(410, "reset_required", _, _, _) where resets < Self.maxResets {
                 try ensureCurrent(started)
@@ -330,17 +521,20 @@ public actor SyncEngine {
         }
     }
 
-    /// Every page from `since`, and the revision to pull from next time.
-    private func pullPages(since: Int) async throws -> ([SyncItem], Int) {
+    /// Every page from `since`, the revision to pull from next time, and the service's clock at
+    /// the first page: the pages hold every write up to then.
+    private func pullPages(since: Int) async throws -> ([SyncItem], Int, nowMs: Int?) {
         let client = session.client
         var page = try await session.authorized { try await client.pull(since: since, accessToken: $0) }
+        read(clock: page.nowMs)
+        let nowMs = page.nowMs
         var items = page.changes
         while page.more {
             guard let cursor = page.cursor else { throw AccountError.malformedResponse }
             page = try await session.authorized { try await client.pull(cursor: cursor, accessToken: $0) }
             items += page.changes
         }
-        return (items, page.rev)
+        return (items, page.rev, nowMs)
     }
 
     // MARK: The local copy

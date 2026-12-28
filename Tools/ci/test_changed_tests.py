@@ -110,7 +110,7 @@ class Select(unittest.TestCase):
                     git("commit", "-q", "-m", text)
                     return git("rev-parse", "HEAD")
                 git("init", "-q", "-b", "main")
-                shards = {"iphone-terminal": ["HerdrUITests/GramTests"], "iphone-app": ["HerdrUITests/ChatTests"],
+                shards = {"iphone-terminal": ["HerdrUITests/GramTests"], "iphone-app": ["HerdrUITests/ChatTests"], "iphone-3": [],
                           "ipad": ["HerdrUITests/PadTests"]}
                 Path(".macserve.json").write_text(json.dumps({"ui_test": {"shards": shards}}))
                 commit("1", *CHAT, "App/Gram.swift", "HerdrUITests/GramTests.swift")

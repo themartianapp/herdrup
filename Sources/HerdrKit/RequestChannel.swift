@@ -635,6 +635,31 @@ actor RequestChannelPool {
         }
     }
 
+    /// Marks `api-bridge --multi` unsupported for `session` and cancels any in-flight
+    /// capability probe (used when the host falls back to `remote-api-bridge`).
+    func markUnsupported(session: String?) async {
+        let key = Self.key(session)
+        slots[key]?.probe?.cancel()
+        slots[key]?.probe = nil
+        slots[key, default: Slot()].capability = .unsupported
+        if let lanes = slots[key]?.lanes {
+            slots[key]?.lanes = [:]
+            for state in lanes.values {
+                state.preparing?.cancel()
+                await state.channel?.close()
+            }
+        }
+    }
+
+    /// Resets the capability probe state for `session` so the next request re-probes
+    /// `api-bridge --multi` (used after a host updates from ordinary herdr to the fork).
+    func resetCapability(session: String?) {
+        let key = Self.key(session)
+        slots[key]?.probe?.cancel()
+        slots[key]?.probe = nil
+        slots[key]?.capability = .unknown
+    }
+
     /// Every open channel pings before its next request (the app calls this on its
     /// return to the foreground: a suspended process's channel may not have survived).
     func markSuspect() async {

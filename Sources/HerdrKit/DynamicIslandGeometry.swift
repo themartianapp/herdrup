@@ -52,6 +52,15 @@ public enum DynamicIslandGeometry {
         return Rect(x: (screenWidth - islandWidth) / 2, y: islandTop, width: islandWidth, height: islandHeight)
     }
 
+    /// Whether the open card hides the status bar: on every phone but a Home-button one. There,
+    /// on iPad and on Mac the card always floats below the bar and leaves its clock readable.
+    /// Told from the screen itself (Home-button phones are the 16:9 ones), so the answer holds
+    /// while the bar comes and goes.
+    public static func openCardHidesStatusBar(idiom: Idiom, screenWidth: Double, screenHeight: Double) -> Bool {
+        let ratio = max(screenWidth, screenHeight) / min(screenWidth, screenHeight)
+        return idiom == .phone && !(1.7...1.8).contains(ratio)
+    }
+
     /// The island's two shapes for one window.
     public struct Layout: Equatable, Sendable {
         /// The waiting pill.

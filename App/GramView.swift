@@ -137,6 +137,8 @@ struct GramView: View {
     @State private var replyJumpInFlight = false
     /// Bounded older-page fetch when jumping to a quoted parent that isn't loaded yet.
     @State private var jumpFetchTask: Task<Void, Never>?
+    /// Why the last tap on a quote did not reach the original, shown in the banner for a moment.
+    @State private var jumpMiss: GramReplyJumpState.SearchResult?
     /// Generation-guarded route state preserving an explicit `@recipient` across a
     /// partially-failed multi-attachment send after the captioned file cleared `draft`.
     @State private var attachmentRoute = GramAttachmentRouteState()
@@ -496,8 +498,7 @@ struct GramView: View {
             replyJump.clearPending()
             highlightedReplyID = nil
             supportsGramReply = false
-            jumpFetchTask?.cancel()
-            jumpFetchTask = nil
+            endJumpSearch()
             await refreshCapabilities()
         }
         .onChange(of: inboxStore.inbox.storeID) { old, new in
@@ -506,8 +507,7 @@ struct GramView: View {
                 attachmentRoute.invalidate()
                 replyJump.clearPending()
                 highlightedReplyID = nil
-                jumpFetchTask?.cancel()
-                jumpFetchTask = nil
+                endJumpSearch()
             }
         }
         // Poll only while Gram is the active tab and mounted in the foreground (the host's
@@ -547,8 +547,7 @@ struct GramView: View {
             if saved {
                 cancelReadTasks()
                 replyJump.clearPending()
-                jumpFetchTask?.cancel()
-                jumpFetchTask = nil
+                endJumpSearch()
                 highlightedReplyID = nil
             } else {
                 readTracker.resetBackoff()
@@ -597,8 +596,7 @@ struct GramView: View {
                 cancelReadTasks()
                 replyJump.clearPending()
                 highlightedReplyID = nil
-                jumpFetchTask?.cancel()
-                jumpFetchTask = nil
+                endJumpSearch()
             }
             readTracker.resetBackoff()
             if phase == .active, isTabActive, !showingSaved {
@@ -619,8 +617,7 @@ struct GramView: View {
                 cancelReadTasks()
                 replyJump.clearPending()
                 highlightedReplyID = nil
-                jumpFetchTask?.cancel()
-                jumpFetchTask = nil
+                endJumpSearch()
             }
             readTracker.resetBackoff()
         }
@@ -684,8 +681,7 @@ struct GramView: View {
             heldWait = nil
             replyJump.clearPending()
             highlightedReplyID = nil
-            jumpFetchTask?.cancel()
-            jumpFetchTask = nil
+            endJumpSearch()
             // Leaving Gram stops its attachments' uploads (a send already waiting on one
             // keeps it); `onAppear` resumes them.
             uploader.pause()
@@ -859,9 +855,16 @@ struct GramView: View {
     /// its failure takes a failure line, already spoken by `acknowledge`.
     @ViewBuilder
     private var bannerView: some View {
-        let bannerText = sendError ?? markAllNote ?? manualRefreshState.announcement ?? refreshNote
+        let bannerText = jumpMissText ?? sendError ?? markAllNote ?? manualRefreshState.announcement ?? refreshNote
         ZStack {
-            if let text = sendError ?? markAllNote {
+            // First: it answers the tap just made and leaves by itself.
+            if let text = jumpMissText {
+                if jumpMiss == .failed {
+                    bannerLine(FieldErrorLine(text, announces: false).accessibilityIdentifier("gram-jump-status"))
+                } else {
+                    bannerLine(refreshStatusText(text).accessibilityIdentifier("gram-jump-status"))
+                }
+            } else if let text = sendError ?? markAllNote {
                 bannerLine(FieldErrorLine(text))
             } else if let text = manualRefreshState.failure {
                 bannerLine(FieldErrorLine(text, announces: false).accessibilityIdentifier("gram-refresh-status"))
@@ -881,6 +884,15 @@ struct GramView: View {
             .padding(.horizontal, DesignTokens.Space.screenInset)
             .padding(.top, DesignTokens.Space.stackMedium)
             .transition(AppMotion.opacityTransition)
+    }
+
+    private var jumpMissText: String? {
+        switch jumpMiss {
+        case .unavailable: return "Original message is no longer available"
+        case .notFoundYet: return "Original not found yet. Tap again to look further back."
+        case .failed: return "Couldn't load older messages."
+        case .found, nil: return nil
+        }
     }
 
     /// A manual refresh's neutral status ("Refreshing…", "Up to date", "Refreshed"): dim
@@ -1284,10 +1296,6 @@ struct GramView: View {
                         Text("No messages yet")
                             .font(Typography.app(15, .medium))
                             .foregroundStyle(Palette.textDim)
-                        Text("Agents you message, and their replies, appear here.")
-                            .font(Typography.app(13))
-                            .foregroundStyle(Palette.textFaint)
-                            .multilineTextAlignment(.center)
                     }
                     .padding(.horizontal, 32)
                 }
@@ -1898,7 +1906,7 @@ struct GramView: View {
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                     .accessibilityIdentifier("gram-mention-empty")
             }
-            Text("No @ and it goes to the shared queue.")
+            Text("Without @: shared queue.")
                 .font(Typography.app(13))
                 .foregroundStyle(Palette.textDim)
                 .padding(.horizontal, 16)
@@ -2159,43 +2167,49 @@ struct GramView: View {
         }
     }
 
-    private func jumpToMessage(_ id: String) {
+    /// Stops looking for a quoted original and takes down what the last look said.
+    private func endJumpSearch() {
         jumpFetchTask?.cancel()
         jumpFetchTask = nil
-        let allMessages = messages
-        let visible = Self.filterMessages(allMessages, search: search)
-        if let plan = replyJump.planJump(
-            to: id,
-            visibleMessageIDs: visible.map(\.id),
-            allMessageIDs: allMessages.map(\.id),
-            currentRenderLimit: renderLimit,
-            activeSearch: search
-        ) {
-            applyJumpPlan(plan)
-            return
-        }
-        // Otherwise, if older pages remain on the daemon, fetch up to a bounded number of
-        // pages until the parent arrives, then scroll to it.
-        guard inboxStore.inbox.nextCursor != nil else { return }
+        jumpMiss = nil
+    }
+
+    /// Scrolls to a quoted original, fetching a bounded number of older pages when it is not
+    /// loaded yet. A tap that does not get there says why in the banner.
+    private func jumpToMessage(_ id: String) {
+        endJumpSearch()
         jumpFetchTask = Task { @MainActor in
-            defer { if !Task.isCancelled { jumpFetchTask = nil } }
-            for _ in 0..<Self.searchPagesPerArrival {
-                guard !Task.isCancelled, await loadMore() else { return }
-                let loaded = messages
-                let visibleLoaded = Self.filterMessages(loaded, search: search)
-                if let plan = replyJump.planJump(
-                    to: id,
-                    visibleMessageIDs: visibleLoaded.map(\.id),
-                    allMessageIDs: loaded.map(\.id),
-                    currentRenderLimit: renderLimit,
-                    activeSearch: search
-                ) {
-                    applyJumpPlan(plan)
-                    return
-                }
+            let result = await GramReplyJumpState.find(
+                maxPages: Self.searchPagesPerArrival,
+                plan: {
+                    let loaded = messages
+                    return replyJump.planJump(
+                        to: id,
+                        visibleMessageIDs: Self.filterMessages(loaded, search: search).map(\.id),
+                        allMessageIDs: loaded.map(\.id),
+                        currentRenderLimit: renderLimit,
+                        activeSearch: search
+                    )
+                },
+                hasOlder: { inboxStore.inbox.nextCursor != nil },
+                loadOlder: { await loadMore() }
+            )
+            guard let result else { return }
+            if case .found(let plan) = result {
+                applyJumpPlan(plan)
+            } else {
+                jumpMiss = result
+                if let text = jumpMissText { AccessibilityNotification.Announcement(text).post() }
+                try? await Task.sleep(nanoseconds: Self.jumpMissNanos)
+                guard !Task.isCancelled else { return }
+                jumpMiss = nil
             }
+            jumpFetchTask = nil
         }
     }
+
+    /// How long the banner says why a quote's original was not reached.
+    private static let jumpMissNanos: UInt64 = 5_000_000_000
 
     private func refreshCapabilities() async {
         let supported = (try? await client.knownCapabilities()?.gramReply) == true

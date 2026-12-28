@@ -44,13 +44,14 @@ public enum TerminalPresentationReveal: Sendable {
 /// binding (`LiveTerminalView`) so:
 /// 1. A scroll-arresting tap suppressed inside `scrollSettleWindow` also blocks SwiftTerm's
 ///    delayed `singleTap` recognizer (~0.3 s behind doubleTap) from taking first responder.
+///    So does losing the responder, so a tap on the reply field right after one on the
+///    terminal keeps its focus.
 /// 2. A genuine focus transition (`focusTap`, `singleTap`, or hardware key) is shielded from
 ///    an in-flight `updateUIView` pass (e.g. a `rosterAgents` tick) that still carries stale
 ///    `wantsTerminalKeyFocus == false` before the SwiftUI state update lands.
 public struct TerminalFocusSync: Sendable {
-    /// How long after a suppressed scroll-arrest tap SwiftTerm's delayed `singleTap`
-    /// recognizer (which waits for `doubleTap` to fail, ~0.3 s) stays blocked from
-    /// auto-focusing the terminal.
+    /// How long SwiftTerm's delayed `singleTap` recognizer (which waits for `doubleTap` to
+    /// fail, ~0.3 s) stays blocked from auto-focusing the terminal.
     public static let singleTapSuppressionGrace: TimeInterval = 0.45
     /// How long a freshly requested focus transition is shielded from a stale
     /// `updateUIView(wantsTerminalKeyFocus: false)` pass while SwiftUI flushes state.
@@ -61,7 +62,7 @@ public struct TerminalFocusSync: Sendable {
 
     public init() {}
 
-    public mutating func noteScrollTapSuppressed(at now: TimeInterval, window: TimeInterval) {
+    public mutating func suppressDelayedSingleTap(at now: TimeInterval, window: TimeInterval = 0) {
         suppressAutoFocusUntil = max(suppressAutoFocusUntil, now + window + Self.singleTapSuppressionGrace)
         pendingFocusRequestedAt = nil
     }

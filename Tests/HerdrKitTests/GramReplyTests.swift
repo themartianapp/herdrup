@@ -625,6 +625,95 @@ final class GramReplyTests: XCTestCase {
         XCTAssertNil(missing)
     }
 
+    /// A feed of `total` messages (g-0 newest) held by the daemon, its newest 40 loaded, and
+    /// a tap on a quote as the Gram page runs it.
+    @MainActor
+    private final class QuoteTap {
+        static let pageSize = 40
+        let ids: [String]
+        var inbox = GramInbox()
+        var jump = GramReplyJumpState()
+        var pagesLoaded = 0
+        var failsLoading = false
+
+        init(total: Int, deleted: String? = nil) {
+            ids = (0..<total).map { "g-\($0)" }.filter { $0 != deleted }
+            inbox.apply(page(after: nil))
+        }
+
+        func page(after cursor: String?) -> GramListAnswer {
+            let start = cursor.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            let end = min(start + Self.pageSize, ids.count)
+            return GramListAnswer(
+                messages: ids[start..<end].map {
+                    GramMessage(id: $0, direction: .agentToOwner, from: "scout", text: $0,
+                                createdUnixMs: 1_750_000_000_000, readByOwner: true)
+                },
+                digest: "d", storeID: "store-1", hasMore: end < ids.count, unreadCount: 0)
+        }
+
+        func tap(_ id: String) async -> GramReplyJumpState.SearchResult? {
+            await GramReplyJumpState.find(
+                maxPages: 5,
+                plan: {
+                    let loaded = inbox.messages.map(\.id)
+                    return jump.planJump(to: id, visibleMessageIDs: loaded, allMessageIDs: loaded,
+                                         currentRenderLimit: 80, activeSearch: "")
+                },
+                hasOlder: { inbox.nextCursor != nil },
+                loadOlder: {
+                    guard !failsLoading, let cursor = inbox.nextCursor else { return false }
+                    pagesLoaded += 1
+                    return inbox.appendPage(page(after: cursor), generation: inbox.generation)
+                }
+            )
+        }
+    }
+
+    /// #1195: a quote whose original is gone answers the tap instead of doing nothing.
+    @MainActor
+    func testTappingAQuoteOfADeletedMessageSaysItIsGone() async {
+        let loaded = QuoteTap(total: 20, deleted: "g-7")
+        let gone = await loaded.tap("g-7")
+        XCTAssertEqual(gone, .unavailable)
+        XCTAssertEqual(loaded.pagesLoaded, 0)
+
+        let paged = QuoteTap(total: 100, deleted: "g-70")
+        let goneAfterPaging = await paged.tap("g-70")
+        XCTAssertEqual(goneAfterPaging, .unavailable)
+        XCTAssertEqual(paged.pagesLoaded, 2, "only once every page is loaded")
+    }
+
+    /// #1195: an original further back than one tap looks says so, and the next tap goes on.
+    @MainActor
+    func testTappingAQuoteFurtherBackThanFivePagesOffersToGoOn() async {
+        let feed = QuoteTap(total: 400)
+        let first = await feed.tap("g-247")
+        XCTAssertEqual(first, .notFoundYet)
+        XCTAssertEqual(feed.pagesLoaded, 5)
+        let second = await feed.tap("g-247")
+        XCTAssertEqual(second, .found(.init(targetID: "g-247", renderLimit: 248, clearsSearch: false)))
+        XCTAssertEqual(feed.pagesLoaded, 6)
+    }
+
+    @MainActor
+    func testTappingAQuoteReportsAPageThatDidNotLoad() async {
+        let feed = QuoteTap(total: 400)
+        feed.failsLoading = true
+        let result = await feed.tap("g-60")
+        XCTAssertEqual(result, .failed)
+    }
+
+    /// Leaving the page or tapping another quote cancels the look: no late note.
+    @MainActor
+    func testACancelledQuoteTapSaysNothing() async {
+        let feed = QuoteTap(total: 400)
+        let task = Task { @MainActor in await feed.tap("g-999") }
+        task.cancel()
+        let result = await task.value
+        XCTAssertNil(result)
+    }
+
     // MARK: - GramInbox pending notification tracking & transitions
 
     func testGramInboxTracksPendingNotificationsAndDetectsSettlement() {

@@ -1,0 +1,653 @@
+{
+  "version": 1,
+  "description": "Shared cross-platform conformance cases for :::chart directives (desktop/web TypeScript and iOS/macOS HerdrKit Swift).",
+  "cases": [
+    {
+      "name": "line_basic",
+      "markdown": ":::chart December was your best month\ntype: line; unit: thousand euros; highlight: Dec\n| Month | 2026 | 2025 |\n|---|---:|---:|\n| Nov | 10.6 | 8.2 |\n| Dec | 12.5 | 9.0 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "December was your best month",
+        "unit": "thousand euros",
+        "highlight": "Dec",
+        "note": null,
+        "labels": ["Nov", "Dec"],
+        "series": [
+          { "name": "2026", "values": [10.6, 12.5] },
+          { "name": "2025", "values": [8.2, 9] }
+        ]
+      }
+    },
+    {
+      "name": "line_alias_area",
+      "markdown": ":::chart Steady climb\ntype: area; unit: orders\n| Week | Orders |\n|---|---:|\n| W1 | 40 |\n| W2 | 55 |\n| W3 | 72 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "Steady climb",
+        "unit": "orders",
+        "highlight": null,
+        "note": null,
+        "labels": ["W1", "W2", "W3"],
+        "series": [
+          { "name": "Orders", "values": [40, 55, 72] }
+        ]
+      }
+    },
+    {
+      "name": "bars_single",
+      "markdown": ":::chart Sunday is the busiest day\ntype: bars; unit: orders\n| Day | Orders |\n|---|---:|\n| Mon | 31 |\n| Tue | 28 |\n| Wed | 34 |\n| Sun | 88 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Sunday is the busiest day",
+        "unit": "orders",
+        "highlight": null,
+        "note": null,
+        "labels": ["Mon", "Tue", "Wed", "Sun"],
+        "series": [
+          { "name": "Orders", "values": [31, 28, 34, 88] }
+        ]
+      }
+    },
+    {
+      "name": "bars_grouped",
+      "markdown": ":::chart Online vs shop\ntype: bars; highlight: Online\n| Quarter | Online | Shop |\n|---|---:|---:|\n| Q1 | 120 | 95 |\n| Q2 | 145 | 102 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Online vs shop",
+        "unit": null,
+        "highlight": "Online",
+        "note": null,
+        "labels": ["Q1", "Q2"],
+        "series": [
+          { "name": "Online", "values": [120, 145] },
+          { "name": "Shop", "values": [95, 102] }
+        ]
+      }
+    },
+    {
+      "name": "bars_alias_bar",
+      "markdown": ":::chart Daily count\ntype: bar\n| Day | Count |\n|---|---:|\n| Mon | 5 |\n| Tue | 8 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Daily count",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Mon", "Tue"],
+        "series": [
+          { "name": "Count", "values": [5, 8] }
+        ]
+      }
+    },
+    {
+      "name": "bars_alias_column",
+      "markdown": ":::chart Monthly shipments\ntype: column\n| Month | Parcels |\n|---|---:|\n| Oct | 64 |\n| Nov | 81 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Monthly shipments",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Oct", "Nov"],
+        "series": [
+          { "name": "Parcels", "values": [64, 81] }
+        ]
+      }
+    },
+    {
+      "name": "stacked_basic",
+      "markdown": ":::chart Revenue mix\ntype: stacked; unit: euros\n| Quarter | Boxes | Candles | Mugs |\n|---|---:|---:|---:|\n| Q1 | 2100 | 800 | 500 |\n| Q2 | 2600 | 950 | 610 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "stacked",
+        "title": "Revenue mix",
+        "unit": "euros",
+        "highlight": null,
+        "note": null,
+        "labels": ["Q1", "Q2"],
+        "series": [
+          { "name": "Boxes", "values": [2100, 2600] },
+          { "name": "Candles", "values": [800, 950] },
+          { "name": "Mugs", "values": [500, 610] }
+        ]
+      }
+    },
+    {
+      "name": "ranking_basic",
+      "markdown": ":::chart Gift boxes sell best\ntype: ranking; unit: euros\n| Product | Sales |\n|---|---:|\n| Gift box, large | €4,320 |\n| Gift box, small | €1,775 |\n| Candle set | €1,600 |\n| Ceramic mug | €1,044 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "ranking",
+        "title": "Gift boxes sell best",
+        "unit": "euros",
+        "highlight": null,
+        "note": null,
+        "labels": ["Gift box, large", "Gift box, small", "Candle set", "Ceramic mug"],
+        "series": [
+          { "name": "Sales", "values": [4320, 1775, 1600, 1044] }
+        ]
+      }
+    },
+    {
+      "name": "ranking_alias_hbar",
+      "markdown": ":::chart Top channels\ntype: hbar\n| Channel | Visits |\n|---|---:|\n| Direct | 410 |\n| Search | 290 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "ranking",
+        "title": "Top channels",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Direct", "Search"],
+        "series": [
+          { "name": "Visits", "values": [410, 290] }
+        ]
+      }
+    },
+    {
+      "name": "parts_basic",
+      "markdown": ":::chart Half the orders come from Instagram\ntype: parts; note: 312 orders in December\n| Source | Orders |\n|---|---:|\n| Instagram | 156 |\n| Google | 75 |\n| Friends | 50 |\n| Market stand | 31 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "parts",
+        "title": "Half the orders come from Instagram",
+        "unit": null,
+        "highlight": null,
+        "note": "312 orders in December",
+        "labels": ["Instagram", "Google", "Friends", "Market stand"],
+        "series": [
+          { "name": "Orders", "values": [156, 75, 50, 31] }
+        ]
+      }
+    },
+    {
+      "name": "parts_alias_pie",
+      "markdown": ":::chart Budget share\ntype: pie\n| Bucket | Share |\n|---|---:|\n| Stock | 60 |\n| Shipping | 40 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "parts",
+        "title": "Budget share",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Stock", "Shipping"],
+        "series": [
+          { "name": "Share", "values": [60, 40] }
+        ]
+      }
+    },
+    {
+      "name": "parts_alias_donut",
+      "markdown": ":::chart Device split\ntype: donut\n| Device | Users |\n|---|---:|\n| Phone | 70 |\n| Desktop | 30 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "parts",
+        "title": "Device split",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Phone", "Desktop"],
+        "series": [
+          { "name": "Users", "values": [70, 30] }
+        ]
+      }
+    },
+    {
+      "name": "change_basic",
+      "markdown": ":::chart Every page opens faster now\ntype: change; unit: seconds\n| Page | Before | After |\n|---|---:|---:|\n| Home | 4.2 | 1.1 |\n| Product | 5.6 | 1.6 |\n| Cart | 3.8 | 0.9 |\n| Checkout | 6.4 | 1.8 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "change",
+        "title": "Every page opens faster now",
+        "unit": "seconds",
+        "highlight": null,
+        "note": null,
+        "labels": ["Home", "Product", "Cart", "Checkout"],
+        "series": [
+          { "name": "Before", "values": [4.2, 5.6, 3.8, 6.4] },
+          { "name": "After", "values": [1.1, 1.6, 0.9, 1.8] }
+        ]
+      }
+    },
+    {
+      "name": "change_alias_beforeafter",
+      "markdown": ":::chart Support response time\ntype: beforeafter\n| Team | Old | New |\n|---|---:|---:|\n| Email | 18 | 6 |\n| Chat | 5 | 2 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "change",
+        "title": "Support response time",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Email", "Chat"],
+        "series": [
+          { "name": "Old", "values": [18, 5] },
+          { "name": "New", "values": [6, 2] }
+        ]
+      }
+    },
+    {
+      "name": "change_alias_dumbbell",
+      "markdown": ":::chart Conversion rate\ntype: dumbbell; unit: %\n| Step | Last | Now |\n|---|---:|---:|\n| Landing | 3.2% | 4.8% |\n| Checkout | 1.9% | 2.7% |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "change",
+        "title": "Conversion rate",
+        "unit": "%",
+        "highlight": null,
+        "note": null,
+        "labels": ["Landing", "Checkout"],
+        "series": [
+          { "name": "Last", "values": [3.2, 1.9] },
+          { "name": "Now", "values": [4.8, 2.7] }
+        ]
+      }
+    },
+    {
+      "name": "timeline_iso_and_milestone",
+      "markdown": ":::chart Ready before Valentine's Day\ntype: timeline; highlight: Order material\n| Task | Start | End |\n|---|---|---|\n| Design the box | 2027-01-04 | 2027-01-16 |\n| Order material | 2027-01-12 | 2027-01-24 |\n| On sale | 2027-02-11 | |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "timeline",
+        "title": "Ready before Valentine's Day",
+        "unit": null,
+        "highlight": "Order material",
+        "note": null,
+        "labels": ["Design the box", "Order material", "On sale"],
+        "series": [
+          { "name": "Start", "values": ["2027-01-04", "2027-01-12", "2027-02-11"] },
+          { "name": "End", "values": ["2027-01-16", "2027-01-24", null] }
+        ]
+      }
+    },
+    {
+      "name": "timeline_human_dates_alias_plan",
+      "markdown": ":::chart Launch schedule\ntype: plan\n| Step | Start | End |\n|---|---|---|\n| Kickoff | 4 Jan 2027 | 11 Jan 2027 |\n| Review | 18 Jan 2027 | 1 Feb 2027 |\n| Launch | 8 Feb 2027 | - |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "timeline",
+        "title": "Launch schedule",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Kickoff", "Review", "Launch"],
+        "series": [
+          { "name": "Start", "values": ["2027-01-04", "2027-01-18", "2027-02-08"] },
+          { "name": "End", "values": ["2027-01-11", "2027-02-01", null] }
+        ]
+      }
+    },
+    {
+      "name": "timeline_alias_gantt_one_column",
+      "markdown": ":::chart Milestones\ntype: gantt\n| Event | Date |\n|---|---|\n| Alpha | 2027-03-01 |\n| Beta | 15 Mar 2027 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "timeline",
+        "title": "Milestones",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Alpha", "Beta"],
+        "series": [
+          { "name": "Date", "values": ["2027-03-01", "2027-03-15"] }
+        ]
+      }
+    },
+    {
+      "name": "heatmap_basic",
+      "markdown": ":::chart Orders by day and time\ntype: heatmap; note: darker is quiet, brighter is busy\n| Day | 08:00 | 14:00 | 20:00 |\n|---|---:|---:|---:|\n| Mon | 2 | 4 | 6 |\n| Sun | 4 | 7 | 15 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "heatmap",
+        "title": "Orders by day and time",
+        "unit": null,
+        "highlight": null,
+        "note": "darker is quiet, brighter is busy",
+        "labels": ["Mon", "Sun"],
+        "series": [
+          { "name": "08:00", "values": [2, 4] },
+          { "name": "14:00", "values": [4, 7] },
+          { "name": "20:00", "values": [6, 15] }
+        ]
+      }
+    },
+    {
+      "name": "scatter_basic",
+      "markdown": ":::chart Price vs units sold\ntype: scatter; highlight: Gift box\n| Item | Price | Sold |\n|---|---:|---:|\n| Mug | 18 | 58 |\n| Candle | 25 | 64 |\n| Gift box | 45 | 96 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "scatter",
+        "title": "Price vs units sold",
+        "unit": null,
+        "highlight": "Gift box",
+        "note": null,
+        "labels": ["Mug", "Candle", "Gift box"],
+        "series": [
+          { "name": "Price", "values": [18, 25, 45] },
+          { "name": "Sold", "values": [58, 64, 96] }
+        ]
+      }
+    },
+    {
+      "name": "options_case_insensitive_and_unknown_ignored",
+      "markdown": ":::chart Quarterly summary\nTYPE: LINE; Unknown: ignored; UNIT: orders; NOTE: excludes returns; HIGHLIGHT: 2026\n| Q | 2026 | 2025 |\n|---|---:|---:|\n| Q1 | 10 | 8 |\n| Q2 | 14 | 11 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "Quarterly summary",
+        "unit": "orders",
+        "highlight": "2026",
+        "note": "excludes returns",
+        "labels": ["Q1", "Q2"],
+        "series": [
+          { "name": "2026", "values": [10, 14] },
+          { "name": "2025", "values": [8, 11] }
+        ]
+      }
+    },
+    {
+      "name": "options_missing_title",
+      "markdown": ":::chart\ntype: bars\n| Day | Sales |\n|---|---:|\n| Mon | 10 |\n| Tue | 15 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": null,
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Mon", "Tue"],
+        "series": [
+          { "name": "Sales", "values": [10, 15] }
+        ]
+      }
+    },
+    {
+      "name": "options_like_text_unknown_first_key",
+      "markdown": ":::chart Shop counts\nsource: shop ledger; type: line\n| Day | Orders |\n|---|---:|\n| Mon | 12 |\n| Tue | 18 |\n| Wed | 15 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Shop counts",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Mon", "Tue", "Wed"],
+        "series": [
+          { "name": "Orders", "values": [12, 18, 15] }
+        ]
+      }
+    },
+    {
+      "name": "text_before_and_after_table",
+      "markdown": ":::chart Weekly trend\nHere are the weekly figures.\n\ntype: line; unit: visits\n| Week | Visits |\n|---|---:|\n| W1 | 100 |\n| W2 | 120 |\n\nTotals exclude bots.\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "Weekly trend",
+        "unit": "visits",
+        "highlight": null,
+        "note": null,
+        "labels": ["W1", "W2"],
+        "series": [
+          { "name": "Visits", "values": [100, 120] }
+        ]
+      }
+    },
+    {
+      "name": "nested_block_four_colons",
+      "markdown": "::::note Summary\n:::chart Nested sales\ntype: bars\n| Day | Sales |\n|---|---:|\n| Mon | 9 |\n| Tue | 12 |\n:::\n::::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Nested sales",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Mon", "Tue"],
+        "series": [
+          { "name": "Sales", "values": [9, 12] }
+        ]
+      }
+    },
+    {
+      "name": "chart_inside_callout",
+      "markdown": ":::tip Key finding\n:::chart Inside tip\ntype: ranking\n| Item | Score |\n|---|---:|\n| Alpha | 92 |\n| Beta | 74 |\n:::\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "ranking",
+        "title": "Inside tip",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Alpha", "Beta"],
+        "series": [
+          { "name": "Score", "values": [92, 74] }
+        ]
+      }
+    },
+    {
+      "name": "chart_inside_list",
+      "markdown": "- First takeaway\n\n  :::chart Inside list\n  type: bars\n  | Day | Count |\n  |---|---:|\n  | Mon | 3 |\n  | Tue | 7 |\n  :::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Inside list",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Mon", "Tue"],
+        "series": [
+          { "name": "Count", "values": [3, 7] }
+        ]
+      }
+    },
+    {
+      "name": "numbers_currency_percent_spaces_minus",
+      "markdown": ":::chart Number formats\ntype: line\n| Case | Value |\n|---|---:|\n| Euro comma | €12,480 |\n| Dollar mix | $1,234.5 |\n| Comma decimal pct | 12,5% |\n| Dot thousand comma dec | 1.234,5 |\n| Unicode minus | −42.5 |\n| Ascii minus | -10 |\n| Space thousand | 1 200 |\n| Dot three digits | 1.234 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "Number formats",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": [
+          "Euro comma",
+          "Dollar mix",
+          "Comma decimal pct",
+          "Dot thousand comma dec",
+          "Unicode minus",
+          "Ascii minus",
+          "Space thousand",
+          "Dot three digits"
+        ],
+        "series": [
+          { "name": "Value", "values": [12480, 1234.5, 12.5, 1234.5, -42.5, -10, 1200, 1.234] }
+        ]
+      }
+    },
+    {
+      "name": "numbers_gaps",
+      "markdown": ":::chart Series with gaps\ntype: line\n| Month | Value |\n|---|---:|\n| Jan | 10 |\n| Feb |  |\n| Mar | - |\n| Apr | n/a |\n| May | N/A |\n| Jun | 25 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "Series with gaps",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Jan", "Feb", "Mar", "Apr", "May", "Jun"],
+        "series": [
+          { "name": "Value", "values": [10, null, null, null, null, 25] }
+        ]
+      }
+    },
+    {
+      "name": "numbers_negatives_bars",
+      "markdown": ":::chart Net change\ntype: bars; unit: %\n| Month | Delta |\n|---|---:|\n| Oct | -4.5% |\n| Nov | 2.1% |\n| Dec | 8.3% |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Net change",
+        "unit": "%",
+        "highlight": null,
+        "note": null,
+        "labels": ["Oct", "Nov", "Dec"],
+        "series": [
+          { "name": "Delta", "values": [-4.5, 2.1, 8.3] }
+        ]
+      }
+    },
+    {
+      "name": "infer_line_months_5_rows",
+      "markdown": ":::chart Monthly traffic\n| Month | Visits |\n|---|---:|\n| Jan | 100 |\n| Feb | 110 |\n| Mar | 125 |\n| Apr | 118 |\n| May | 140 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "Monthly traffic",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Jan", "Feb", "Mar", "Apr", "May"],
+        "series": [
+          { "name": "Visits", "values": [100, 110, 125, 118, 140] }
+        ]
+      }
+    },
+    {
+      "name": "infer_line_iso_dates_5_rows",
+      "markdown": ":::chart Daily signups\n| Date | Signups |\n|---|---:|\n| 2027-01-01 | 12 |\n| 2027-01-02 | 15 |\n| 2027-01-03 | 19 |\n| 2027-01-04 | 14 |\n| 2027-01-05 | 22 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "line",
+        "title": "Daily signups",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04", "2027-01-05"],
+        "series": [
+          { "name": "Signups", "values": [12, 15, 19, 14, 22] }
+        ]
+      }
+    },
+    {
+      "name": "infer_ranking_many_rows",
+      "markdown": ":::chart Top cities\n| City | Orders |\n|---|---:|\n| Lisbon | 90 |\n| Porto | 70 |\n| Madrid | 60 |\n| Paris | 55 |\n| Lyon | 42 |\n| Rome | 38 |\n| Milan | 31 |\n| Vienna | 25 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "ranking",
+        "title": "Top cities",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Lisbon", "Porto", "Madrid", "Paris", "Lyon", "Rome", "Milan", "Vienna"],
+        "series": [
+          { "name": "Orders", "values": [90, 70, 60, 55, 42, 38, 31, 25] }
+        ]
+      }
+    },
+    {
+      "name": "infer_ranking_long_label",
+      "markdown": ":::chart Best sellers\n| Product | Sold |\n|---|---:|\n| Gift box, large | 96 |\n| Candle set | 64 |\n| Ceramic mug | 58 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "ranking",
+        "title": "Best sellers",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Gift box, large", "Candle set", "Ceramic mug"],
+        "series": [
+          { "name": "Sold", "values": [96, 64, 58] }
+        ]
+      }
+    },
+    {
+      "name": "infer_bars_default",
+      "markdown": ":::chart Four months\n| Month | Orders |\n|---|---:|\n| Jan | 30 |\n| Feb | 35 |\n| Mar | 40 |\n| Apr | 45 |\n:::",
+      "expect": {
+        "kind": "chart",
+        "type": "bars",
+        "title": "Four months",
+        "unit": null,
+        "highlight": null,
+        "note": null,
+        "labels": ["Jan", "Feb", "Mar", "Apr"],
+        "series": [
+          { "name": "Orders", "values": [30, 35, 40, 45] }
+        ]
+      }
+    },
+    {
+      "name": "fallback_unclosed_streaming",
+      "markdown": ":::chart Still streaming\ntype: line\n| Month | Sales |\n|---|---:|\n| Nov | 10 |\n| Dec | 12 |",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_unknown_type",
+      "markdown": ":::chart Unknown type\ntype: radar\n| Axis | Score |\n|---|---:|\n| Speed | 8 |\n| Cost | 6 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_no_table",
+      "markdown": ":::chart Missing table\nJust a sentence, no table here.\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_two_tables",
+      "markdown": ":::chart Two tables\n| A | B |\n|---|---:|\n| x | 1 |\n\n| C | D |\n|---|---:|\n| y | 2 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_non_numeric_series",
+      "markdown": ":::chart Text in numbers\ntype: bars\n| Item | Rating |\n|---|---|\n| Box | great |\n| Mug | good |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_ranking_two_series",
+      "markdown": ":::chart Wrong ranking shape\ntype: ranking\n| Item | A | B |\n|---|---:|---:|\n| Box | 10 | 20 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_stacked_one_series",
+      "markdown": ":::chart Wrong stacked shape\ntype: stacked\n| Q | Total |\n|---|---:|\n| Q1 | 100 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_parts_negative",
+      "markdown": ":::chart Negative parts\ntype: parts\n| Source | Value |\n|---|---:|\n| Direct | 50 |\n| Returns | -10 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_heatmap_negative",
+      "markdown": ":::chart Negative heatmap\ntype: heatmap\n| Day | AM | PM |\n|---|---:|---:|\n| Mon | 5 | -2 |\n| Tue | 3 | 4 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_change_wrong_series",
+      "markdown": ":::chart Wrong change shape\ntype: change\n| Page | A | B | C |\n|---|---:|---:|---:|\n| Home | 1 | 2 | 3 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_scatter_wrong_series",
+      "markdown": ":::chart Wrong scatter shape\ntype: scatter\n| Item | X |\n|---|---:|\n| Mug | 18 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_timeline_bad_date",
+      "markdown": ":::chart Bad timeline date\ntype: timeline\n| Task | Start | End |\n|---|---|---|\n| Prep | sometime | 2027-01-10 |\n:::",
+      "expect": { "kind": "table" }
+    },
+    {
+      "name": "fallback_too_many_series",
+      "markdown": ":::chart Nine series\ntype: line\n| X | S1 | S2 | S3 | S4 | S5 | S6 | S7 | S8 | S9 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n| A | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |\n:::",
+      "expect": { "kind": "table" }
+    }
+  ]
+}

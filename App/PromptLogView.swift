@@ -19,7 +19,6 @@ enum PromptLogPreference {
 final class PromptLogStore: ObservableObject {
     @Published private(set) var board = PromptLogBoard.empty
     @Published private(set) var supported = false
-    @Published private(set) var loaded = false
     @Published private(set) var badgeCount = 0
     @Published private(set) var popoverState = PromptLogPopoverState()
     /// The capability ping failed, so whether this server has `prompt_log` is not known yet
@@ -47,6 +46,10 @@ final class PromptLogStore: ObservableObject {
 
     /// Last read per-machine batches keyed by `machine.alias ?? ""`.
     private var batchesByMachine: [String: PromptLogMachineBatch] = [:]
+    /// Which machines answered their last read.
+    @Published private var reads = PromptLogReads()
+    /// The connected herdr's saved machines, from its last answered `machine.status`.
+    private(set) var savedMachines: [SavedMachineStatus] = []
     /// Marks shown read over the batches: while being sent (a refused one goes at once, so its
     /// replies show unread again even when no read follows) and, once taken, until a successful
     /// read of their machine started after the ack (see `PromptLogPendingMark.settle`).
@@ -56,6 +59,10 @@ final class PromptLogStore: ObservableObject {
     /// confirm it.
     private var sequence = 0
     private var lastMachines: [GuestMachine] = []
+    /// The machines read: the connected herdr alone until the home names them.
+    private var readMachines: [GuestMachine] {
+        lastMachines.isEmpty ? [GuestMachine(alias: nil, label: "")] : lastMachines
+    }
     private var lastIncludeGuests = false
     /// Monotonic counter bumped on each refresh; `appliedGeneration` tracks the newest applied
     /// response per machine so a cancelled or failed newer refresh (e.g. quickly closing the
@@ -91,10 +98,31 @@ final class PromptLogStore: ObservableObject {
         let since: Double
     }
 
+    /// Names the machines whose prompts could not be read; nil when all could.
+    var failureNote: String? { reads.failureNote(for: readMachines) }
+    /// What the sheet says when `board` is empty.
+    var emptyText: String { reads.emptyText(for: readMachines) }
+
     private struct MachineResult: Sendable {
         let machine: GuestMachine
         let list: PromptLogListResult?
         let error: Error?
+    }
+
+    /// Reads the saved machines (`machine.status`). A failed read keeps the last ones, shows as
+    /// a failure (a saved machine may be missing) and is tried again by `poll`.
+    func readSavedMachines(client: HerdrClient) async {
+        do {
+            savedMachines = try await client.machineStatuses()
+            reads.recordSavedMachines(answered: true)
+        } catch {
+            // A herdr that predates `machine.status` has none to name.
+            if Self.isMissingFeature(error) {
+                reads.recordSavedMachines(answered: true)
+            } else if !Task.isCancelled {
+                reads.recordSavedMachines(answered: false)
+            }
+        }
     }
 
     func refresh(
@@ -115,14 +143,13 @@ final class PromptLogStore: ObservableObject {
         } catch {
             // No answer is not a "no": keep what is shown and let the backstop ask again.
             supportUnknown = !supported
-            loaded = true
             return
         }
         supportUnknown = false
         guard caps?.promptLog == true else {
             supported = false
-            loaded = true
             batchesByMachine = [:]
+            reads.reset()
             peerFilter.reset()
             lastPeerSummaries = []
             appliedGeneration = [:]
@@ -132,9 +159,10 @@ final class PromptLogStore: ObservableObject {
         }
         supported = true
 
-        let allTargets = machines.isEmpty ? [GuestMachine(alias: nil, label: "")] : machines
+        let allTargets = readMachines
         let activePeerAliases = Set(allTargets.compactMap(\.alias).filter { !$0.isEmpty })
         peerFilter.prune(keepingAliases: activePeerAliases)
+        reads.prune(keepingAliases: activePeerAliases)
         let now = Date().timeIntervalSinceReferenceDate
         let targets = allTargets.filter {
             peerFilter.shouldQuery(alias: $0.alias, now: now, onlyAliases: onlyAliases, includeUnsupported: includeUnsupported)
@@ -142,7 +170,6 @@ final class PromptLogStore: ObservableObject {
         guard !targets.isEmpty else {
             let activeKeys = Set(allTargets.map { $0.alias ?? "" })
             batchesByMachine = batchesByMachine.filter { activeKeys.contains($0.key) }
-            loaded = true
             rebuildBoard()
             return
         }
@@ -178,8 +205,7 @@ final class PromptLogStore: ObservableObject {
         }
         guard myFilter == filterGeneration else { return }
 
-        let latestTargets = lastMachines.isEmpty ? [GuestMachine(alias: nil, label: "")] : lastMachines
-        let activeKeys = Set(latestTargets.map { $0.alias ?? "" })
+        let activeKeys = Set(readMachines.map { $0.alias ?? "" })
         batchesByMachine = batchesByMachine.filter { activeKeys.contains($0.key) }
 
         let finishedAt = Date().timeIntervalSinceReferenceDate
@@ -193,6 +219,10 @@ final class PromptLogStore: ObservableObject {
                     // newer reachability change cleared this peer while the pass was in flight.
                     peerFilter.recordUnsupported(alias: result.machine.alias, at: finishedAt, startedSeq: started)
                     batchesByMachine.removeValue(forKey: key)
+                    reads.record(alias: result.machine.alias, answered: true)
+                } else if !Task.isCancelled {
+                    peerFilter.recordFailed(alias: result.machine.alias)
+                    reads.record(alias: result.machine.alias, answered: false)
                 }
                 // Transient error or cancellation: keep any stale batch and leave
                 // `appliedGeneration[key]` untouched so an older in-flight read can still land.
@@ -201,6 +231,7 @@ final class PromptLogStore: ObservableObject {
             if let list = result.list {
                 appliedGeneration[key] = mine
                 peerFilter.recordSupported(alias: result.machine.alias)
+                reads.record(alias: result.machine.alias, answered: true)
                 fresh.insert(key)
                 batchesByMachine[key] = PromptLogMachineBatch(
                     machineAlias: result.machine.alias,
@@ -215,7 +246,6 @@ final class PromptLogStore: ObservableObject {
         }
         pendingMarks = PromptLogPendingMark.settle(pendingMarks, loaded: Set(batchesByMachine.keys),
                                                    fresh: fresh, started: started)
-        loaded = true
         rebuildBoard()
         readSeenReplies()
     }
@@ -402,30 +432,38 @@ final class PromptLogStore: ObservableObject {
     }
 
     /// Runs the `prompt_log.changed` subscription alongside a 30 s ambient backstop poll until
-    /// cancelled. Uses the latest machines and guest-inclusion preference passed to `refresh`.
+    /// cancelled. The poll reads the machines `machines` names then; the subscription, the
+    /// connected one. Both use the latest guest-inclusion preference passed to `refresh`.
     /// While a failed ping left support unknown, the backstop alone runs, asking again, and the
     /// subscription starts once support is confirmed.
-    func runLiveLoop(client: HerdrClient) async {
+    func runLiveLoop(client: HerdrClient, machines: @escaping @MainActor () -> [GuestMachine]) async {
         while !supported {
             guard supportUnknown, !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
             if Task.isCancelled { return }
-            await refresh(client: client, machines: lastMachines, includeGuests: lastIncludeGuests)
+            await poll(client: client, machines: machines)
         }
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.runEventStream(client: client) }
-            group.addTask { await self.runAmbientPoll(client: client) }
+            group.addTask { await self.runAmbientPoll(client: client, machines: machines) }
         }
+    }
+
+    /// One backstop poll: a failed read of the saved machines first, so the machines it names
+    /// are read at once (herdrup#1596).
+    func poll(client: HerdrClient, machines: @MainActor () -> [GuestMachine]) async {
+        if reads.savedMachinesFailed { await readSavedMachines(client: client) }
+        await refresh(client: client, machines: machines(), includeGuests: lastIncludeGuests)
     }
 
     /// The ambient backstop poll's interval (30 s).
     private static let backstopNanoseconds: UInt64 = 30_000_000_000
 
-    private func runAmbientPoll(client: HerdrClient) async {
+    private func runAmbientPoll(client: HerdrClient, machines: @MainActor () -> [GuestMachine]) async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
             if Task.isCancelled { return }
-            await refresh(client: client, machines: lastMachines, includeGuests: lastIncludeGuests)
+            await poll(client: client, machines: machines)
         }
     }
 
@@ -651,6 +689,14 @@ struct PromptLogSheet: View {
                                 .transition(AppMotion.opacityTransition)
                             }
                         }
+                        if let note = store.failureNote {
+                            Text(note)
+                                .font(Typography.app(13))
+                                .foregroundStyle(Palette.textDim)
+                                .padding(.horizontal, DesignTokens.Space.screenInset)
+                                .padding(.top, DesignTokens.Space.stackLarge)
+                                .accessibilityIdentifier("prompt-log-failure")
+                        }
                     }
                     .padding(.bottom, 12)
                     .background {
@@ -710,9 +756,11 @@ struct PromptLogSheet: View {
     private var emptyState: some View {
         VStack(spacing: 6) {
             Spacer()
-            Text("No recent prompts")
+            Text(store.emptyText)
                 .font(Typography.app(15, .medium))
                 .foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, DesignTokens.Space.screenInset)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -869,51 +917,19 @@ private struct PromptLogRow: View {
     }
 
     var body: some View {
-        Button {
-            guard let onOpen else { return }
-            AppHaptics.impact(.light)
-            onOpen()
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                AgentAvatarView(
-                    agent: agent,
-                    name: agentDisplayName,
-                    size: 32,
-                    glyphSize: 14
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(entry.displayPrompt)
-                            .font(Typography.app(14, .medium))
-                            .foregroundStyle(entry.isUntitledTerminalPrompt ? Palette.textDim : Palette.text)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        HStack(spacing: 6) {
-                            if entry.canMarkRead {
-                                Circle()
-                                    .fill(Palette.brand)
-                                    .frame(width: 6, height: 6)
-                                    .accessibilityHidden(true)
-                            }
-                            Text(ageText)
-                                .font(Typography.app(12))
-                                .foregroundStyle(Palette.textFaint)
-                                .monospacedDigit()
-                        }
-                        .opacity(hovered ? 0 : 1)
-                    }
-                    Text(subtitleLine)
-                        .font(Typography.app(13))
-                        .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
+        Group {
+            if let onOpen {
+                Button {
+                    AppHaptics.impact(.light)
+                    onOpen()
+                } label: {
+                    rowContent
                 }
+                .buttonStyle(.listRow)
+            } else {
+                rowContent
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(hovered ? Palette.surface : Color.clear)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.listRow)
         .overlay(alignment: .trailing) {
             if hovered {
                 hoverActions
@@ -924,6 +940,47 @@ private struct PromptLogRow: View {
         .trailingSwipeActions(swipeActions, id: item.id, in: swipes)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("prompt-log-row-\(entry.id)")
+    }
+
+    private var rowContent: some View {
+        HStack(alignment: .center, spacing: 10) {
+            AgentAvatarView(
+                agent: agent,
+                name: agentDisplayName,
+                size: 32,
+                glyphSize: 14
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(entry.displayPrompt)
+                        .font(Typography.app(14, .medium))
+                        .foregroundStyle(entry.isUntitledTerminalPrompt ? Palette.textDim : Palette.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 6) {
+                        if entry.canMarkRead {
+                            Circle()
+                                .fill(Palette.brand)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                        }
+                        Text(ageText)
+                            .font(Typography.app(12))
+                            .foregroundStyle(Palette.textFaint)
+                            .monospacedDigit()
+                    }
+                    .opacity(hovered ? 0 : 1)
+                }
+                Text(subtitleLine)
+                    .font(Typography.app(13))
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(hovered ? Palette.surface : Color.clear)
+        .contentShape(Rectangle())
     }
 
     private var hoverActions: some View {

@@ -1,10 +1,23 @@
 import XCTest
 import UIKit
 
-/// On iPad two of these tests shrink the app into a window, which iPadOS keeps for later
-/// launches. Each returns the app to full screen when it ends (`restoreFullScreenAfterTest`,
+/// On iPad two of these tests shrink the app into a window and one moves it, which iPadOS keeps
+/// for later launches. Each returns the app to full screen when it ends (`restoreFullScreenAfterTest`,
 /// HerdrUITests/Support/FullScreen.swift), so the class can run anywhere in the `ipad` shard.
 final class AgentListChromeTests: XCTestCase {
+    /// A drag that catches the window's title bar moves the window, and iPadOS keeps it there for
+    /// every later launch: restoreFullScreen must undo that too, or one slip fails other tests.
+    func testAMovedIPadWindowReturnsToFullScreen() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "iPad windows")
+        let app = XCUIApplication.launched(mock: "list")
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.exists(within: 10))
+        window.titleBar.press(forDuration: 0.6, thenDragTo: window.titleBar.withOffset(CGVector(dx: 300, dy: 120)))
+        window.waitForSettledFrame()
+        XCTAssertFalse(app.isFullScreen, "the drag should have moved the window: \(window.frame)")
+        app.restoreFullScreen()
+    }
+
     func testBackReturnsFromAgentsToMachines() {
         let app = XCUIApplication.launched(mock: "list")
         let back = app.buttons[UIDevice.current.userInterfaceIdiom == .pad ? "agents-back" : "Back"].firstMatch
@@ -23,7 +36,7 @@ final class AgentListChromeTests: XCTestCase {
         }
         XCTAssertTrue(back.isHittableOnScreen)
         back.tap()
-        XCTAssertTrue(app.staticTexts["connect to your machine"].exists(within: 5))
+        XCTAssertTrue(app.staticTexts["See and steer the coding agents on your computer"].exists(within: 5))
     }
 
     /// iPad: Back leads in full screen (no window controls on the left), joins the
@@ -73,6 +86,35 @@ final class AgentListChromeTests: XCTestCase {
             // The window survived from an earlier run; the window case above still ran.
             throw XCTSkip("started in a restored window: the full-screen half was not exercised")
         }
+    }
+
+    /// On iPad the voice card floats below the status bar, so the clock stays while it is open.
+    func testVoiceCardLeavesTheClockOnIPad() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("the card covers the status bar's row on iPhone")
+        }
+        continueAfterFailure = false
+        /// The screen once `element` is there, with the clock at its top left.
+        func screen(_ element: (XCUIApplication) -> XCUIElement,
+                    _ environment: [String: String] = [:]) throws -> ScreenPixels {
+            let app = XCUIApplication.launched(mock: "list", environment: environment)
+            XCTAssertTrue(element(app).exists(within: 15), app.debugDescription)
+            element(app).waitForSettledFrame()
+            let shot = XCUIScreen.main.screenshot()
+            attach(shot, environment.isEmpty ? "ipad-list" : "ipad-voice-card")
+            return try XCTUnwrap(ScreenPixels(shot))
+        }
+        func list() throws -> ScreenPixels { try screen { $0.buttons["New agent"].firstMatch } }
+        let clock = CGRect(x: 8, y: 3, width: 72, height: 22)
+
+        let before = try list()
+        let card = try screen({ $0.buttons["voice-command-cancel"].firstMatch },
+                              ["HERDR_MOCK_VOICE_TRANSCRIPT": "message the herdr agent hello",
+                               "HERDR_MOCK_VOICE_HOLD": "1"])
+        // A minute can pass between the two launches: the list after it then has the card's time.
+        XCTAssertTrue(try before.shareDrawn(in: clock, alsoIn: card) > 0.8
+                        || list().shareDrawn(in: clock, alsoIn: card) > 0.8,
+                      "the clock must stay readable while the voice card is open")
     }
 
     /// Pixels, not element frames: a control's frame includes its 44 pt tap band, so it is

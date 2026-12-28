@@ -78,11 +78,17 @@ struct GuestPaneView: View {
     @State private var transcriptCapable = false
     /// The host serves `agy` transcripts to guests (its pong's `transcript_agy`).
     @State private var transcriptAgyCapable = false
+    /// The host serves `claude` transcripts to guests (its pong's `transcript_claude`).
+    @State private var transcriptClaudeCapable = false
+    /// The host serves `codex` transcripts to guests (its pong's `transcript_codex`).
+    @State private var transcriptCodexCapable = false
     /// The Chat tab's first appearance in this mount has set the tab from Settings' "omp
     /// agents open in"; after that the guest's own pick stands.
     @State private var chatDefaulted = false
     /// The host serves omp agents' topics (its pong's `agent_topics`).
     @State private var topicsCapable = false
+    /// Device-wide preference: show every step, command and path in chat (default: simple view).
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
     /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
     /// prompt history) for this granted agent.
@@ -239,22 +245,27 @@ struct GuestPaneView: View {
     /// The owner shares this agent's Gram with the guest (the host's hello says so), and a
     /// Gram inbox is there to open.
     private var showsGram: Bool { features.current?.gram == true && onOpenGram != nil }
-    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy agent
-    /// on a host that also advertises `transcript_agy`, until the host says it cannot. A
-    /// hibernated agent keeps Chat available across recoverable `transcript_unsupported` refusals
-    /// so older servers degrade to the Sleeping state instead of dropping to Terminal and waking it.
+    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy,
+    /// claude or codex agent on a host that also advertises its transcript capability, until
+    /// the host says it cannot. A hibernated agent keeps Chat available across recoverable
+    /// `transcript_unsupported` refusals so older servers degrade to the Sleeping state instead
+    /// of dropping to Terminal and waking it.
     private var showsChat: Bool {
         ChatPreference.supportsChat(matchedAgent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable)
+                                    agyCapable: transcriptAgyCapable,
+                                    claudeCapable: transcriptClaudeCapable,
+                                    codexCapable: transcriptCodexCapable)
             && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// A chat-capable shared agent whose transcript was refused (`transcript_unsupported`). A
-    /// fresh omp/agy agent can be refused until its session file or conversation DB opens (#881);
-    /// because hiding the Chat tab unmounts `ChatView`, recovery polling lives at pane scope so
-    /// Chat reappears without closing and reopening the share.
+    /// fresh omp/agy/claude/codex agent can be refused until its session file or conversation
+    /// DB opens (#881); because hiding the Chat tab unmounts `ChatView`, recovery polling lives
+    /// at pane scope so Chat reappears without closing and reopening the share.
     private var chatRecoveryNeeded: Bool {
         ChatPreference.needsRecovery(matchedAgent?.agent, transcriptCapable: transcriptCapable,
                                      agyCapable: transcriptAgyCapable,
+                                     claudeCapable: transcriptClaudeCapable,
+                                     codexCapable: transcriptCodexCapable,
                                      unsupported: chatModel.unsupportedRecoverable)
     }
     private var showingChat: Bool { showsChat && tab == .chat }
@@ -275,6 +286,7 @@ struct GuestPaneView: View {
     }
     /// iPhone, a topic open: the topic is its own screen, with its own "‹ Topics" and
     /// "Terminal" header, so the guest page's header, status row and tab strip step aside.
+    /// The status row comes back while the agent can't be reached: it says why the composer is off.
     private var topicFullScreen: Bool {
         sizeClass == .compact && showingTopics && topicsModel.topic(topicsModel.selectedTopicID) != nil
     }
@@ -293,6 +305,8 @@ struct GuestPaneView: View {
                     if showsGram || showsChat || showsTopics { tabStrip }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
+            } else if centerMessage != nil {
+                statusRow.padding(.top, 6).padding(.bottom, 8)
             }
             VStack(spacing: 0) {
                 ZStack(alignment: .bottom) {
@@ -327,23 +341,13 @@ struct GuestPaneView: View {
                                  guestTools: guestToolsCapable)
                         // Typing redraws this page; the chat skips it (`ChatView ==`).
                         .equatable()
-                        // Open suggestions show in the chat from the list, before the transcript has them.
-                        // Every list answer reaches the chat: the server's state wins over a local line.
                         .onAppear {
-                            let chat = chatModel
-                            topicsModel.onListed = { open, requestedAt in
-                                chat.setListedSuggestions(open, requestedAt: requestedAt)
-                            }
-                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
+                            topicsModel.connect(inboxChat: chatModel)
                             // A started topic that ended before its first turn (gone from the
                             // list: a guest has no events): back to the Inbox and its suggestion.
                             topicsModel.onStartFailed = { _ in
                                 if tab == .topics { tab = showsChat ? .chat : .terminal }
                             }
-                        }
-                        .task(id: topicsModel.suggestionsServed && availability == .running) {
-                            guard topicsModel.suggestionsServed, availability == .running else { return }
-                            await topicsModel.follow(client: client, eventsPaneID: nil)
                         }
                         .id(displayAccess.agentTarget)
                     }
@@ -432,6 +436,8 @@ struct GuestPaneView: View {
             let capabilities = try? await client.serverCapabilities()
             transcriptCapable = capabilities?.agentTranscript ?? false
             transcriptAgyCapable = capabilities?.transcriptAgy ?? false
+            transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
+            transcriptCodexCapable = capabilities?.transcriptCodex ?? false
             topicsCapable = capabilities?.agentTopics ?? false
             guestToolsCapable = capabilities?.guestTools ?? false
         }
@@ -439,7 +445,7 @@ struct GuestPaneView: View {
         // schedule (`topics_unsupported` stops; `topics_unreachable` backs off 60 s to 10 min).
         // A guest has no event stream: the task restarts, so the schedule starts over, when the
         // share comes back running after a pause, a reconnect or the host going offline, and
-        // when the agent's status changes. The Topics tab then polls the list every 15 s.
+        // when the agent's status changes. `TopicsFollow` then polls the list every 15 s.
         .task(id: [displayAccess.agentTarget, topicsCapable ? "topics" : "",
                    ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
                    availability == .running ? "running" : "", matchedAgent?.agentStatus ?? "",
@@ -448,6 +454,9 @@ struct GuestPaneView: View {
                   !topicsModel.offered else { return }
             await topicsModel.discover(client: client)
         }
+        .modifier(TopicsFollow(client: client, model: topicsModel, eventsPaneID: nil,
+                               showsInboxChat: showingChat && availability == .running && scenePhase.mountsChat,
+                               showsTopics: showingTopics && availability == .running && scenePhase.mountsChat))
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
         .onChange(of: matchedAgent, initial: true) { _, next in
@@ -461,6 +470,9 @@ struct GuestPaneView: View {
             if !wasAwake && isAwake {
                 Task { await chatModel.refresh(client: client) }
             }
+        }
+        .onChange(of: chatModel.askSettledRevision) { _, _ in
+            Task { await refresh() }
         }
         .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
@@ -502,7 +514,7 @@ struct GuestPaneView: View {
                 await chatModel.refresh(client: client)
             }
         }
-        // A shared chat-capable agent opens where Settings' "omp agents open in" says (#735), once
+        // A shared chat-capable agent opens where Settings' "Agents open in" says (#735), once
         // per mount, as the owner's page opens from it; afterwards the guest's own pick stands. If
         // a temporary refusal hid Chat before the guest picked a tab, re-resolve the default on
         // recovery so Topics stays selected when it became available during the refusal (#881).
@@ -522,7 +534,7 @@ struct GuestPaneView: View {
                 tab = .terminal
             }
         }
-        // Settings' "omp agents open in" Topics opens the Topics tab once it exists, once per
+        // Settings' "Agents open in" Topics opens the Topics tab once it exists, once per
         // mount, like Chat above, unless the guest already picked a tab; without topics that
         // setting opens Chat.
         .onChange(of: showsTopics) { _, available in
@@ -874,6 +886,15 @@ struct GuestPaneView: View {
                         else { terminalFontSize = GuestTerminalSize.defaultPoints }
                     })
             }
+            if showingChat {
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    Label(showDetails ? "Hide details" : "Show details",
+                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+                }
+                .accessibilityIdentifier("chat-toggle-details")
+            }
             if let action = guestPush.status(for: access).action {
                 Button { runPushAction(action) } label: {
                     switch action {
@@ -1056,19 +1077,18 @@ struct GuestPaneView: View {
         .clipped()
     }
 
-    private var centerMessage: (icon: String, title: String, detail: String)? {
+    private var centerMessage: (icon: String, title: String, detail: String?)? {
         switch availability {
         case .paused:
             return ("pause.fill", "\(displayAccess.agentName) isn't running",
-                    "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript.")
+                    "Past messages and files stay in Chat.")
         case .removedFromFolder:
             let title = displayAccess.folderDeleted ? "Folder deleted" : "Removed from folder"
             let detail = folderRemovedReason
                 ?? "\(displayAccess.agentName) is no longer in folder \(displayAccess.displayTitle). Go back to see the remaining agents."
             return ("folder.badge.minus", title, detail)
         case .offline:
-            return ("wifi.slash", "\(displayAccess.machineLabel) is offline",
-                    "HerdrUp will reconnect when \(displayAccess.ownerName)'s machine is back online.")
+            return ("wifi.slash", "\(displayAccess.machineLabel) is offline", nil)
         case .lost:
             return ("lock.fill", "Your access to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) has ended",
                     "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) again.")
@@ -1113,7 +1133,6 @@ struct GuestPaneView: View {
                     ComposerDraftScope {
                         ChatListenComposerSwap(
                             enabled: showingChat,
-                            hasDraft: !reply.isEmpty,
                             cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
                             onShow: { replyFocused = false },
                             onOpenVoiceSettings: onOpenVoiceSettings
@@ -1879,7 +1898,7 @@ struct SharedByChip: View {
 private struct GuestCenterMessage: View {
     let icon: String
     let title: String
-    let detail: String
+    let detail: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1891,10 +1910,12 @@ private struct GuestCenterMessage: View {
                 .padding(.bottom, 12)
             Text(title)
                 .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-                .padding(.bottom, 6)
-            Text(detail)
-                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                .lineSpacing(5)
+                .padding(.bottom, detail == nil ? 0 : 6)
+            if let detail {
+                Text(detail)
+                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                    .lineSpacing(5)
+            }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
