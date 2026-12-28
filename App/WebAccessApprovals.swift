@@ -189,7 +189,11 @@ final class WebAccessApprovalModel: ObservableObject {
     @Published var length: WebAccessLength = .thirtyDays
     @Published private(set) var expires: Date
 
+    /// Deny was tapped and has no answer yet.
+    @Published private(set) var denying = false
+
     private var web: WebAccessApproval?
+    private var claiming: Task<Void, Never>?
     private var waiting: Task<Void, Never>?
 
     init(request: ApprovalRequest, machines: [WebAccessMachine], unavailable: [String]) {
@@ -214,8 +218,13 @@ final class WebAccessApprovalModel: ObservableObject {
 
     var chosenMachines: [WebAccessMachine] { machines.filter { ticked.contains($0.id) } }
 
+    /// Claims the request, once; returns when the claim was taken or failed.
     func start() async {
-        guard phase == .starting else { return }
+        if claiming == nil { claiming = Task { await claim() } }
+        await claiming?.value
+    }
+
+    private func claim() async {
         let account = HerdrUpAccount.shared
         do {
             let identity = try GuestDevice.identity()
@@ -243,6 +252,7 @@ final class WebAccessApprovalModel: ObservableObject {
     /// The sheet closed: stop waiting, and remove the browser's key on any machine whose grant
     /// got no answer (such a grant is in no envelope, whatever the outcome).
     func stop() {
+        claiming?.cancel()
         waiting?.cancel()
         if let web { Task { _ = await web.cleanUp() } }
     }
@@ -300,9 +310,14 @@ final class WebAccessApprovalModel: ObservableObject {
         }
     }
 
-    /// Denies the request. True when the sheet may close.
+    /// Denies the request, after the claim when that is still under way. True when the sheet may
+    /// close.
     func deny() async -> Bool {
-        guard let web else { return true }
+        denying = true
+        defer { denying = false }
+        await start()
+        // The claim failed: the sheet says why.
+        guard let web else { return false }
         let before = phase
         phase = .working
         do {

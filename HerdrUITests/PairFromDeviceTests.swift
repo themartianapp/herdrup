@@ -123,6 +123,19 @@ final class PairFromDeviceTests: XCTestCase {
         attach(app, "pair-requests-settings")
     }
 
+    /// Deny tapped while this device is still claiming the request (`HERDR_MOCK_CLAIM`): the new
+    /// device is told no once the claim is through, and only then does the sheet close.
+    func testDenyDuringTheClaimReachesTheService() throws {
+        let app = launch(["HERDR_MOCK_ACCOUNT_PAIR": "approver", "HERDR_MOCK_CLAIM": "slow"])
+        let sheet = app.descendants(matching: .any)["pair-approve-sheet"]
+        XCTAssertTrue(sheet.exists(within: 20))
+        let deny = app.buttons["pair-approve-deny"]
+        XCTAssertTrue(deny.waitForHittable(timeout: 5))
+        deny.tap()
+        XCTAssertTrue(sheet.gone(within: 20), "the denial closes the sheet")
+        XCTAssertEqual(fixture(app, "fixture-request-state") { $0 == "denied" }, "denied", "the service has the denial")
+    }
+
     // MARK: New device
 
     func testPairingThisDeviceFromAnotherOneSavesTheMachines() throws {

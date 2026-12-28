@@ -65,13 +65,42 @@ final class WebAccessApprovalUITests: XCTestCase {
         XCTAssertTrue(sheet.gone(within: 8), "a denial taken by the service closes the sheet")
     }
 
+    /// Deny tapped while this device is still claiming the request (`HERDR_MOCK_CLAIM`): the
+    /// browser is told no once the claim is through, and only then does the sheet close.
+    func testDenyDuringTheClaimReachesTheService() throws {
+        let app = try launch(claim: "slow")
+        let sheet = app.descendants(matching: .any)["web-approve-sheet"]
+        XCTAssertTrue(sheet.exists(within: 20))
+        let deny = app.buttons["web-approve-deny"]
+        XCTAssertTrue(deny.waitForHittable(timeout: 5))
+        deny.tap()
+        XCTAssertTrue(sheet.gone(within: 20), "the denial closes the sheet")
+        let denied = app.descendants(matching: .any).matching(identifier: "fixture-request-state")
+            .matching(NSPredicate(format: "label == 'denied'")).firstMatch
+        XCTAssertTrue(denied.exists(within: 5), "the service has the denial")
+    }
+
+    /// The claim can't reach the service, so neither can the denial: the sheet stays and says so.
+    func testDenyDuringAFailedClaimSaysWhy() throws {
+        let app = try launch(claim: "unreachable")
+        let deny = app.buttons["web-approve-deny"]
+        XCTAssertTrue(deny.exists(within: 20))
+        XCTAssertTrue(deny.waitForHittable(timeout: 5))
+        deny.tap()
+        let ended = app.descendants(matching: .any)["web-approve-ended"]
+        XCTAssertTrue(ended.exists(within: 20), "the sheet stays open")
+        XCTAssertEqual(ended.label, "The HerdrUp account service can't be reached.")
+        attach(app, "web-approve-deny-unreachable")
+    }
+
     // MARK: Helpers
 
-    private func launch() throws -> XCUIApplication {
+    private func launch(claim: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication.forUITest()
         app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = "account"
         app.launchEnvironment["HERDR_MOCK_ACCOUNT_SIGNED_IN"] = "1"
         app.launchEnvironment["HERDR_MOCK_ACCOUNT_APPROVAL"] = "1"
+        app.launchEnvironment["HERDR_MOCK_CLAIM"] = claim
         app.launchArguments += ["-dev.herdr.savedHosts.v1", "<5b5d>", "-dev.herdr.sharedMachines.v1", "<5b5d>"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
