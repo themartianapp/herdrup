@@ -436,7 +436,7 @@ final class ChatFileViewerTests: XCTestCase {
 
     func testReadAllSkipValidationAllowsSavingBrokenFile() async throws {
         let brokenPDF = Data("not-a-pdf-header".utf8)
-        let source = MockRangeSource(supportsRangeRead: true, data: brokenPDF, mime: "application/pdf", version: "v1")
+        let source = makeRangeSource(bytes: brokenPDF, mime: "application/pdf")
         let file = ChatFile.fromPath("broken.pdf", paneId: "w1:p1", hostId: "h1")
 
         // Preview read rejects corrupted PDF.
@@ -475,7 +475,7 @@ final class ChatFileViewerTests: XCTestCase {
         ]
 
         let payload = Data("SECRET=1".utf8)
-        let source = MockRangeSource(supportsRangeRead: true, data: payload, mime: "text/plain", version: "v1")
+        let source = makeRangeSource(bytes: payload, mime: "text/plain")
 
         for path in secretPaths {
             XCTAssertTrue(
@@ -525,7 +525,7 @@ final class ChatFileViewerTests: XCTestCase {
         let fullData = Data(csv.utf8)
         XCTAssertGreaterThan(fullData.count, 100_000)
 
-        let source = MockRangeSource(supportsRangeRead: true, data: fullData, mime: "text/csv", version: "v1")
+        let source = makeRangeSource(bytes: fullData, mime: "text/csv")
         let file = ChatFile.fromPath("data/large.csv", paneId: "w1:p1", hostId: "h1")
         let preview = try await ChatFileReader.readTablePreview(
             file: file,
@@ -549,7 +549,7 @@ final class ChatFileViewerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let pdfData = Data("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".utf8)
-        let source = MockRangeSource(supportsRangeRead: true, data: pdfData, mime: "application/pdf", version: "v1")
+        let source = makeRangeSource(bytes: pdfData, mime: "application/pdf")
         let file = ChatFile.fromPath("reports/big.pdf", paneId: "w1:p1", hostId: "h1")
         let dest = dir.appendingPathComponent("big.pdf")
 
@@ -557,7 +557,7 @@ final class ChatFileViewerTests: XCTestCase {
         XCTAssertEqual(result.size, UInt64(pdfData.count))
         XCTAssertEqual(try Data(contentsOf: dest), pdfData)
 
-        let badSource = MockRangeSource(supportsRangeRead: true, data: Data("NOT_A_PDF".utf8), mime: "application/pdf", version: "v1")
+        let badSource = makeRangeSource(bytes: Data("NOT_A_PDF".utf8), mime: "application/pdf")
         let badDest = dir.appendingPathComponent("bad.pdf")
         do {
             _ = try await ChatFileReader.streamToFile(file: file, source: badSource, destinationURL: badDest)
