@@ -586,32 +586,39 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-directive-blocks")
     }
 
-    /// Brings the chart between the header and the composer. A chart under the header still counts
-    /// as hittable, but a hold there grabs the title bar: on iPad that drags the whole window, and
-    /// every later launch inherits it (j_d75eb299). Older charts load above while the chat still
-    /// glides and then come first in the query, so a place counts only once it has settled.
-    private func bringLineChartIntoView(_ chart: XCUIElement, in chat: XCUIElement, app: XCUIApplication) {
+    /// A partially hidden row can report hittable under the floating header. Settle the
+    /// scroll first, then use a measured drag near the target: a full swipe can jump
+    /// straight from under the header to behind the composer at large text sizes.
+    private func bringIntoChat(_ item: XCUIElement, in chat: XCUIElement, app: XCUIApplication,
+                               file: StaticString = #filePath, line: UInt = #line) {
         let header = app.descendants(matching: .any)["chat-switch"].firstMatch
         let composer = app.descendants(matching: .any)["composer-card"].firstMatch
         for _ in 0..<40 {
-            let top = (header.frameOnScreen?.maxY ?? chat.frame.minY + 120) + 8
-            let bottom = (composer.frameOnScreen?.minY ?? chat.frame.maxY) - 8
-            guard chart.exists else {
+            guard item.exists else {
                 chat.swipeDown(velocity: .default)
                 continue
             }
-            chart.waitForSettledFrame()
-            let frame = chart.frame
-            // Largest text: a chart taller than the free space has to start at its top.
-            let end = min(frame.maxY, frame.minY + (bottom - top) * 0.8)
-            if frame.minY >= top, end <= bottom, chart.isHittableOnScreen { return }
-            if frame.minY < top {
-                chat.swipeDown(velocity: top - frame.minY > 500 ? .default : .slow)
-            } else {
-                chat.swipeUp(velocity: .slow)
+            item.waitForSettledFrame()
+            let bounds = chat.frame
+            let top = (header.frameOnScreen?.maxY ?? bounds.minY + 120) + 8
+            let bottom = (composer.frameOnScreen?.minY ?? bounds.maxY) - 8
+            let height = bottom - top
+            let frame = item.frame
+            let visibleHeight = min(frame.height, height * 0.8)
+            if frame.minY >= top, frame.minY + visibleHeight <= bottom, item.isHittableOnScreen { return }
+            let delta = top + (height - visibleHeight) / 2 - frame.minY
+            if abs(delta) > height {
+                if delta > 0 { chat.swipeDown(velocity: .default) }
+                else { chat.swipeUp(velocity: .default) }
+                continue
             }
+            let dy = max(-height * 0.7, min(height * 0.7, delta))
+            let start = chat.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: bounds.width / 2, dy: (top + bottom - dy) / 2 - bounds.minY))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
         }
-        XCTFail("line chart should come into view between header and composer: \(chart.frame)")
+        XCTFail("Expected \(item) between header and composer", file: file, line: line)
     }
 
     /// `HERDR_MOCK_CHAT_VISUALS=1`: renders `:::chart` (line, bars, ranking, parts, change,
@@ -626,7 +633,7 @@ final class ChatViewTests: XCTestCase {
 
         let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
         XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
-        bringLineChartIntoView(lineChart, in: chat, app: app)
+        bringIntoChat(lineChart, in: chat, app: app)
         XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
                                  "line chart fits the column: \(lineChart.frame) in \(chat.frame)")
 
@@ -639,7 +646,7 @@ final class ChatViewTests: XCTestCase {
         lineChart.tap()
 
         // Holding a chart and dragging reads its values; the chat must not scroll meanwhile.
-        bringLineChartIntoView(lineChart, in: chat, app: app)
+        bringIntoChat(lineChart, in: chat, app: app)
         let held = lineChart.frame
         lineChart.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
             .press(forDuration: 0.6, thenDragTo:
@@ -710,7 +717,7 @@ final class ChatViewTests: XCTestCase {
         let lineChart = app.descendants(matching: .any)["chat-chart-line"].firstMatch
         XCTAssertTrue(lineChart.exists(within: 8), app.debugDescription)
         // Every one of these swipes starts on a chart once the first chart is on screen.
-        bringLineChartIntoView(lineChart, in: chat, app: app)
+        bringIntoChat(lineChart, in: chat, app: app)
         XCTAssertLessThanOrEqual(lineChart.frame.maxX, chat.frame.maxX + 1.0,
                                  "line chart stays inside the column at 24 pt: \(lineChart.frame) in \(chat.frame)")
         attach(app, "chat-visuals-largest-text")
@@ -847,12 +854,13 @@ final class ChatViewTests: XCTestCase {
         let finishedSummary = app.buttons.matching(NSPredicate(
             format: "identifier == 'chat-work-simple' AND label CONTAINS %@", "Read 4 files, checked 2 web pages, changed 3 files"
         )).firstMatch
-        for _ in 0..<6 where !finishedSummary.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(finishedSummary.waitForHittable(timeout: 4), "finished work summary should be reachable")
+        bringIntoChat(finishedSummary, in: chat, app: app)
         finishedSummary.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["chat-steplist"].exists(within: 4),
-                      "tapping the plain-word summary line should open the steps")
+        let steps = app.descendants(matching: .any)["chat-steplist"]
+        XCTAssertTrue(steps.exists(within: 4), "tapping the plain-word summary line should open the steps")
+        bringIntoChat(finishedSummary, in: chat, app: app)
         finishedSummary.tap()
+        XCTAssertTrue(steps.gone(within: 4), "a second tap should fold the steps again")
 
         // Toggle "Show details" from the chat's ⋯ menu and capture the same conversation.
         let menu = app.buttons["terminal-actions"].firstMatch

@@ -586,9 +586,7 @@ struct RootView: View {
         switch mode {
         case .resize, .control:
             TerminalInteractionRoot(control: mode == .control)
-        case .account:
-            AccountMockRoot()
-        case .onboarding:
+        case .account, .onboarding:
             if let demoClient {
                 TerminalHomeView(
                     client: demoClient,
@@ -598,6 +596,8 @@ struct RootView: View {
                     isDemo: true
                 )
                 .id("demo")
+            } else if case .account = mode {
+                AccountMockRoot(onTryDemo: { startDemo() })
             } else {
                 ConnectView(onConnect: { _ in }, onTryDemo: { startDemo() })
             }
