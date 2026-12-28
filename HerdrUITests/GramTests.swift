@@ -968,7 +968,7 @@ final class GramTests: XCTestCase {
         field.typeText("@")
         XCTAssertTrue(list.exists(within: 3), "typing @ lists the agents")
         XCTAssertTrue(app.staticTexts["Send to one agent"].exists, "the list says what picking does")
-        XCTAssertTrue(app.staticTexts["No @ and it goes to the shared queue."].exists,
+        XCTAssertTrue(app.staticTexts["Without @: shared queue."].exists,
                       "the list reminds that no @ means the shared queue")
         let vetrina = app.buttons["gram-mention-vetrina"]
         // Two agents are called clientloop: the local one (sender ID "clientloop") and the one
@@ -1297,6 +1297,18 @@ final class GramTests: XCTestCase {
     private func attachmentCard(_ app: XCUIApplication, message id: String) -> XCUIElement {
         app.otherElements["gram-bubble-\(id)"]
             .descendants(matching: .button)["gram-attachment-open"].firstMatch
+    }
+
+    /// #1195: tapping a quote whose original was deleted says so (it did nothing).
+    func testTappingAQuoteOfADeletedMessageSaysItIsGone() {
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_QUOTE": "1"])
+        let quote = app.buttons["gram-reply-preview-gone1"]
+        XCTAssertTrue(quote.exists(within: 10), "the reply should show what it quotes")
+        for _ in 0..<3 where !quote.isHittableOnScreen { app.swipeUp() }
+        quote.tap()
+        let status = app.staticTexts["gram-jump-status"]
+        XCTAssertTrue(status.exists(within: 4))
+        XCTAssertEqual(status.label, "Original message is no longer available")
     }
 
     /// clientloop's zip (g2): tapping anywhere on its card opens it, and the card carries no

@@ -164,7 +164,8 @@ class TerminalInteractionTestCase: XCTestCase {
         // Software keys must appear when no hardware keyboard is attached,
         // regardless of phone or tablet idiom. Otherwise a focused terminal can
         // silently drop the keystroke after a responder transition.
-        if probe()["physicalKeyboard"] as? Bool != true, !app.keyboards.element.exists {
+        // They rise once the tap can no longer become a double tap.
+        if probe()["physicalKeyboard"] as? Bool != true, !app.keyboards.element.exists(within: 2) {
             terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
             XCTAssertTrue(app.keyboards.element.exists(within: 10),
                           "direct input needs the software keyboard. \(elementDump())")
@@ -176,7 +177,7 @@ class TerminalInteractionTestCase: XCTestCase {
     /// hardware keyboard or a visible software keyboard on any device idiom.
     var canTypeDirectly: Bool {
         probe()["focused"] as? Bool == true &&
-            (probe()["physicalKeyboard"] as? Bool == true || app.keyboards.element.exists)
+            (probe()["physicalKeyboard"] as? Bool == true || app.keyboards.element.exists(within: 2))
     }
 
     /// Every button with its identifier, label and frame. Attached to a reachability

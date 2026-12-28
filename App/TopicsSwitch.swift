@@ -23,9 +23,7 @@ struct TopicsSwitchRequest: Equatable {
     }
 
     static func message(_ request: TopicsSwitchRequest) -> String {
-        let restart = request.enabled
-            ? "herdr restarts it on the omp build with topics. Its conversation and name stay."
-            : "herdr restarts it on the standard omp build. Its conversation and name stay; its topics stay saved."
+        let restart = "Restarts the agent; conversation and topics stay."
         // A confirmation dialog's buttons carry no subtitle: the line under Switch now is here.
         return request.busy ? "\(request.title) is working. \(restart)\n\nSwitch now: Stops what it's doing" : restart
     }

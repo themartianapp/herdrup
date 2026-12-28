@@ -57,6 +57,15 @@ public enum TranscriptItem: Identifiable, Sendable, Equatable {
             return id
         }
     }
+
+    /// Whether a chat ask item should offer the "Open question" sheet button.
+    /// Form asks use their inline stepper instead, and settled or no-longer-pending
+    /// questions are already finished.
+    public var showsOpenQuestionAction: Bool {
+        guard case .ask(_, let ask, let pending) = self else { return false }
+        if let form = ask.form ?? pending?.form, !form.fields.isEmpty { return false }
+        return !ask.isSettled && pending != nil
+    }
 }
 
 /// A user prompt and everything omp did about it. The first turn of a page may have no

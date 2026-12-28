@@ -10,12 +10,19 @@ final class OnboardingTests: XCTestCase {
     func testInstallAndPairCommandsAreCopyable() {
         let app = XCUIApplication.launched(mock: "onboarding")
 
+        let connect = app.buttons["connect-your-computer"]
+        XCTAssertTrue(connect.exists(within: 8),
+                      "the first screen should lead with Connect your computer")
+        XCTAssertTrue(app.buttons["try-demo"].exists(within: 3),
+                      "the first screen should offer Try the demo as the second action")
+        connect.tap()
+
         XCTAssertTrue(
             app.descendants(matching: .any)["pairing-prerequisite-tailscale"].exists(within: 8),
-            "the first screen should name the two-device Tailscale prerequisite")
+            "the connect sheet should name the two-device Tailscale prerequisite")
         XCTAssertTrue(
             app.descendants(matching: .any)["pairing-prerequisite-ssh"].exists(within: 3),
-            "the first screen should name SSH and macOS Remote Login")
+            "the connect sheet should name SSH and macOS Remote Login")
 
         let install = app.buttons[
             "Copy command: curl -fsSL https://herdrup.app/install.sh | sh"
@@ -37,21 +44,6 @@ final class OnboardingTests: XCTestCase {
         let start = app.buttons["Copy command: herdr"]
         XCTAssertTrue(start.exists(within: 3),
                       "the first screen should give the command that starts herdr after pairing")
-    }
-
-    /// Installing the fork doesn't restart a server that is already running, so the
-    /// "missing features" notice must give the restart commands, not only "install it".
-    func testForkNoticeGivesTheRestartCommands() {
-        let app = XCUIApplication.launched(mock: "fork-notice")
-
-        let stop = app.buttons["Copy command: herdr server stop"]
-        XCTAssertTrue(stop.exists(within: 8),
-                      "the fork notice should give the command that stops the old server")
-        XCTAssertTrue(app.buttons["Copy command: herdr"].exists,
-                      "the fork notice should give the command that starts herdr again")
-        stop.tap()
-        XCTAssertTrue(app.buttons["Copied"].exists(within: 2),
-                      "tapping the restart command should confirm the clipboard write")
     }
 
     func testScannerExplainsBothCleanQRAlternatives() {

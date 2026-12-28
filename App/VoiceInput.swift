@@ -39,8 +39,14 @@ final class SpeechDictator: ObservableObject {
         let id: Int
         let transcript: String
         let isFinal: Bool
+        /// Why the session ended unasked: a failure (`SpeechDictator.note`), or `limitNote`
+        /// beside a settled transcript.
         let note: String?
     }
+
+    /// The recording filled its two minutes (`VoiceWAVEncoder.maxDurationSeconds`): the words up
+    /// to there are delivered, whatever was said after them was not recorded.
+    static let limitNote = "Recording stopped at the two-minute limit."
 
     /// Published once each time a session returns to idle (stopped, finished, cancelled, or
     /// failed), after `state` is already `.idle`.
@@ -145,6 +151,15 @@ final class SpeechDictator: ObservableObject {
         let attempt = generation
 
         #if DEBUG
+        if Self.limitFixture != nil {
+            activeEngine = .openRouter
+            state = .recording
+            let audio = [Float](repeating: 0.125, count: VoiceWAVEncoder.maxSampleCount)
+            if pcmBuffer.appendFloat32(audio, sampleRate: Double(VoiceWAVEncoder.sampleRate)) {
+                Task { [weak self] in self?.stopAtLimit(attempt: attempt) }
+            }
+            return
+        }
         if Self.timeoutFixture {
             activeEngine = .openRouter
             state = .recording
@@ -287,10 +302,11 @@ final class SpeechDictator: ObservableObject {
     }
 
     /// The session is over: idle, then its outcome.
-    private func end(isFinal: Bool) {
+    private func end(isFinal: Bool, hitLimit: Bool = false) {
         state = .idle
         outcomeCount &+= 1
-        outcome = Outcome(id: outcomeCount, transcript: transcript, isFinal: isFinal, note: note)
+        outcome = Outcome(id: outcomeCount, transcript: transcript, isFinal: isFinal,
+                          note: hitLimit ? Self.limitNote : note)
     }
 
     /// Abort recording or an in-flight cloud transcription without delivering a transcript
@@ -415,10 +431,7 @@ final class SpeechDictator: ObservableObject {
                 relay.publish(VoiceLevelRelay.rms(of: buffer))
                 previewBox?.append(buffer)
                 if hitCap {
-                    Task { @MainActor [weak self] in
-                        guard let self, self.state == .recording, self.generation == gen else { return }
-                        self.stop()
-                    }
+                    Task { @MainActor [weak self] in self?.stopAtLimit(attempt: gen) }
                 }
             }
         )
@@ -432,14 +445,19 @@ final class SpeechDictator: ObservableObject {
         if preview != nil { scheduleRolls() }
     }
 
+    private func stopAtLimit(attempt: Int) {
+        guard state == .recording, generation == attempt else { return }
+        stop()
+    }
+
     private func handleOpenRouterConfigurationChange(attempt: Int) {
         guard activeEngine == .openRouter, state == .recording, generation == attempt else { return }
         finishOpenRouterRecordingAndTranscribe(interrupted: true)
     }
 
     private func keepRecording() {
-        let samples = pcmBuffer.drain().samples
-        recordingID = recordings.keep(samples)?.id
+        let (samples, hitLimit) = pcmBuffer.drain()
+        recordingID = recordings.keep(samples, hitLimit: hitLimit)?.id
         if recordingID == nil && !samples.isEmpty { shortAudio = VoiceWAVEncoder.encodePCM16LE(samples) }
     }
 
@@ -455,7 +473,7 @@ final class SpeechDictator: ObservableObject {
 
     private var inputInterrupted: Bool {
         #if DEBUG
-        if Self.timeoutFixture { return false }
+        if Self.timeoutFixture || Self.limitFixture != nil { return false }
         #endif
         return routeInterrupt.isInterrupted(attempt: generation) || !capture.isRunning
     }
@@ -504,6 +522,11 @@ final class SpeechDictator: ObservableObject {
     nonisolated private static var timeoutFixture: Bool {
         ScreenshotMock.mode == .chatView && UITestConfig.environment["HERDR_DICTATION_TIMEOUT"] == "1"
     }
+    /// `HERDR_DICTATION_LIMIT=<text>` (UI tests): every recording runs into the two-minute limit
+    /// at once, and the transcription hears `<text>`.
+    nonisolated static var limitFixture: String? {
+        ScreenshotMock.mode == .chatView ? UITestConfig.environment["HERDR_DICTATION_LIMIT"] : nil
+    }
     private static let testAudio = [Float](repeating: 0.125, count: VoiceWAVEncoder.sampleRate)
     #endif
 
@@ -517,7 +540,9 @@ final class SpeechDictator: ObservableObject {
                 try Task.checkCancellation()
                 let cleaned: String
                 #if DEBUG
-                if Self.timeoutFixture {
+                if let heard = Self.limitFixture {
+                    cleaned = heard
+                } else if Self.timeoutFixture {
                     guard retry else { throw OpenRouterVoiceError.timedOut }
                     let pcm = VoiceWAVEncoder.resampleFloat32ToPCM16(Self.testAudio, fromSampleRate: Double(VoiceWAVEncoder.sampleRate))
                     guard clip.wav == VoiceWAVEncoder.encodePCM16LE(pcm) else { throw OpenRouterVoiceError.audioTooShort }
@@ -533,7 +558,7 @@ final class SpeechDictator: ObservableObject {
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
                 self.transcribeTask = nil
                 self.transcript = cleaned
-                self.end(isFinal: true)
+                self.end(isFinal: true, hitLimit: clip.hitLimit)
             } catch {
                 recordings.finish(clip.id)
                 guard let self, self.state == .transcribing, self.generation == gen else { return }
@@ -1025,14 +1050,14 @@ struct MicButton: View {
         .onChange(of: dictator.outcome) { _, outcome in
             guard let outcome else { return }
             if outcome.isFinal { dictator.didDeliverTranscript() }
-            if outcome.note != nil && isActive { showNote = true }
-            guard let capture = hardwareCommandSession else { return }
-            guard outcome.note == nil, !dictator.isCloud || outcome.isFinal else {
-                hardwareCommandSession = nil
+            let capture = hardwareCommandSession
+            hardwareCommandSession = nil
+            // A settled transcript is read for commands also when the recording hit its limit.
+            guard let capture, outcome.isFinal || (outcome.note == nil && !dictator.isCloud) else {
+                if outcome.note != nil && isActive { showNote = true }
                 return
             }
-            hardwareCommandSession = nil
-            applyVoiceCommand(capture, transcript: outcome.transcript, isFinal: outcome.isFinal)
+            applyVoiceCommand(capture, outcome)
         }
         // A single transition per SwiftUI update, including when both the scene and the
         // pane leave together. Updating a registered handler must not reorder the targets.
@@ -1060,7 +1085,7 @@ struct MicButton: View {
             DJIMicController.shared.unregisterTarget(id: djiMicTargetID)
         }
         .onChange(of: dictator.note) { _, n in showNote = isActive && n != nil }
-        .alert("Dictation", isPresented: $showNote, presenting: dictator.note) { _ in
+        .alert("Dictation", isPresented: $showNote, presenting: dictator.note ?? dictator.outcome?.note) { _ in
             if let clip = dictator.unfinishedClip {
                 Button("Retry") {
                     guard isActive, !dictator.isBusy else { return }
@@ -1109,18 +1134,20 @@ struct MicButton: View {
 
     /// Acts on a finished hardware dictation (`VoiceCommandDecider`). The live transcript is
     /// already in the field (`base` + transcript); plain dictation leaves it there, exactly as
-    /// before. Only a settled transcript sends.
-    private func applyVoiceCommand(_ capture: VoiceCapture, transcript: String, isFinal: Bool) {
+    /// before. Only a settled transcript sends. The outcome's note shows in the voice island, not
+    /// as an alert: an alert would close the picker and block the next button press.
+    private func applyVoiceCommand(_ capture: VoiceCapture, _ outcome: SpeechDictator.Outcome) {
         let center = VoiceCommandCenter.shared
         let action = VoiceCommandDecider.decide(
             capture: capture,
-            transcript: transcript,
-            transcriptIsFinal: isFinal,
+            transcript: outcome.transcript,
+            transcriptIsFinal: outcome.isFinal,
             matcher: center.matcher,
             currentScope: center.scope,
             surface: .composer,
             policy: voicePolicy
         )
+        if let note = outcome.note { center.show(note) }
         switch action {
         case .draft:
             return
@@ -1140,10 +1167,10 @@ struct MicButton: View {
             text = base
         case .notice(let notice):
             // The words stay in the field; nothing is sent or opened.
-            center.show(notice)
+            center.show(notice, note: outcome.note)
         case .open, .tell, .picker:
             text = base
-            center.execute(action)
+            center.execute(action, note: outcome.note)
         }
     }
 

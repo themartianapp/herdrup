@@ -70,7 +70,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
             if !bravo.exists {
                 let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
                 XCTAssertTrue(idle.waitForHittable(timeout: 5), "\(layout): the panel's own rows take taps")
-                idle.tap()
+                idle.tapToExpand()
             }
             XCTAssertTrue(bravo.waitForHittable(timeout: 5), "\(layout): the roster comes out over the pane")
             bravo.waitForSettledFrame()
@@ -132,7 +132,7 @@ final class DuoTransitionTests: TerminalInteractionTestCase {
 
             let bravo = app.descendants(matching: .any)["agent-row-ix:b"]
             if !bravo.exists {
-                app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch.tap()
+                app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch.tapToExpand()
             }
             XCTAssertTrue(bravo.waitForHittable(timeout: 5))
             bravo.tap()
