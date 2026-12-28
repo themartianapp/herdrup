@@ -274,12 +274,12 @@ final class LiveBrowserWebViewController {
         let config = WKSnapshotConfiguration()
         config.rect = clamped
         config.afterScreenUpdates = false
-        do {
-            let image = try await webView.takeSnapshot(with: config)
-            return image.pngData()
-        } catch {
-            return nil
+        let image: UIImage? = await withCheckedContinuation { continuation in
+            webView.takeSnapshot(with: config) { image, _ in
+                continuation.resume(returning: image)
+            }
         }
+        return image?.pngData()
     }
 
     var viewportSize: [Int] {
