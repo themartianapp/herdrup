@@ -70,6 +70,7 @@ public actor UsagePing {
                 _ = installID(in: defaults)
             } else {
                 defaults.removeObject(forKey: Key.install)
+                defaults.removeObject(forKey: FirstSteps.Key.pending)
             }
         }
     }
@@ -127,7 +128,7 @@ public actor UsagePing {
         return Data(json.utf8)
     }
 
-    private static func isVersionField(_ text: String) -> Bool {
+    static func isVersionField(_ text: String) -> Bool {
         (1...32).contains(text.utf8.count)
             && text.utf8.allSatisfy { isBase64URL($0) || $0 == UInt8(ascii: ".") }
     }
@@ -211,7 +212,7 @@ public actor UsagePing {
         return config
     }
 
-    private static func urlSessionSend() -> Send {
+    static func urlSessionSend() -> Send {
         let session = URLSession(configuration: pingConfiguration())
         return { request in
             guard let (_, response) = try? await session.data(for: request) else { return nil }
