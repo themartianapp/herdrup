@@ -389,6 +389,7 @@ final class ChatModel {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
             case .unavailable: return "The agent's conversation can't be read right now."
+            case .conversationMissing: return "This conversation could not be found on the machine."
             default: break
             }
         }
@@ -848,6 +849,10 @@ final class ChatModel {
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
                 assign(\.failure, "The agent's conversation can't be read right now.")
+            case .conversationMissing:
+                assign(\.unsupported, false)
+                assign(\.unsupportedRecoverable, false)
+                assign(\.failure, "This conversation could not be found on the machine.")
             case .cursorExpired:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
@@ -4283,6 +4288,7 @@ private struct ChatRowView: View, Equatable {
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatLinksFiles) private var chatLinksFiles
+    @Environment(\.openChatFile) private var openChatFile
 
     /// Every drawing input; an input missing here is drawn stale. The actions only write
     /// state, and the environment (text size, size class) updates the row on its own.
@@ -4365,6 +4371,17 @@ private struct ChatRowView: View, Equatable {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                 ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
                     .environment(\.chatReplyImageContext, replyImageContext)
+                if openChatFile != nil {
+                    let replyFiles = ChatFile.extractFromReply(
+                        text: text,
+                        paneId: replyImageContext?.target ?? "",
+                        hostId: ""
+                    )
+                    if !replyFiles.isEmpty {
+                        ChatFileCardsList(files: replyFiles)
+                            .padding(.top, DesignTokens.Space.stackTight)
+                    }
+                }
                 if showsListenButton {
                     Button {
                         actions.listen(replyID, text)

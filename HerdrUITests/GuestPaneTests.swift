@@ -437,34 +437,36 @@ final class GuestPaneTests: XCTestCase {
 
         toggle.tap()
         let panel = app.descendants(matching: .any)["chat-tools-panel"]
-        XCTAssertTrue(panel.exists(within: 5), "tapping the toggle should open the Chat tools panel")
+        XCTAssertTrue(panel.exists(within: 5), "tapping the toggle should open the side panel")
+        XCTAssertTrue(app.descendants(matching: .any)["side-panel-start-page"].exists(within: 5),
+                      "side panel should open on the Made in this chat start page")
 
         // Files tab lists the granted agent's Gram files.
-        app.buttons["chat-tool-files"].tap()
+        app.buttons["side-panel-open-files"].tap()
         XCTAssertTrue(app.buttons["tensorfold-q5.md"].firstMatch.exists(within: 8),
                       "Files tab should list the shared agent's Gram attachment")
 
-        // Prompts tab lists the shared agent's conversation prompts.
-        app.buttons["chat-tool-prompts"].tap()
+        // Your messages (Prompts) tab lists the shared agent's conversation prompts.
+        app.buttons["side-panel-plus"].tap()
+        let promptsRow = app.buttons["side-panel-open-prompts"]
+        XCTAssertTrue(promptsRow.exists(within: 5), "start page should offer Your messages")
+        promptsRow.tap()
         let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
-        XCTAssertTrue(reuse.exists(within: 8), "Prompts tab should list prompts with reuse action")
-
-        // Preview tab shows the Preview tool.
-        app.buttons["chat-tool-preview"].tap()
-        XCTAssertEqual(app.staticTexts["chat-tools-title"].firstMatch.label, "Preview")
+        XCTAssertTrue(reuse.exists(within: 8), "Your messages tab should list prompts with reuse action")
 
         app.buttons["chat-tools-close"].tap()
         XCTAssertTrue(panel.gone(within: 5), "closing the panel should hide it")
 
-        // Tapping a file mentioned in a chat message opens it in Preview.
+        // Tapping a file mentioned in a chat message opens it as a file tab in the side panel.
         let fileLink = app.links["results/tensorfold-q5.md"].firstMatch
         XCTAssertTrue(fileLink.exists(within: 8), "file path in message should be tappable")
         fileLink.tap()
-        XCTAssertTrue(panel.exists(within: 5), "tapping a file path should open the tools panel")
-        // The open file is the selected document tab (3C), labelled with its path.
-        let pathTab = app.buttons["chat-preview-path"].firstMatch
-        XCTAssertTrue(pathTab.exists(within: 8), "the mentioned file should open as the active document tab")
-        XCTAssertEqual(pathTab.label, "results/tensorfold-q5.md")
+        XCTAssertTrue(panel.exists(within: 5), "tapping a file path should open the side panel")
+        let fileTab = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "side-panel-tab-file:")).firstMatch
+        XCTAssertTrue(fileTab.exists(within: 8), "the mentioned file should open as an active file tab")
+        XCTAssertTrue(fileTab.isSelected, "the opened file tab should be selected")
+        XCTAssertTrue(app.buttons["side-panel-save"].exists(within: 5), "file tab should show Save at the top")
+        XCTAssertTrue(app.buttons["side-panel-share"].exists(within: 5), "file tab should show Share at the top")
         XCTAssertTrue(app.staticTexts["TensorFold · Q5 build"].firstMatch.exists(within: 8),
                       "Preview should render the mentioned file's contents")
         XCTAssertEqual(forbiddenCalls(app), "", "guest tools should only use allowed guest calls")
