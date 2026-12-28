@@ -4173,7 +4173,10 @@ struct TerminalHomeView: View {
         .environment(avatars)
         .environment(wakeStore)
         .environment(paneAgentStore)
-        .task { attachServerUpdate() }
+        // Also on every return to the app: herdr may have been updated or restarted meanwhile.
+        .task(id: scenePhase == .active) {
+            if serverUpdate == nil || scenePhase == .active { attachServerUpdate() }
+        }
         // An update landed: the new server may support what the old one didn't (folders,
         // avatars, …). Ask it again instead of keeping the old answer for this home's life.
         .onChange(of: serverUpdate?.completedUpdates ?? 0) { _, _ in
@@ -4197,6 +4200,7 @@ struct TerminalHomeView: View {
             let model = ServerUpdateModel.forHost(key, displayName: host)
             if mock == .serverUpdate {
                 model.follower = ServerUpdateMock.follower
+                model.refreshInterval = ServerUpdateMock.refreshInterval
             } else {
                 model.ordinaryHerdr = isOrdinaryHerdr
             }
@@ -10946,6 +10950,7 @@ struct SettingsView: View {
                 federationFooter
             }
         }
+        .onAppear { serverUpdate?.refreshIfStale() }
         .refreshable { await pullMachines() }
     }
 
