@@ -385,7 +385,7 @@ final class ChatModel {
         if let transcriptError = error as? AgentTranscriptError {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
-            case .unavailable: return "This agent's session file can't be read right now."
+            case .unavailable: return "The agent's conversation can't be read right now."
             case .conversationMissing: return "This conversation could not be found on the machine."
             default: break
             }
@@ -413,7 +413,7 @@ final class ChatModel {
                 answersRefused = true
             case "selection_mismatch":
                 answerProblem = ChatAnswerProblem(
-                    askID: askID, message: "omp's options changed. Check the question in the Terminal.",
+                    askID: askID, message: "The options changed. Check the question in the Terminal.",
                     offersTerminal: true)
             default:
                 answerProblem = ChatAnswerProblem(
@@ -724,18 +724,16 @@ final class ChatModel {
     /// the Inbox's turn ends and then replaces it (same id).
     @ObservationIgnored private var listedSuggestions: [AgentTopicSuggestion] = []
 
-    /// One `agent.topics.list` answer, asked for at `requestedAt`. A list asked for after this
-    /// reader's Start or Not now went through is the server's word: a suggestion it lists open
-    /// is open again (an accepted topic that failed to start goes back to open), and the local
-    /// line yields to the card.
-    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], requestedAt: Date) {
+    /// One `agent.topics.list` answer, asked for at `requestedAt`. A fresh list asked for after
+    /// this reader's Start or Not now went through is the server's word: a suggestion it lists
+    /// open is open again (an accepted topic that failed to start goes back to open), and the
+    /// local line yields to the card.
+    func setListedSuggestions(_ suggestions: [AgentTopicSuggestion], stale: Bool, requestedAt: Date) {
         guard answersQuestions else { return }
         var changed = suggestions != listedSuggestions
         listedSuggestions = suggestions
-        for suggestion in suggestions {
-            guard let at = settledAt[suggestion.id], at < requestedAt else { continue }
-            settledSuggestions[suggestion.id] = nil
-            settledAt[suggestion.id] = nil
+        for id in settled.reopen(listedOpen: suggestions.map(\.id), stale: stale, requestedAt: requestedAt) {
+            settledSuggestions[id] = nil
             changed = true
         }
         if changed { rebuildRows() }
@@ -758,8 +756,8 @@ final class ChatModel {
     /// transcript's entry (same id) replaces each when it arrives. Not tracked: a change
     /// rebuilds `rows`, which the chat draws (herdrup#790).
     @ObservationIgnored private var settledSuggestions: [String: TranscriptTopicSuggestion] = [:]
-    /// When each local line was recorded: after its call returned.
-    @ObservationIgnored private var settledAt: [String: Date] = [:]
+    /// Which of them the list has not put back to open.
+    @ObservationIgnored private var settled = SettledTopicSuggestions()
 
     private func settleLocally(_ id: String, state: TopicSuggestionState, topicID: String?) {
         let known = listedSuggestions.first { $0.id == id }.map {
@@ -772,7 +770,7 @@ final class ChatModel {
         settledSuggestions[id] = TranscriptTopicSuggestion(title: known.title, reason: known.reason,
                                                            messageIDs: known.messageIDs, state: state,
                                                            topicID: topicID, by: "owner")
-        settledAt[id] = Date()
+        settled.settle(id, at: Date())
         rebuildRows()
     }
 
@@ -829,7 +827,7 @@ final class ChatModel {
             case .unavailable:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
-                assign(\.failure, "This agent's session file can't be read right now.")
+                assign(\.failure, "The agent's conversation can't be read right now.")
             case .conversationMissing:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)

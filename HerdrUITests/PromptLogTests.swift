@@ -66,7 +66,7 @@ final class PromptLogTests: XCTestCase {
         XCTAssertTrue(earlier.exists(within: 6), "Earlier disclosure row should exist")
         earlier.tap()
         // `firstMatch`: while the list redraws, the row can be in the tree twice for a moment.
-        let row = app.buttons["prompt-log-row-pl-stopped-1"].firstMatch
+        let row = app.descendants(matching: .any)["prompt-log-row-pl-stopped-1"].firstMatch
         // The last Earlier row: on a phone's half-height sheet the lazy list may not draw it yet.
         let scroll = app.scrollViews["prompt-log-scroll"]
         for _ in 0..<5 where !row.exists(within: 1) {
@@ -75,5 +75,24 @@ final class PromptLogTests: XCTestCase {
         XCTAssertTrue(row.exists(within: 4), "the stopped pane's prompt should be listed under Earlier")
         XCTAssertTrue(row.label.contains("trend-scout · Unavailable"),
                       "a prompt on a pane missing from the live census says Unavailable; label: \(row.label)")
+        XCTAssertFalse(app.buttons["prompt-log-row-pl-stopped-1"].exists,
+                       "a row that opens nothing is not a button")
+    }
+
+    /// herdrup#1544: a failed read says so and names the machine, instead of "No recent prompts".
+    func testAFailedReadIsNotShownAsNoPrompts() {
+        let app = XCUIApplication.launched(mock: "promptlog", environment: ["HERDR_MOCK_PROMPT_LOG_FAIL": "1"])
+        let clockButton = app.buttons["prompt-log-button"]
+        XCTAssertTrue(clockButton.exists(within: 12), "clock button should appear when prompt_log capability is advertised")
+        clockButton.tap()
+
+        let note = app.staticTexts
+            .matching(NSPredicate(format: "label MATCHES %@", "Couldn't load prompts: .+")).firstMatch
+        XCTAssertTrue(note.exists(within: 6), "the sheet should say which machine's prompts did not load")
+        XCTAssertFalse(app.staticTexts["No recent prompts"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "prompt-log-read-failed"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 }

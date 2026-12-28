@@ -217,8 +217,8 @@ Content-Type: application/json
 - `v` is `1`.
 - `install` is 16 random bytes as b64url without padding (22 characters), made on the
   device on first launch.
-- `app` is one of `ios`, `ipados`, `macos-catalyst`, `desktop-macos`, `desktop-linux`,
-  `desktop-windows` or `web` (the guest web app).
+- `app` is one of `ios`, `ipados`, `macos-catalyst`, `android`, `desktop-macos`,
+  `desktop-linux`, `desktop-windows` or `web` (the guest web app).
 - `version` and `build` are 1 to 32 characters of `0-9 A-Z a-z . _ -`.
 
 No other key is allowed. A client sends at most one ping per UTC day, when it comes to
