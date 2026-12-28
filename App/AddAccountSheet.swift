@@ -80,10 +80,6 @@ struct AddAccountSheet: View {
                 }
             }
             .padding(.horizontal, 16)
-            Text("kind decides which harness signs in")
-                .font(Typography.machine(10))
-                .foregroundStyle(Palette.textFaint)
-                .padding(.horizontal, 16)
         }
     }
 
@@ -142,25 +138,16 @@ struct AddAccountSheet: View {
                 .focused($labelFocused)
                 .herdrField(focused: labelFocused)
                 .padding(.horizontal, 16)
-            Text("how it reads in accounts, and in an agent's menu")
-                .font(Typography.machine(10))
-                .foregroundStyle(Palette.textFaint)
-                .padding(.horizontal, 16)
         }
     }
 
     private var createSection: some View {
-        VStack(spacing: 8) {
-            let ready = !label.trimmingCharacters(in: .whitespaces).isEmpty && !busy
-            Button("Add account") { Task { await create() } }
-                .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: busy))
+        let ready = !label.trimmingCharacters(in: .whitespaces).isEmpty && !busy
+        return Button("Add account") { Task { await create() } }
+            .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: busy))
             .disabled(!ready)
-            Text("sign in to it next, or later, from accounts")
-                .font(Typography.machine(10))
-                .foregroundStyle(Palette.textFaint)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
     }
 
     /// The app's section micro-label: uppercase mono with a rule running off to the right.

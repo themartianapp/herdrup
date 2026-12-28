@@ -14,28 +14,21 @@ struct CopyForAgentButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 6) {
-            Button(action: copy) {
-                HStack(spacing: 8) {
-                    Image(systemName: copied ? "checkmark" : "sparkles")
-                        .font(.system(size: 14, weight: .semibold))
-                        .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
-                    Text(copied ? "Copied — paste it to an agent" : "Copy these steps for an agent")
-                        .font(Typography.app(16, .semibold))
-                        .contentTransition(AppMotion.allowed ? .opacity : .identity)
-                }
-                .foregroundStyle(Palette.text)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.brand))
+        Button(action: copy) {
+            HStack(spacing: 8) {
+                Image(systemName: copied ? "checkmark" : "sparkles")
+                    .font(.system(size: 14, weight: .semibold))
+                    .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
+                Text(copied ? "Copied — paste it to an agent" : "Copy these steps for an agent")
+                    .font(Typography.app(16, .semibold))
+                    .contentTransition(AppMotion.allowed ? .opacity : .identity)
             }
-            .buttonStyle(.plain)
-            Text("Paste into any agent — it'll do it for you and tell you each step.")
-                .font(Typography.app(12))
-                .foregroundStyle(Palette.textFaint)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(Palette.text)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Palette.brand))
         }
+        .buttonStyle(.plain)
     }
 
     private func copy() {
