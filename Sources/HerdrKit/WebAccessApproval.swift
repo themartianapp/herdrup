@@ -230,6 +230,8 @@ public struct WebAccessResult: Equatable, Sendable {
     }
 
     public struct Failure: Equatable, Sendable {
+        /// `WebAccessMachine.id`: two machines may have the same label.
+        public let id: String
         public let label: String
         public let reason: String
     }
@@ -466,7 +468,7 @@ public actor WebAccessApproval {
         for machine in machines {
             let left = reportBy.timeIntervalSince(now())
             guard left >= grantTime else {
-                result.failed.append(.init(label: machine.label, reason: "not reached before this request expires"))
+                result.failed.append(.init(id: machine.id, label: machine.label, reason: "not reached before this request expires"))
                 continue
             }
             let approvedBy = approverName
@@ -477,9 +479,10 @@ public actor WebAccessApproval {
             }
             switch await grant(on: machine, add, within: min(grantTime, left)) {
             case .failed(let reason):
-                result.failed.append(.init(label: machine.label, reason: reason))
+                result.failed.append(.init(id: machine.id, label: machine.label, reason: reason))
             case .uncertain(let reason):
-                result.failed.append(.init(label: machine.label, reason: "no answer to the grant (\(reason)); any access it added is removed"))
+                result.failed.append(.init(id: machine.id, label: machine.label,
+                                           reason: "no answer to the grant (\(reason)); any access it added is removed"))
                 if !uncertain.contains(where: { $0.id == machine.id }) { uncertain.append(machine) }
             case .skipped(let reason, let version):
                 result.skipped.append(.init(label: machine.label, reason: reason))
@@ -574,6 +577,13 @@ public actor WebAccessApproval {
             try await approval.approve(scope: p.scope, expiresMs: p.expiresMs, seq: p.seq, envelope: p.envelope)
             pending = nil
             await removeUncertain()
+            // The removal the result promises didn't happen on these, some of them maybe from
+            // an earlier Approve.
+            for machine in uncertain {
+                result.failed.removeAll { $0.id == machine.id }
+                result.failed.append(.init(id: machine.id, label: machine.label,
+                                           reason: "no answer to the grant; the browser may still have access"))
+            }
             return result
         } catch let refused as BrowserApproval.NotRecorded {
             pending = nil

@@ -8,7 +8,7 @@ final class GuestGrantIsolationTests: XCTestCase {
         let access = GuestAccess(guestID: "first-grant", guestName: "guest", machineLabel: "Host",
                                  ownerName: "Owner", agentName: "first-agent", agentTarget: "term_1",
                                  endpoint: host.endpoint, acceptedAt: Date(timeIntervalSince1970: 1))
-        let transport = access.transport(identity: GuestIdentity(privateKey: .init()), connector: host.connector())
+        let transport = access.transport(identity: GuestIdentity(privateKey: .init()), statements: nil, connector: host.connector())
         host.reply = ["ok": true, "guest_id": "first-grant"]
         host.serve = { _ in [Data("{\"ok\":true}\n".utf8)] }
         let allowed = try await transport.roundTrip("allowed")

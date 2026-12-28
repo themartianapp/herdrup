@@ -86,6 +86,15 @@ struct KeychainAccountTokenStore: AccountTokenStore, AccountHintStore {
     }
 }
 
+extension AccountRefreshLock {
+    /// The lock the app and the share extension refresh the account's session under. Nil in an
+    /// unsigned simulator build, which has no shared container (nor a shared Keychain).
+    static var appGroup: AccountRefreshLock? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: ShareStorage.group)
+            .map { AccountRefreshLock(url: $0.appendingPathComponent("account-refresh.lock")) }
+    }
+}
+
 #if DEBUG
 /// The display hint in memory, for screenshot mocks and UI tests (no Keychain there).
 final class InMemoryAccountHintStore: AccountHintStore {

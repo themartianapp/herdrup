@@ -210,9 +210,9 @@ public struct GuestAccess: Codable, Equatable, Hashable, Sendable, Identifiable 
     /// folder metadata (`folder: { id, name, deleted }`) of each fresh handshake for dynamic
     /// folder shares, as a seed: a reused session never replays it (`agent.list` is newer).
     /// `statements` gives an account-bound share its statement for each hello; without one
-    /// its calls fail with `.accountStatement(.signedOut)`.
+    /// its calls fail with `.accountStatement(.signedOut)`, so every caller has to say.
     public func transport(
-        identity: GuestIdentity, statements: GuestStatementSource? = nil,
+        identity: GuestIdentity, statements: GuestStatementSource?,
         connector: RelaySocketConnector = URLSessionRelayConnector(),
         onFeatures: (@Sendable (GuestFeatures) -> Void)? = nil,
         onAgentBinding: (@Sendable (GuestAgentBinding) -> Void)? = nil,

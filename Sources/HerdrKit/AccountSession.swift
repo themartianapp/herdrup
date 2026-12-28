@@ -43,6 +43,8 @@ public final class InMemoryAccountTokenStore: AccountTokenStore, @unchecked Send
 /// retried once. Refresh is single-flight: the service rotates the refresh token at every use
 /// and treats a rotated-away token presented again as theft, revoking the whole session
 /// (DESIGN §2.5), so concurrent 401s share one refresh and every caller waits for its result.
+/// Another process may use the same store (the share extension): each refresh presents the
+/// token stored at that moment, and `refreshLock` keeps the two from presenting the same one.
 ///
 /// The service refusing the refresh (a revoked, expired or unknown session; reuse detected)
 /// signs out cleanly: the stored token is deleted, the memory cleared, `onSignOut` told why,
@@ -68,6 +70,7 @@ public actor AccountSession {
 
     public nonisolated let client: AccountClient
     private let store: AccountTokenStore
+    private let refreshLock: AccountRefreshLock?
     private let now: @Sendable () -> Date
     private let onSignOut: (@Sendable (SignOutReason) -> Void)?
 
@@ -83,16 +86,19 @@ public actor AccountSession {
 
     /// `onSignOut` runs on the session's executor whenever the session ends (hop to the main
     /// actor yourself). The app clears `StatementCache` and the sync state there.
+    /// `refreshLock` is nil when no other process uses `store`.
     public init(client: AccountClient = AccountClient(), store: AccountTokenStore,
+                refreshLock: AccountRefreshLock? = nil,
                 now: @escaping @Sendable () -> Date = { Date() },
                 onSignOut: (@Sendable (SignOutReason) -> Void)? = nil) {
         self.client = client
         self.store = store
+        self.refreshLock = refreshLock
         self.now = now
         self.onSignOut = onSignOut
     }
 
-    /// Whether this device holds a session. Reads the store once.
+    /// Whether this device holds a session. Reads the store the first time only.
     public func isSignedIn() throws -> Bool {
         try loadIfNeeded()
         return refreshToken != nil
@@ -151,18 +157,21 @@ public actor AccountSession {
 
     /// Runs `call` with a current access token. When the service refuses that token, refreshes
     /// (single-flight) and runs `call` once more with the new one. A second refusal right
-    /// after a refresh means the session is gone: it signs out and throws `.signedOut`.
+    /// after a refresh means the session is gone: it signs out and throws `.signedOut`. Unless
+    /// that token was itself replaced meanwhile, which retires it: then it refreshes again.
     public func authorized<T: Sendable>(_ call: @Sendable (String) async throws -> T) async throws -> T {
-        let token = try await currentAccessToken()
-        do {
-            return try await call(token)
-        } catch let error as AccountError where error.rejectsAccessToken {
-            let fresh = try await refreshed(replacing: token)
+        var token = try await currentAccessToken()
+        var retried = false
+        while true {
             do {
-                return try await call(fresh)
+                return try await call(token)
             } catch let error as AccountError where error.rejectsAccessToken {
-                end(.sessionEnded)
-                throw AccountError.signedOut
+                if retried, token == accessToken, try store.loadRefreshToken() == refreshToken {
+                    end(.sessionEnded)
+                    throw AccountError.signedOut
+                }
+                token = try await refreshed(replacing: token)
+                retried = true
             }
         }
     }
@@ -210,15 +219,20 @@ public actor AccountSession {
         }
         if let refreshing { return try await refreshing.value }
         try loadIfNeeded()
-        guard let presented = refreshToken else { throw AccountError.signedOut }
+        guard refreshToken != nil else { throw AccountError.signedOut }
         let started = generation
-        let task = Task { try await self.performRefresh(presented, generation: started) }
+        let task = Task {
+            guard let refreshLock else { return try await self.performRefresh(generation: started) }
+            return try await refreshLock.hold { try await self.performRefresh(generation: started) }
+        }
         refreshing = task
         defer { if refreshing == task { refreshing = nil } }
         return try await task.value
     }
 
-    private func performRefresh(_ presented: String, generation started: Int) async throws -> String {
+    private func performRefresh(generation started: Int) async throws -> String {
+        // The stored token, not the one in memory: another process may have rotated it since.
+        guard generation == started, let presented = try store.loadRefreshToken() else { throw AccountError.signedOut }
         let issuedAt = now()
         let tokens: AccountTokens
         do {
@@ -228,8 +242,9 @@ public actor AccountSession {
             if generation == started { end(error.code == "session_revoked" ? .sessionRevoked : .sessionEnded) }
             throw AccountError.signedOut
         }
-        // Signed out (or in again) while this refresh ran: its tokens belong to no one.
-        guard generation == started else { throw AccountError.signedOut }
+        // Signed out (or in again) while this refresh ran, here or in the other process: its
+        // tokens belong to no one.
+        guard generation == started, try store.loadRefreshToken() == presented else { throw AccountError.signedOut }
         try adopt(tokens, issuedAt: issuedAt)
         return tokens.accessToken
     }

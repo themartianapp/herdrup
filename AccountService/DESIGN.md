@@ -307,7 +307,9 @@ A dump of D1 can't be joined against Google user ids. Apple's server notificatio
     `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, `kSecAttrSynchronizable = false`,
     access group `$(AppIdentifierPrefix)com.jerryfane.herdr` (already in App/Herdr.entitlements).
     The access token stays in memory only. Same checked-status discipline as
-    `KeychainCredentialStore` in App/SavedHosts.swift.
+    `KeychainCredentialStore` in App/SavedHosts.swift. The share extension uses this same
+    session: both refresh under one file lock in the app group (`AccountRefreshLock`), each
+    time with the token stored then, and only the app ends the session.
   - **herdrup-desktop:** `mygo.Secrets.Set("account-refresh", …)`: macOS Keychain, Windows
     Credential Manager, Secret Service on Linux. Without a store (`ErrUnsupported`), the app asks
     the user to sign in at each launch rather than writing a file.

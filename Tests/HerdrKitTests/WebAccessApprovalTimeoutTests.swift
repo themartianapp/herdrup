@@ -24,8 +24,9 @@ final class WebAccessApprovalTimeoutTests: XCTestCase {
     }
 
     /// A machine whose `owner_access.add` answers after `addDelay`, whatever cancellation says,
-    /// as a stuck SSH channel would.
-    private func machine(_ label: String, addDelay: TimeInterval, grantID: String) -> (WebAccessMachine, RecordingTransport) {
+    /// as a stuck SSH channel would. `removes` false: it can't be reached for a removal.
+    private func machine(_ label: String, addDelay: TimeInterval, grantID: String,
+                         removes: Bool = true) -> (WebAccessMachine, RecordingTransport) {
         let transport = RecordingTransport { method, params in
             switch method {
             case "owner_access.info":
@@ -34,6 +35,7 @@ final class WebAccessApprovalTimeoutTests: XCTestCase {
                 Thread.sleep(forTimeInterval: addDelay)
                 return #"{"id":"x","result":{"type":"owner_access_added","grant":{"grant_id":"\#(grantID)","device_pub":"\#(params["device_pub"] as? String ?? "")","fingerprint":"SHA256:00","device":"x","scope":"chat","approved_by":"x","created_ms":1,"expires_ms":1802592000000,"revoked":false},"replaced":[]}}"#
             case "owner_access.remove":
+                guard removes else { return RecordingTransport.errorReply(code: "unreachable", message: "no route") }
                 return #"{"id":"x","result":{"type":"owner_access_removed","removed":[]}}"#
             default:
                 return RecordingTransport.errorReply(code: "unexpected", message: method)
@@ -129,5 +131,26 @@ final class WebAccessApprovalTimeoutTests: XCTestCase {
         let key = browserKey
         let removed = await eventually(2) { self.removes(slowWire).contains { $0["device_pub"] as? String == key } }
         XCTAssertTrue(removed, "the unanswered machine is in no envelope, so its grant goes")
+    }
+
+    func testAMachineTheBrowsersKeyCouldNotBeRemovedFromIsReported() async throws {
+        let (fast, _) = machine("fast", addDelay: 0, grantID: "AwMDAwMDAwMDAwMDAwMDAw")
+        let (slow, _) = machine("slow", addDelay: 1.0, grantID: "BQUFBQUFBQUFBQUFBQUFBQ", removes: false)
+        let web = try await approval()
+        let result = try await web.approve(machines: [fast, slow], scope: .chat, length: .oneDay)
+        XCTAssertEqual(result.granted, ["fast"])
+        XCTAssertEqual(result.failed.map(\.label), ["slow"])
+        XCTAssertEqual(result.failed.map(\.reason), ["no answer to the grant; the browser may still have access"])
+    }
+
+    func testAMachineLeftOverFromAnEarlierApproveIsReported() async throws {
+        let (fast, _) = machine("fast", addDelay: 0, grantID: "AwMDAwMDAwMDAwMDAwMDAw")
+        let (slow, _) = machine("slow", addDelay: 1.0, grantID: "BQUFBQUFBQUFBQUFBQUFBQ", removes: false)
+        let web = try await approval()
+        _ = try await web.approve(machines: [slow], scope: .chat, length: .oneDay)
+        // Unticked, then approved without it.
+        let result = try await web.approve(machines: [fast], scope: .chat, length: .oneDay)
+        XCTAssertEqual(result.granted, ["fast"])
+        XCTAssertEqual(result.failed.map(\.label), ["slow"], "it may still let the browser in")
     }
 }

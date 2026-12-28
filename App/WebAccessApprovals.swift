@@ -291,7 +291,9 @@ final class WebAccessApprovalModel: ObservableObject {
         } catch {
             problem = Self.describe(error)
             if case BrowserApproval.Failure.ended = error {
-                phase = .ended(problem ?? "")
+                // An earlier Approve may have left a machine without an answer.
+                let left = await web.cleanUp().map { "\($0): the browser may still have access." }
+                phase = .ended(([Self.describe(error)] + left).joined(separator: "\n"))
             } else {
                 phase = before
             }
