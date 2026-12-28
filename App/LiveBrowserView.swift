@@ -1,6 +1,9 @@
 import HerdrKit
+import os
 import SwiftUI
 import UIKit
+
+private let liveBrowserLog = Logger(subsystem: "herdrup", category: "live-browser")
 
 private typealias Space = DesignTokens.Space
 private typealias Size = DesignTokens.Size
@@ -603,19 +606,16 @@ struct LiveBrowserView: View {
             }
             await navigateToAddress(initial, userInitiated: false)
         } else {
-            await refreshSitesAndAutoConnect()
+            await refreshSites()
         }
 
         await watchSiteListChanges()
     }
 
-    private func refreshSitesAndAutoConnect() async {
+    private func refreshSites() async {
         guard await client.siteProxyCapable() else { return }
         guard let result = try? await client.siteList(target: paneID) else { return }
         sites = result.sites
-        if activeSite == nil, webController.currentURL == nil, let first = sites.first {
-            await connectToLocalSite(first, path: "/")
-        }
     }
 
     private func watchSiteListChanges() async {
@@ -725,7 +725,8 @@ struct LiveBrowserView: View {
                 }
                 await connectToLocalSite(opened.site, path: path)
             } catch {
-                addressError = error.localizedDescription
+                liveBrowserLog.warning("siteOpenPort failed: \(String(describing: error), privacy: .public)")
+                addressError = ChatFileLoadError.plainMessage(for: error, fallback: "Could not open this site right now. Try again.")
             }
         }
     }
@@ -780,7 +781,8 @@ struct LiveBrowserView: View {
             bridge = newBridge
             webController.load(url: startURL)
         } catch {
-            addressError = error.localizedDescription
+            liveBrowserLog.warning("loopback bridge start failed: \(String(describing: error), privacy: .public)")
+            addressError = ChatFileLoadError.plainMessage(for: error, fallback: "Could not open this site right now. Try again.")
         }
     }
 

@@ -587,8 +587,39 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
         case tab(String)
     }
 
+    private static func sanitizePersistedFile(_ f: PersistedFile) -> ChatFile? {
+        let cleanPath = ChatFilePolicy.stripQueryAndFragment(f.path.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !cleanPath.isEmpty,
+              cleanPath.utf8.count <= ChatFilePolicy.maxPathBytes,
+              !ChatFile.isBlockedSecretOrHiddenPath(cleanPath)
+        else {
+            return nil
+        }
+        let cleanID = String(f.id.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
+        let resolvedID = cleanID.isEmpty ? ChatFile.stableID(paneId: f.paneId, path: cleanPath) : cleanID
+        let rawTitle = ChatFilePolicy.stripQueryAndFragment(f.title.trimmingCharacters(in: .whitespacesAndNewlines))
+        let cleanTitle = String((rawTitle.isEmpty ? ChatFile.displayTitle(fromFilename: ChatFilePolicy.basename(of: cleanPath)) : rawTitle).prefix(200))
+        let cleanMime = String(f.mime.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
+        let cleanPaneId = String(f.paneId.prefix(128))
+        let cleanHostId = String(f.hostId.prefix(128))
+        return ChatFile(
+            id: resolvedID,
+            title: cleanTitle,
+            path: cleanPath,
+            kind: f.kind,
+            mime: cleanMime.isEmpty ? ChatFileKind.defaultMime(for: cleanPath) : cleanMime,
+            size: f.size,
+            namedAt: f.namedAt,
+            exists: f.exists,
+            paneId: cleanPaneId,
+            hostId: cleanHostId
+        )
+    }
+
     /// Restores a bounded store from previously encoded snapshot bytes.
     /// Drops any corrupt entries, secret/hidden file tabs, and entries beyond `maxEntries`.
+    /// Restored entries always start with `isOpen = false` so restarting the app never opens
+    /// the panel or a site address by itself.
     public init(snapshotData: Data, maxEntries: Int = 64) {
         self.init(maxEntries: maxEntries)
         guard let decoded = try? JSONDecoder().decode(Snapshot.self, from: snapshotData),
@@ -603,19 +634,7 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
                 if restoredTabs.count >= SidePanelState.defaultMaxTabs { break }
                 switch tab {
                 case .file(let f):
-                    guard !ChatFile.isBlockedSecretOrHiddenPath(f.path) else { continue }
-                    let chatFile = ChatFile(
-                        id: f.id,
-                        title: f.title,
-                        path: f.path,
-                        kind: f.kind,
-                        mime: f.mime,
-                        size: f.size,
-                        namedAt: f.namedAt,
-                        exists: f.exists,
-                        paneId: f.paneId,
-                        hostId: f.hostId
-                    )
+                    guard let chatFile = Self.sanitizePersistedFile(f) else { continue }
                     let tabItem = SidePanelTab.file(chatFile)
                     if !restoredTabs.contains(where: { $0.id == tabItem.id }) {
                         restoredTabs.append(tabItem)
@@ -644,13 +663,14 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
             }
 
             let state = SidePanelState(
-                isOpen: entry.isOpen,
+                isOpen: false,
                 tabs: restoredTabs,
                 selection: selection,
                 isFullSize: false,
                 width: entry.width,
                 phoneDetent: entry.phoneDetent,
                 browserRequestedURL: nil,
+                browserRequestedSite: nil,
                 browserOpenedByAgent: nil
             )
             let key = ChatToolsAgentKey(machine: entry.machine, paneID: entry.paneID)
@@ -658,7 +678,7 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
         }
     }
 
-    /// Encodes a bounded JSON snapshot containing only per-agent tab metadata and panel open state
+    /// Encodes a bounded JSON snapshot containing only per-agent tab metadata and panel layout
     /// (never file contents, never browser URLs/tokens, never secret file paths).
     public func encodeSnapshot(maxBytes: Int = defaultMaxSnapshotBytes) -> Data? {
         var encodedEntries: [Entry] = []
@@ -669,8 +689,7 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
             let safeTabs: [PersistedTab] = state.tabs.prefix(SidePanelState.defaultMaxTabs).compactMap { tab in
                 switch tab {
                 case .file(let f):
-                    guard !ChatFile.isBlockedSecretOrHiddenPath(f.path) else { return nil }
-                    return .file(PersistedFile(
+                    let raw = PersistedFile(
                         id: f.id,
                         title: f.title,
                         path: f.path,
@@ -681,6 +700,19 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
                         exists: f.exists,
                         paneId: f.paneId,
                         hostId: f.hostId
+                    )
+                    guard let clean = Self.sanitizePersistedFile(raw) else { return nil }
+                    return .file(PersistedFile(
+                        id: clean.id,
+                        title: clean.title,
+                        path: clean.path,
+                        kind: clean.kind,
+                        mime: clean.mime,
+                        size: clean.size,
+                        namedAt: clean.namedAt,
+                        exists: clean.exists,
+                        paneId: clean.paneId,
+                        hostId: clean.hostId
                     ))
                 case .browser: return .browser
                 case .files: return .files

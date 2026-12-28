@@ -355,8 +355,8 @@ final class SidePanelModelTests: XCTestCase {
 
         var restored = SidePanelMemoryStore(snapshotData: data, maxEntries: 4)
         let resA = restored.restore(for: keyA, canDockSideBySide: true)
-        XCTAssertTrue(resA.shouldShow)
-        XCTAssertTrue(resA.state.isOpen)
+        XCTAssertFalse(resA.shouldShow)
+        XCTAssertFalse(resA.state.isOpen)
         XCTAssertFalse(resA.state.isFullSize)
         XCTAssertEqual(resA.state.width, 420)
         XCTAssertEqual(resA.state.phoneDetent, .full)
@@ -377,5 +377,32 @@ final class SidePanelModelTests: XCTestCase {
         XCTAssertLessThanOrEqual(tiny.count, 64)
         let emptyRestored = SidePanelMemoryStore(snapshotData: tiny, maxEntries: 4)
         XCTAssertEqual(emptyRestored.count, 0)
+    }
+
+    func testSnapshotRestoreNeverOpensPanelByItselfAndDropsEncodedSecretTabs() throws {
+        var store = SidePanelMemoryStore(maxEntries: 4)
+        let key = ChatToolsAgentKey(machine: "user@box:22#main", paneID: "w1:p1")
+        let report = ChatFile.fromPath("reports/q4.pdf", paneId: "w1:p1", hostId: "h1")
+        let encodedSecret = ChatFile.fromPath("secrets%2Ejson", paneId: "w1:p1", hostId: "h1")
+        let state = SidePanelState(
+            isOpen: true,
+            tabs: [.file(report), .file(encodedSecret), .browser],
+            selection: .tab(SidePanelTab.file(report).id),
+            width: 420,
+            phoneDetent: .full
+        )
+        store.save(state, for: key)
+
+        let data = try XCTUnwrap(store.encodeSnapshot())
+        var restored = SidePanelMemoryStore(snapshotData: data, maxEntries: 4)
+        let res = restored.restore(for: key, canDockSideBySide: true)
+        // Must NEVER open the panel by itself after restart, even on wide screens.
+        XCTAssertFalse(res.shouldShow)
+        XCTAssertFalse(res.state.isOpen)
+        // Tabs and active selection stay remembered, minus the percent-encoded secret file.
+        XCTAssertEqual(res.state.tabs.map(\.id), [SidePanelTab.file(report).id, SidePanelTab.browser.id])
+        XCTAssertEqual(res.state.selection, .tab(SidePanelTab.file(report).id))
+        XCTAssertNil(res.state.browserRequestedURL)
+        XCTAssertNil(res.state.browserRequestedSite)
     }
 }
