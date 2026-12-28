@@ -39,8 +39,13 @@ final class HerdrUpAccountTests: XCTestCase {
         let skip = app.buttons["account-skip"]
         XCTAssertTrue(skip.waitForHittable(timeout: 10))
         skip.tap()
+        let connect = app.buttons["connect-your-computer"]
+        XCTAssertTrue(connect.exists(within: 8),
+                      "skipping lands on the first screen with Connect your computer")
+        XCTAssertTrue(app.buttons["try-demo"].exists(within: 3))
+        connect.tap()
         XCTAssertTrue(app.descendants(matching: .any)["pairing-prerequisite-tailscale"].exists(within: 8),
-                      "skipping lands on the same first screen as before accounts")
+                      "Connect your computer opens the pairing prerequisites")
         XCTAssertTrue(app.buttons["Copy command: curl -fsSL https://herdrup.app/install.sh | sh"].exists(within: 3))
         XCTAssertTrue(app.buttons["Copy command: herdr pair"].exists)
         XCTAssertFalse(app.otherElements["account-onboarding"].exists, "1B is answered and stays gone")

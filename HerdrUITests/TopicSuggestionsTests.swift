@@ -68,7 +68,7 @@ final class TopicSuggestionsTests: XCTestCase {
         // An idle agent sits in the collapsed Idle group.
         let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
         XCTAssertTrue(idle.exists(within: 12))
-        idle.tap()
+        idle.tapToExpand()
         let row = any(app, "agent-row-w9:p1")
         XCTAssertTrue(row.exists(within: 12))
         row.press(forDuration: 1.0)
@@ -79,8 +79,7 @@ final class TopicSuggestionsTests: XCTestCase {
         turnOn.tap()
 
         XCTAssertTrue(app.staticTexts["Turn on topics for herdr-app?"].exists(within: 5), "it confirms first")
-        XCTAssertTrue(app.staticTexts["herdr restarts it on the omp build with topics. Its conversation and name stay."]
-            .exists)
+        XCTAssertTrue(app.staticTexts["Restarts the agent; conversation and topics stay."].exists)
         shot(app, "topics-switch-confirm")
         app.buttons["Restart with topics"].tap()
 
@@ -267,7 +266,7 @@ final class TopicSuggestionsTests: XCTestCase {
     private func openIdleGroup(_ app: XCUIApplication) {
         let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
         XCTAssertTrue(idle.exists(within: 10))
-        idle.tap()
+        idle.tapToExpand()
     }
 
     /// herdrup#802: herdr applies the held switch when herdr-app goes idle. The status event
@@ -429,6 +428,51 @@ final class TopicSuggestionsTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["topic-chat-title"].exists, "no topic opened")
         XCTAssertFalse(any(app, "topics-view").exists, "the reader never left the Inbox chat")
         shot(app, "topic-suggestion-reopened")
+    }
+
+    /// herdrup#970: after Not now the server first answers its kept, stale list, which still has
+    /// the suggestion open. The line stays; the old card does not come back.
+    func testAStaleListDoesNotBringASettledSuggestionBack() {
+        let app = launch("chatview", ["HERDR_MOCK_TOPICS_SUGGEST_LIST_ONLY": "1",
+                                      "HERDR_MOCK_TOPICS_STALE_AFTER_SETTLE": "1",
+                                      "HERDR_MOCK_TOPICS_POLL_SECONDS": "2"])
+        openHerdrApp(app)
+        suggestionCard("sg-scroll", in: app).buttons["chat-topic-suggestion-dismiss"].tap()
+        let line = any(app, "chat-topic-suggestion-dismissed-sg-scroll")
+        XCTAssertTrue(line.exists(within: 10))
+        let card = any(app, "chat-topic-suggestion-sg-scroll")
+        XCTAssertFalse(poll(7, every: 0.3) { card.exists }, "three stale lists later the card is still gone")
+        XCTAssertTrue(line.exists, "the Not now line stays")
+    }
+
+    /// The same in the topics list: Not now clears the proposals although the list is stale.
+    func testAStaleListDoesNotKeepSettledProposals() {
+        let app = launch("chatview", ["HERDR_MOCK_TOPICS_STALE_AFTER_SETTLE": "1",
+                                      "HERDR_MOCK_TOPICS_POLL_SECONDS": "2"])
+        openHerdrApp(app)
+        let segment = app.buttons["chat-switch-topics"]
+        XCTAssertTrue(segment.exists(within: 12))
+        segment.tap()
+        let proposal = app.buttons["topics-proposal-sg-scroll"]
+        XCTAssertTrue(proposal.exists(within: 10))
+        app.buttons["topics-proposals-dismiss"].tap()
+        XCTAssertTrue(proposal.waitForNonExistence(timeout: 6), "Not now clears the proposal")
+        XCTAssertFalse(poll(5, every: 0.3) { proposal.exists }, "and later stale lists keep it away")
+    }
+
+    /// herdrup#1590: Not now in the Inbox chat settles the suggestion in the topics list too,
+    /// while every list is still herdr's stale one.
+    func testNotNowInTheInboxSettlesTheTopicsListToo() {
+        let app = launch("chatview", ["HERDR_MOCK_TOPICS_STALE_AFTER_SETTLE": "1",
+                                      "HERDR_MOCK_TOPICS_POLL_SECONDS": "2"])
+        openHerdrApp(app)
+        suggestionCard("sg-scroll", in: app).buttons["chat-topic-suggestion-dismiss"].tap()
+        XCTAssertTrue(any(app, "chat-topic-suggestion-dismissed-sg-scroll").exists(within: 8), "Not now went through")
+        app.buttons["chat-switch-topics"].tap()
+        XCTAssertTrue(any(app, "topic-row-t-diokan").exists(within: 10), "the topics list is open")
+        let proposal = app.buttons["topics-proposal-sg-scroll"]
+        XCTAssertFalse(poll(7, every: 0.3) { proposal.exists }, "the settled suggestion is not proposed again")
+        shot(app, "topic-suggestion-settled-in-both")
     }
 
     /// herdrup#790: a suggestion that arrives only through the topics list, while the Inbox chat

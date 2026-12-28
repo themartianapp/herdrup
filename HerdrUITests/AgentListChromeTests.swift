@@ -1,10 +1,23 @@
 import XCTest
 import UIKit
 
-/// On iPad two of these tests shrink the app into a window, which iPadOS keeps for later
-/// launches. Each returns the app to full screen when it ends (`restoreFullScreenAfterTest`,
+/// On iPad two of these tests shrink the app into a window and one moves it, which iPadOS keeps
+/// for later launches. Each returns the app to full screen when it ends (`restoreFullScreenAfterTest`,
 /// HerdrUITests/Support/FullScreen.swift), so the class can run anywhere in the `ipad` shard.
 final class AgentListChromeTests: XCTestCase {
+    /// A drag that catches the window's title bar moves the window, and iPadOS keeps it there for
+    /// every later launch: restoreFullScreen must undo that too, or one slip fails other tests.
+    func testAMovedIPadWindowReturnsToFullScreen() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "iPad windows")
+        let app = XCUIApplication.launched(mock: "list")
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.exists(within: 10))
+        window.titleBar.press(forDuration: 0.6, thenDragTo: window.titleBar.withOffset(CGVector(dx: 300, dy: 120)))
+        window.waitForSettledFrame()
+        XCTAssertFalse(app.isFullScreen, "the drag should have moved the window: \(window.frame)")
+        app.restoreFullScreen()
+    }
+
     func testBackReturnsFromAgentsToMachines() {
         let app = XCUIApplication.launched(mock: "list")
         let back = app.buttons[UIDevice.current.userInterfaceIdiom == .pad ? "agents-back" : "Back"].firstMatch
@@ -23,7 +36,7 @@ final class AgentListChromeTests: XCTestCase {
         }
         XCTAssertTrue(back.isHittableOnScreen)
         back.tap()
-        XCTAssertTrue(app.staticTexts["connect to your machine"].exists(within: 5))
+        XCTAssertTrue(app.staticTexts["See and steer the coding agents on your computer"].exists(within: 5))
     }
 
     /// iPad: Back leads in full screen (no window controls on the left), joins the
