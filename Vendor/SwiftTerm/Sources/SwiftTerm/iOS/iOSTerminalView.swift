@@ -1499,6 +1499,11 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         return selection?.active ?? false
     }
 
+    /// A double tap on punctuation activates selection with coincident endpoints.
+    public var hasNonemptySelection: Bool {
+        hasActiveSelection && selection.hasSelectionRange
+    }
+
     /// Programmatically sets the selection range to the given buffer
     /// positions. Useful for callers that want to highlight a region
     /// without going through a drag gesture — e.g. a search overlay
