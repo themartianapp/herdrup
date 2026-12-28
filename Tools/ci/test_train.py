@@ -149,9 +149,12 @@ class Trains(unittest.TestCase):
 
     def commit(self, name, text):
         Path(name).parent.mkdir(parents=True, exist_ok=True)
-        Path(name).write_text(text)
+        if isinstance(text, Path):
+            Path(name).symlink_to(text)
+        else:
+            Path(name).write_text(text)
         self.git("add", name)
-        self.git("commit", "-q", "-m", name + text)
+        self.git("commit", "-q", "-m", name + str(text))
         return self.git("rev-parse", "HEAD")
 
     def pull(self, number, name, text, base=None):
@@ -254,11 +257,12 @@ class Trains(unittest.TestCase):
         self.commit(name, text)
         self.git("push", "-q", "origin", "HEAD:refs/heads/main")
 
-    def landing(self, *members, config=None):
+    def landing(self, *members, config=None, links=None):
         """step --land of a new green batch holding pull requests that change these files."""
         base = self.git("rev-parse", "origin/main")
         self.train = FakeGitHub([FULL])
         changes = {f: t.fresh_name() for f in members}
+        changes.update(links or {})
         if config is not None:
             changes[t.SIMULATOR_CONFIG] = json.dumps(config)
         pulls = [self.pull(n, f, text, base) for n, (f, text) in enumerate(changes.items(), 1)]
@@ -285,15 +289,13 @@ class Trains(unittest.TestCase):
         self.main_gains("other", "1")
         self.assertEqual(step()["overlap"], ["project.yml"])
 
-    def simulator_config(self):
-        tests = ["HerdrUITests/SettingsTests"]
-        config = {"ui_test": {"shards": {"smoke": tests}}, "scheme": "Herdr"}
-        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(config))
-        tests.append("HerdrUITests/AccountTests")
-        return config
+    @staticmethod
+    def simulator_config(*tests):
+        return {"ui_test": {"shards": {"smoke": ["HerdrUITests/SettingsTests", *tests]}}, "scheme": "Herdr"}
 
     def test_scripts_and_settings_cannot_cross_relay_changes(self):
-        config = self.simulator_config()
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        config = self.simulator_config("HerdrUITests/AccountTests")
         for delta in ({"script": {"shards": {"lint": {"run": "GuestRelay/lint.py"}}}},
                       {"scheme": "Other"}, {"ui_test": {"shards": {"smoke": ["GuestRelay/lint.py"]}}}):
             with self.subTest(delta=delta):
@@ -302,14 +304,25 @@ class Trains(unittest.TestCase):
                 self.assertEqual(step()["state"], "stale")
 
     def test_swift_and_simulator_shards_can_land_over_relay_changes(self):
-        step = self.landing("App/AccountLoginSheet.swift", config=self.simulator_config())
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        config = self.simulator_config("HerdrUITests/PairingLinkTests/testPastingACodeShowsTheConfirmation()")
+        step = self.landing("App/AccountLoginSheet.swift", config=config)
         self.main_gains("GuestRelay/src/x", "relay")
         self.main_gains("docs/x.md", "docs")
         result = step()
         self.assertEqual((result["state"], result["overlap"]), ("landed", []))
 
+    def test_a_swift_link_can_make_a_relay_file_a_build_input(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        self.main_gains("GuestRelay/Shared.swift", "let value = 1")
+        step = self.landing(config=self.simulator_config("HerdrUITests/AccountTests"),
+                            links={"App/Shared.swift": Path("../GuestRelay/Shared.swift")})
+        self.main_gains("GuestRelay/Shared.swift", "let changed = 2")
+        self.assertEqual(step()["state"], "stale")
+
     def test_a_manifest_can_make_a_non_ui_file_an_input(self):
-        config = self.simulator_config()
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        config = self.simulator_config("HerdrUITests/AccountTests")
         for name in ("Package.swift", "project.yml", "Vendor/V/Package.swift",
                      ".github/actions/verify/Package.swift", "Tools/ci/Package.swift"):
             with self.subTest(name=name):

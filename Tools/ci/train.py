@@ -180,12 +180,19 @@ def only_ui_selectors(main, head):
             return False
         for name, tests in shards.items():
             if not isinstance(tests, list) or not tests or not all(
-                    isinstance(test, str) and re.fullmatch(r"Herdr(UI|InApp|Font)Tests/\w+(/\w+)?", test)
+                    isinstance(test, str) and re.fullmatch(r"Herdr(UI|InApp|Font)Tests/\w+(/\w+(\(\))?)?", test)
                     for test in tests):
                 return False
             shards[name] = None
         configs.append(config)
     return configs[0] == configs[1]
+
+
+def regular_build_inputs(head, paths):
+    """A Swift symlink can depend on a relay file outside the app's build directories."""
+    modes = git("--literal-pathspecs", "ls-tree", "-z", "--format=%(objectmode)", head, "--", *paths)
+    entries = modes.stdout.split("\0")[:-1]
+    return len(entries) == len(paths) and all(mode in ("100644", "100755") for mode in entries)
 
 
 def overlap(head, main):
@@ -202,6 +209,7 @@ def overlap(head, main):
             and all(is_no_ui_path(f) for f in theirs)
             and all(f == SIMULATOR_CONFIG or (f.startswith(BUILD_DIRS) and f.endswith(".swift"))
                     for f in ours)
+            and regular_build_inputs(head, ours)
             and only_ui_selectors(main, head)):
         return sorted(ours & theirs)
     return sorted(ours & theirs | shared)
