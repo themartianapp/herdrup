@@ -461,6 +461,35 @@ final class TopicSuggestionsTests: XCTestCase {
         XCTAssertFalse(poll(5, every: 0.3) { proposal.exists }, "and later stale lists keep it away")
     }
 
+    /// herdrup#1590: Not now in the Inbox chat settles the suggestion in the topics list too,
+    /// while every list is still herdr's stale one.
+    func testNotNowInTheInboxSettlesTheTopicsListToo() {
+        let app = launch("chatview", ["HERDR_MOCK_TOPICS_STALE_AFTER_SETTLE": "1",
+                                      "HERDR_MOCK_TOPICS_POLL_SECONDS": "2"])
+        openHerdrApp(app)
+        suggestionCard("sg-scroll", in: app).buttons["chat-topic-suggestion-dismiss"].tap()
+        XCTAssertTrue(any(app, "chat-topic-suggestion-dismissed-sg-scroll").exists(within: 8), "Not now went through")
+        app.buttons["chat-switch-topics"].tap()
+        XCTAssertTrue(any(app, "topic-row-t-diokan").exists(within: 10), "the topics list is open")
+        let proposal = app.buttons["topics-proposal-sg-scroll"]
+        XCTAssertFalse(poll(7, every: 0.3) { proposal.exists }, "the settled suggestion is not proposed again")
+        shot(app, "topic-suggestion-settled-in-both")
+    }
+
+    /// herdrup#1591: Topics opened while the Inbox chat's list call is still on its way asks for
+    /// the list itself, instead of waiting for the next poll a minute later.
+    func testTopicsOpenedDuringAListCallStillRefreshes() {
+        let app = launch("chatview", ["HERDR_MOCK_TOPICS_SLOW_SECOND_LIST": "10",
+                                      "HERDR_MOCK_TOPICS_POLL_SECONDS": "60"])
+        openHerdrApp(app)
+        let segment = app.buttons["chat-switch-topics"]
+        XCTAssertTrue(segment.exists(within: 12))
+        segment.tap()
+        XCTAssertTrue(any(app, "topics-view").exists(within: 5))
+        XCTAssertTrue(app.buttons["topics-proposal-sg-scroll"].exists(within: 30),
+                      "the list Topics asked for shows the new suggestion")
+    }
+
     /// herdrup#790: a suggestion that arrives only through the topics list, while the Inbox chat
     /// stays open, draws its card without the reader leaving or touching the chat.
     func testAListOnlySuggestionAppearsOnAnOpenInboxChat() {
