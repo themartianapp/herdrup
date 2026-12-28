@@ -95,4 +95,38 @@ final class PromptLogTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
     }
+
+    // MARK: Proof of #1595 and #1596 (never merge)
+
+    func testProofAFailedReprobeClearsWithTheNextPoll() {
+        assertFailureClears(mode: "reprobe", note: "Couldn't load prompts: pi")
+    }
+
+    func testProofAFailedMachineListIsShownAndReadAgain() {
+        assertFailureClears(mode: "machines", note: "Couldn't load prompts")
+    }
+
+    func testProofAHerdrWithoutMachineStatusCanHaveNoPrompts() {
+        let app = openEmptyHistory(mode: "old")
+        XCTAssertTrue(app.staticTexts["No recent prompts"].exists(within: 6))
+    }
+
+    private func openEmptyHistory(mode: String) -> XCUIApplication {
+        let app = XCUIApplication.launched(mock: "promptlog", environment: ["HERDR_MOCK_PROMPT_LOG_PROOF": mode])
+        let clockButton = app.buttons["prompt-log-button"]
+        XCTAssertTrue(clockButton.exists(within: 12), "clock button should appear when prompt_log capability is advertised")
+        clockButton.tap()
+        return app
+    }
+
+    private func assertFailureClears(mode: String, note: String) {
+        let app = openEmptyHistory(mode: mode)
+        XCTAssertTrue(app.staticTexts[note].exists(within: 6), "the sheet should say \(note)")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "prompt-reads-\(mode)"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(app.staticTexts["No recent prompts"].exists(within: 45),
+                      "the next 30 s poll should ask again and clear the note")
+    }
 }
