@@ -12993,6 +12993,7 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
         if requestLine.contains(#""method":"ping""#) {
             return #"{"id":"mock","result":{"type":"pong","version":"0.9.9","protocol":22,"capabilities":{"prompt_log":true}}}"#
         }
+        if let reply = proofReply(requestLine) { return reply }
         if requestLine.contains(#""method":"prompt_log.list""#) {
             if UITestConfig.environment["HERDR_MOCK_PROMPT_LOG_FAIL"] == "1" {
                 return #"{"id":"mock","error":{"code":"internal","message":"mock prompt log read failed"}}"#
@@ -13063,6 +13064,34 @@ final class PromptLogMockTransport: HerdrTransport, @unchecked Sendable {
             return #"{"id":"mock","result":{"marked":\#(markedCount),"revision":\#(rev)}}"#
         }
         return try await base.roundTrip(requestLine)
+    }
+
+    private var proofReads = 0
+
+    /// `HERDR_MOCK_PROMPT_LOG_PROOF`: a herdr without prompts. `reprobe`: its saved machine pi has
+    /// no prompt history, and the second read of it fails once. `machines`: the first
+    /// `machine.status` fails. `old`: it has no `machine.status`.
+    private func proofReply(_ requestLine: String) -> String? {
+        guard let mode = UITestConfig.environment["HERDR_MOCK_PROMPT_LOG_PROOF"] else { return nil }
+        let internalError = #"{"id":"mock","error":{"code":"internal","message":"mock failure"}}"#
+        if requestLine.contains(#""method":"machine.status""#) {
+            switch mode {
+            case "old":
+                return #"{"id":"mock","error":{"code":"invalid_request","message":"unknown variant `machine.status`"}}"#
+            case "machines" where lock.withLock({ proofReads += 1; return proofReads == 1 }):
+                return internalError
+            case "reprobe":
+                return #"{"id":"mock","result":{"type":"machine_status","machines":{"pi":{"profile_id":"pi","display_label":"pi","saved_state":"coordinated","stale":false}}}}"#
+            default:
+                return #"{"id":"mock","result":{"type":"machine_status","machines":{}}}"#
+            }
+        }
+        guard requestLine.contains(#""method":"prompt_log.list""#) else { return nil }
+        if Self.stringParam("machine", in: requestLine) == "pi" {
+            if lock.withLock({ proofReads += 1; return proofReads == 2 }) { return internalError }
+            return #"{"id":"mock","error":{"code":"unsupported","message":"mock"}}"#
+        }
+        return #"{"id":"mock","result":{"entries":[],"open":0,"unread":0,"revision":1}}"#
     }
 
     func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> {
