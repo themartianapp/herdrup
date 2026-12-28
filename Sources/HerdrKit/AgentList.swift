@@ -231,6 +231,12 @@ public struct AgentList: Equatable, Sendable {
     /// most-recently-archived first.
     public let archived: [AgentRow]
 
+    /// Whether the only agent is idle. The idle group is shown open then: behind a closed
+    /// "Idle 1" row a person who has just connected would see no agent at all.
+    public var isOneIdleAgent: Bool {
+        rows.count == 1 && rows[0].group == .idle
+    }
+
     /// What the top of the screen says. Counts the `needsYou` GROUP, not the retained
     /// status. Reading `status.isBlocked` directly meant a blocked agent whose pane had
     /// since vanished sorted into `.stopped` and made `isQuiet` true while still

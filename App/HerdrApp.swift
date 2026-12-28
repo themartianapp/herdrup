@@ -2760,6 +2760,8 @@ struct TerminalHomeView: View {
     // Only the quiet tail (idle) starts collapsed — the model forbids a
     // collapsed group from ever hiding something that wants attention.
     @State private var collapsed: Set<AgentGroup> = Set(AgentGroup.allCases.filter { $0.startsCollapsed })
+    /// The reader opened or closed the idle group; from then on only `collapsed` decides.
+    @State private var idleToggled = false
     /// The Terminals section starts collapsed like the idle agents — a compact header row
     /// (TERMINALS · N) the reader expands on demand, so it never competes with the herd.
     @State private var terminalsCollapsed = true
@@ -3000,7 +3002,7 @@ struct TerminalHomeView: View {
         guard hSizeClass == .regular, let frontID else { return nil }
         var previous: String?
         for section in sections {
-            let isCollapsed = collapsed.contains(section.group)
+            let isCollapsed = isFolded(section.group)
             if section.group.startsCollapsed {
                 previous = Self.disclosureKey(section.group)
             }
@@ -5515,9 +5517,13 @@ struct TerminalHomeView: View {
         }
     }
 
+    private func isFolded(_ group: AgentGroup) -> Bool {
+        collapsed.contains(group) && (idleToggled || !fullList.isOneIdleAgent)
+    }
+
     private func sectionView(_ section: AgentFolderLayout.Section, aboveOpen: String?) -> some View {
         let group = section.group
-        let isCollapsed = collapsed.contains(group)
+        let isCollapsed = isFolded(group)
         // Compute the paging list once per section, not inside the per-row button closure
         // (which SwiftUI evaluates eagerly for every row). `orderedSiblings` now filters
         // the cached roster list and performs no sorting.
@@ -5533,6 +5539,7 @@ struct TerminalHomeView: View {
                               open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
                     withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                        idleToggled = true
                         if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
                     }
                 }

@@ -41,7 +41,7 @@ final class OrdinaryHerdrUITests: XCTestCase {
         if !firstAgent.exists {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
             XCTAssertTrue(idle.exists(within: 5), "the list should offer the Idle group")
-            idle.tap()
+            idle.tapToExpand()
         }
         XCTAssertTrue(firstAgent.exists(within: 15), "ordinary herdr agent list should load")
         XCTAssertFalse(app.staticTexts["This daemon is missing the Herdr features"].exists,

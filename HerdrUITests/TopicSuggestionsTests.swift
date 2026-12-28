@@ -68,7 +68,7 @@ final class TopicSuggestionsTests: XCTestCase {
         // An idle agent sits in the collapsed Idle group.
         let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
         XCTAssertTrue(idle.exists(within: 12))
-        idle.tap()
+        idle.tapToExpand()
         let row = any(app, "agent-row-w9:p1")
         XCTAssertTrue(row.exists(within: 12))
         row.press(forDuration: 1.0)
@@ -266,7 +266,7 @@ final class TopicSuggestionsTests: XCTestCase {
     private func openIdleGroup(_ app: XCUIApplication) {
         let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
         XCTAssertTrue(idle.exists(within: 10))
-        idle.tap()
+        idle.tapToExpand()
     }
 
     /// herdrup#802: herdr applies the held switch when herdr-app goes idle. The status event

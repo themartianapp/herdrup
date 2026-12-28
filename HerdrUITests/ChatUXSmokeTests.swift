@@ -23,7 +23,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let agent = app.staticTexts["herdr-app"].firstMatch
         if !agent.exists {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
-            if idle.exists(within: 5) { idle.tap() }
+            if idle.exists(within: 5) { idle.tapToExpand() }
         }
         XCTAssertTrue(agent.exists(within: 12), app.debugDescription)
         agent.tap()
@@ -311,7 +311,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let row = app.staticTexts[name].firstMatch
         if !row.exists(within: 3) {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
-            if idle.exists(within: 3) { idle.tap() }
+            if idle.exists(within: 3) { idle.tapToExpand() }
         }
         XCTAssertTrue(row.exists(within: 8), "Expected agent \(name) in list:\n\(app.debugDescription)")
         row.tap()

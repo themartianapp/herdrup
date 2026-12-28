@@ -13,7 +13,7 @@ final class ReplyListenTests: XCTestCase {
         let agent = app.staticTexts["herdr-app"].firstMatch
         if !agent.exists {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
-            if idle.exists(within: 5) { idle.tap() }
+            if idle.exists(within: 5) { idle.tapToExpand() }
         }
         XCTAssertTrue(agent.exists(within: 12), app.debugDescription)
         agent.tap()

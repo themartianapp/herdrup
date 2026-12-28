@@ -31,7 +31,7 @@ final class DemoTests: XCTestCase {
         if !mobileRow.exists {
             let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
             XCTAssertTrue(idle.exists(within: 5), "demo list should offer the Idle group")
-            idle.tap()
+            idle.tapToExpand()
         }
         XCTAssertTrue(mobileRow.exists(within: 5),
                       "demo list should show mobile-ui done")
