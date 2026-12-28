@@ -208,6 +208,8 @@ public struct AccountLocalSync {
     public func run() async throws -> AccountSyncSummary {
         var summary = AccountSyncSummary()
         await engine.setEnabledOptInSettingKeys(syncedSettingKeys)
+        // Left when the app ended before the last run could.
+        try await adoptAgreedSettings()
         let before = await engine.currentState
         let knownHosts = Set(before.items.filter { $0.key.collection == .hosts }.map(\.key.id))
         let knownPrompts = Set(before.items.filter { $0.key.collection == .prompts }.map(\.key.id))
@@ -225,22 +227,13 @@ public struct AccountLocalSync {
 
         try await stageMachineEdits(machinesBefore, into: &summary)
         try await stagePromptEdits(promptsBefore, into: &summary)
-        let stagedResult = try await stageSettingEdits(
+        var refusedSettings = try await stageSettingEdits(
             settingsBefore,
             baseline: settingsBaseline,
             retained: retainedSettings,
             into: &summary
         )
-        var refusedSettings = stagedResult.refused
-        let firstReport: SyncReport
-        do {
-            firstReport = try await engine.sync()
-        } catch {
-            // If POST committed a staged setting before a subsequent GET failed, advance the
-            // baseline for those committed keys so a newer local revert still pushes next round.
-            await recordCommittedSettings(stagedResult.staged)
-            throw error
-        }
+        let (firstReport, agreedSettings) = try await syncEngine()
         summary.absorb(firstReport)
         for rejection in firstReport.rejected where rejection.change.key.collection == .settings {
             refusedSettings.insert(rejection.change.key.id)
@@ -269,8 +262,9 @@ public struct AccountLocalSync {
         applying(true)
         var changes = mergeMachines(hostMirror, known: knownHosts, dirty: dirtyMachines, into: &summary)
         changes += mergePrompts(promptMirror, known: knownPrompts, dirty: dirtyPrompts, into: &summary)
-        mergeSettings(
+        changes += mergeSettings(
             settingMirror,
+            agreed: agreedSettings,
             baseline: settingsBaseline,
             retained: retainedSettings,
             tombstoned: tombstonedSettings,
@@ -288,7 +282,7 @@ public struct AccountLocalSync {
         for (key, body) in changes {
             if try await stage(key, body, into: &summary) { staged = true }
         }
-        if staged { summary.absorb(try await engine.sync()) }
+        if staged { summary.absorb(try await syncEngine().report) }
 
         // In step: what the merge left here and the account holds, plus what was deleted here
         // during the sync (still to be deleted there by the next run).
@@ -297,6 +291,37 @@ public struct AccountLocalSync {
         store.heldMachineIDs = mergedMachineIDs.union(dirtyMachines.map(Self.id)).intersection(accountHosts)
         store.heldPromptIDs = mergedPromptIDs.union(dirtyPrompts.map(Self.id)).intersection(accountPrompts)
         return summary
+    }
+
+    /// One `engine.sync()`. What it learned about the agreed settings is in the store's baseline
+    /// afterwards, also when it failed: a push may have been written before the pull failed, or
+    /// have had no answer.
+    private func syncEngine() async throws -> (report: SyncReport, agreed: [String: AgreedSetting]) {
+        let report: SyncReport
+        do {
+            report = try await engine.sync()
+        } catch {
+            try? await adoptAgreedSettings()
+            throw error
+        }
+        return (report, try await adoptAgreedSettings())
+    }
+
+    /// Moves `SyncState.agreedSettings` into the store's baseline, and returns it.
+    @discardableResult
+    private func adoptAgreedSettings() async throws -> [String: AgreedSetting] {
+        let agreed = await engine.settledAgreedSettings()
+        guard !agreed.isEmpty else { return [:] }
+        var baseline = store.syncedSettingsBaseline
+        var retained = store.retainedSyncedSettings
+        for (key, setting) in agreed {
+            baseline[key] = setting.value
+            retained.removeValue(forKey: key)
+        }
+        store.syncedSettingsBaseline = baseline
+        store.retainedSyncedSettings = retained
+        try await engine.forgetAgreedSettings(agreed)
+        return agreed
     }
 
     // MARK: Machines
@@ -450,15 +475,14 @@ public struct AccountLocalSync {
     /// Stages explicit local settings that differ from the last applied baseline and retained
     /// pre-sign-out values. Also unstages any stale queued write when the user reverted a setting
     /// back to its baseline (or when a newer local edit is refused), preventing an obsolete queued
-    /// write from overriding the current local selection.
+    /// write from overriding the current local selection. Returns the keys whose value was refused.
     private func stageSettingEdits(
         _ settings: [String: SyncValue],
         baseline: [String: SyncValue],
         retained: [String: SyncValue],
         into summary: inout AccountSyncSummary
-    ) async throws -> (staged: Set<String>, refused: Set<String>) {
-        guard !syncedSettingKeys.isEmpty else { return ([], []) }
-        var staged: Set<String> = []
+    ) async throws -> Set<String> {
+        guard !syncedSettingKeys.isEmpty else { return [] }
         var refused: Set<String> = []
         for key in syncedSettingKeys.sorted() {
             let syncKey = SyncKey(.settings, key)
@@ -470,47 +494,19 @@ public struct AccountLocalSync {
                 try await engine.unstage(syncKey)
                 continue
             }
-            if try await stage(syncKey, .setting(value), into: &summary) {
-                staged.insert(key)
-            } else {
+            if try await !stage(syncKey, .setting(value), into: &summary) {
                 try await engine.unstage(syncKey)
                 refused.insert(key)
             }
         }
-        return (staged, refused)
+        return refused
     }
 
-    /// Advances the local baseline for any setting writes whose POST already committed before a
-    /// subsequent pull failure threw out of `sync()`, so a newer local edit (including reverting
-    /// back to the previous baseline) is still detected and pushed on retry.
-    private func recordCommittedSettings(_ keys: Set<String>) async {
-        guard !keys.isEmpty else { return }
-        let state = await engine.currentState
-        let stillPending = Set(state.pending.filter { $0.key.collection == .settings }.map(\.key.id))
-        var committedByKey: [String: SyncValue] = [:]
-        for item in state.items where item.key.collection == .settings && keys.contains(item.key.id) {
-            if case .setting(let value)? = item.body {
-                committedByKey[item.key.id] = value
-            }
-        }
-        var nextBaseline = store.syncedSettingsBaseline
-        var nextRetained = store.retainedSyncedSettings
-        var changed = false
-        for key in keys where !stillPending.contains(key) {
-            if let confirmed = committedByKey[key], nextBaseline[key] != confirmed {
-                nextBaseline[key] = confirmed
-                nextRetained.removeValue(forKey: key)
-                changed = true
-            }
-        }
-        if changed {
-            store.syncedSettingsBaseline = nextBaseline
-            store.retainedSyncedSettings = nextRetained
-        }
-    }
-
+    /// Writes the account's settings into the store; returns the changes to push. `agreed` is
+    /// what the sync just before learned (`SyncState.agreedSettings`).
     private func mergeSettings(
         _ mirror: [SyncItem],
+        agreed: [String: AgreedSetting],
         baseline: [String: SyncValue],
         retained: [String: SyncValue],
         tombstoned: Set<String>,
@@ -519,8 +515,9 @@ public struct AccountLocalSync {
         pending: Set<String>,
         local: [String: SyncValue],
         into summary: inout AccountSyncSummary
-    ) {
-        guard !syncedSettingKeys.isEmpty else { return }
+    ) -> [(SyncKey, SyncBody?)] {
+        guard !syncedSettingKeys.isEmpty else { return [] }
+        var changes: [(SyncKey, SyncBody?)] = []
         var remote: [String: SyncValue] = [:]
         for item in mirror where syncedSettingKeys.contains(item.key.id) {
             if case .setting(let value)? = item.body {
@@ -544,7 +541,10 @@ public struct AccountLocalSync {
                 continue
             }
             if let remoteValue = remote[key] {
-                if local[key] != remoteValue {
+                if let mine = local[key], mine != remoteValue, agreed[key]?.value == remoteValue {
+                    // This device's own earlier send, landed late: what is set here since is newer.
+                    changes.append((SyncKey(.settings, key), .setting(mine)))
+                } else if local[key] != remoteValue {
                     store.setSetting(key, value: remoteValue)
                     changed += 1
                 }
@@ -568,6 +568,7 @@ public struct AccountLocalSync {
         store.syncedSettingsBaseline = nextBaseline
         store.retainedSyncedSettings = nextRetained
         summary.settingsChanged += changed
+        return changes
     }
 
     // MARK: Staging

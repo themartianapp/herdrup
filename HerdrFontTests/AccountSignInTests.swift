@@ -191,13 +191,15 @@ private final class LoginBox: HerdrTransport, @unchecked Sendable {
 /// The last account's sync state, on a disk that refuses to delete it while `stuck`.
 private final class StuckSyncFile: SyncStateStore, @unchecked Sendable {
     var stuck = true
-    private var state: SyncState? = SyncState(since: 5)
+    private let file = InMemorySyncStateStore(state: SyncState(since: 5))
 
-    func loadSyncState() throws -> SyncState? { state }
-    func saveSyncState(_ state: SyncState) throws { self.state = state }
+    func loadSyncState() throws -> SyncState? { try file.loadSyncState() }
+    func saveSyncState(_ state: SyncState) throws { try file.saveSyncState(state) }
+    func loadRefusedSends() -> [UUID] { file.loadRefusedSends() }
+    func saveRefusedSends(_ ids: [UUID]) { file.saveRefusedSends(ids) }
     func deleteSyncState() throws {
         if stuck { throw CocoaError(.fileWriteNoPermission) }
-        state = nil
+        try file.deleteSyncState()
     }
 }
 
