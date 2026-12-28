@@ -26,9 +26,6 @@ struct InteractivePageAssetLoader: Sendable {
             do {
                 if await source.supportsRangeRead {
                     let stat = try await source.stat(path: resolvedPath)
-                    if !stat.path.isEmpty && ChatFile.isBlockedSecretOrHiddenPath(stat.path) {
-                        throw InteractivePageError.secretFileNotAllowed
-                    }
                     guard stat.size <= UInt64(maxBytes) else {
                         throw InteractivePageError.assetTooLarge(limit: maxBytes)
                     }

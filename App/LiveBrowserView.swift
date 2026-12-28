@@ -606,16 +606,20 @@ struct LiveBrowserView: View {
             }
             await navigateToAddress(initial, userInitiated: false)
         } else {
-            await refreshSites()
+            await refreshSitesAndAutoConnect()
         }
 
         await watchSiteListChanges()
     }
 
-    private func refreshSites() async {
+    /// The user opened the browser without an address: show the first running site, as the desktop does.
+    private func refreshSitesAndAutoConnect() async {
         guard await client.siteProxyCapable() else { return }
         guard let result = try? await client.siteList(target: paneID) else { return }
         sites = result.sites
+        if activeSite == nil, webController.currentURL == nil, let first = sites.first {
+            await connectToLocalSite(first, path: "/")
+        }
     }
 
     private func watchSiteListChanges() async {

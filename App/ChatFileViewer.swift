@@ -413,13 +413,13 @@ struct ChatFileViewer: View {
                 return
             }
             if await src.supportsRangeRead {
-                let controller = ChatFileMediaController(file: file, source: src)
+                let controller = ChatFileMediaController(file: file, source: src, cwd: agentWorkingDirectory)
                 state.loadState = .media(controller)
                 return
             }
             // Host lacks `fs_read_range`: fall back cleanly to legacy limits or explain why not.
             do {
-                let loaded = try await ChatFileReader.readAll(file: file, source: src, limits: limits)
+                let loaded = try await ChatFileReader.readAll(file: file, source: src, limits: limits, cwd: agentWorkingDirectory)
                 state.rawBytes = loaded.data
                 let url = try ChatFileTempStore.writeTemp(data: loaded.data, filename: file.filename)
                 state.stagedURL = url

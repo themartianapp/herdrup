@@ -727,6 +727,30 @@ final class ChatFileViewerTests: XCTestCase {
         }
     }
 
+    /// Agents often work inside a hidden folder (a worktree under ~/.cache): their own files must open.
+    func testResolvedPathInsideAHiddenWorkingFolderIsAllowed() async throws {
+        let cwd = "/home/dev/.cache/worktrees/app"
+        func stat(_ path: String) -> FileStatResult {
+            FileStatResult(path: path, name: "clip.mp4", mime: "video/mp4", size: 8, modifiedUnixMs: 1, version: "v1")
+        }
+        XCTAssertNoThrow(try ChatFileReader.verifyResolvedStat(stat(cwd + "/out/clip.mp4"), cwd: cwd))
+        XCTAssertThrowsError(try ChatFileReader.verifyResolvedStat(stat(cwd + "/.env"), cwd: cwd))
+        XCTAssertThrowsError(try ChatFileReader.verifyResolvedStat(stat(cwd + "/.git/config"), cwd: cwd))
+        XCTAssertThrowsError(try ChatFileReader.verifyResolvedStat(stat("/home/dev/.cache/other/clip.mp4"), cwd: cwd))
+
+        let source = MockRangeSource(
+            supportsRange: true,
+            statResult: .success(stat(cwd + "/out/clip.mp4")),
+            rangeHandler: { _, _, _, _ in
+                FileRangeResult(offset: 0, bytesBase64: Data("12345678".utf8).base64EncodedString(), eof: true, size: 8, version: "v1")
+            }
+        )
+        let window = try await ChatFileReader.readWindow(
+            path: cwd + "/out/clip.mp4", source: source, offset: 0, length: 8, version: "v1", cwd: cwd
+        )
+        XCTAssertEqual(window.data, Data("12345678".utf8))
+    }
+
     func testPlainErrorCategoriesAreDistinctAndFreeOfTechnicalText() {
         let connectionErr = ChatFileLoadError.from(URLError(.networkConnectionLost))
         XCTAssertEqual(connectionErr, .connectionLost)

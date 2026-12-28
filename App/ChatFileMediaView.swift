@@ -17,15 +17,17 @@ final class ChatFileRangeResourceLoader: NSObject, AVAssetResourceLoaderDelegate
     private let path: String
     private let mime: String
     private let source: any ChatFileRangeSource
+    private let cwd: String?
     private let queue = DispatchQueue(label: "com.jerryfane.herdr.range-loader")
     private let lock = NSLock()
     private var cachedStat: FileStatResult?
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
-    init(path: String, mime: String, source: any ChatFileRangeSource) {
+    init(path: String, mime: String, source: any ChatFileRangeSource, cwd: String?) {
         self.path = path
         self.mime = mime
         self.source = source
+        self.cwd = cwd
         super.init()
     }
 
@@ -110,7 +112,8 @@ final class ChatFileRangeResourceLoader: NSObject, AVAssetResourceLoaderDelegate
                         source: source,
                         offset: offset,
                         length: chunkLength,
-                        version: stat.version
+                        version: stat.version,
+                        cwd: cwd
                     )
                     guard let bytes = result.data else {
                         throw ChatFileLoadError.corrupted("The host returned malformed media bytes.")
@@ -136,7 +139,7 @@ final class ChatFileRangeResourceLoader: NSObject, AVAssetResourceLoaderDelegate
             return existing
         }
         let fresh = try await source.stat(path: path)
-        try ChatFileReader.verifyResolvedStat(fresh, cwd: nil)
+        try ChatFileReader.verifyResolvedStat(fresh, cwd: cwd)
         lock.withLock { cachedStat = fresh }
         return fresh
     }
@@ -190,8 +193,8 @@ final class ChatFileMediaController {
     }
 
     /// Initializes a range-streaming player backed by `fs.read_range`.
-    convenience init(file: ChatFile, source: any ChatFileRangeSource) {
-        let loader = ChatFileRangeResourceLoader(path: file.path, mime: file.mime, source: source)
+    convenience init(file: ChatFile, source: any ChatFileRangeSource, cwd: String?) {
+        let loader = ChatFileRangeResourceLoader(path: file.path, mime: file.mime, source: source, cwd: cwd)
         let asset = AVURLAsset(url: ChatFileRangeResourceLoader.assetURL(for: file))
         asset.resourceLoader.setDelegate(loader, queue: loader.delegateQueue)
         self.init(asset: asset, isVideo: file.kind == .video, resourceLoader: loader)
