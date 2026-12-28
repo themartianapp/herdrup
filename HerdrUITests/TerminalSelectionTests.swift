@@ -693,9 +693,7 @@ final class TerminalSelectionTests: TerminalInteractionTestCase {
     /// The first double tap on a pane, with the keyboard down, keeps its word selected (#209).
     /// Tap 1 used to raise the keyboard; the resize that followed cleared the word SwiftTerm
     /// had just selected. The keyboard still comes with a single tap.
-    func testFirstDoubleTapKeepsItsWordSelected() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone,
-                          "a docked keyboard always resizes the pane only on iPhone")
+    func testFirstDoubleTapKeepsItsWordSelected() {
         launch("resize")
         command("natural") { $0["naturalFit"] as? Bool == true }
         settled()
@@ -728,6 +726,32 @@ final class TerminalSelectionTests: TerminalInteractionTestCase {
         XCTAssertTrue(poll(5, every: 0.25) { tealPixelCount(terminal.screenshot()) < 20 },
                       "a single tap clears the selection")
         attach("single-tap-after-selection")
+    }
+
+    /// A pane that mounts while the reply field's keyboard is up (a refresh, a switch from
+    /// Chat) knows it: a double tap keeps the keyboard up and its word selected (#1592).
+    /// The pane used to take the keyboard for down, and put it away on the first tap.
+    func testDoubleTapOnAPaneMountedUnderTheKeyboardKeepsBoth() {
+        launch("resize")
+        command("natural") { $0["naturalFit"] as? Bool == true }
+        settled()
+        app.textViews["terminal-reply-input"].tap()
+        XCTAssertTrue(app.keyboards.element.exists(within: 10), "the reply field raises the keyboard")
+        app.buttons["terminal-refresh"].tap()
+        wait { $0["opens"] as? Int == 2 && $0["covered"] as? Bool == false && $0["top"] != nil }
+        settled()
+        XCTAssertTrue(app.keyboards.element.exists, "premise: a refresh leaves the keyboard up")
+
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.07, dy: 0.30)).doubleTap()
+        let selection = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label BEGINSWITH %@", "terminal-selection-probe", "sel=1")).firstMatch
+        let selected = selection.exists(within: 10)
+        attach("double-tap-under-the-keyboard")
+        XCTAssertTrue(app.keyboards.element.exists, "a double tap must not put the keyboard away")
+        XCTAssertTrue(selected, "the double tap selected nothing")
+        let lost = poll(3, every: 0.25) { tealPixelCount(terminal.screenshot()) < 60 }
+        XCTAssertFalse(lost, "the selected word lost its highlight. Receipt: \(probe())")
+        XCTAssertTrue(app.keyboards.element.exists, "the keyboard must stay up")
     }
 
     /// Pull an integer field out of the probe label, e.g. `ydisp=176` -> 176.
