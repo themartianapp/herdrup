@@ -51,6 +51,7 @@ DEFAULT_MINUTES = 2.0
 MIN_SHARE = 0.3
 MIN_SHARED = 2
 IPHONE_SHARDS = ("iphone-terminal", "iphone-app", "iphone-3")
+UI_SELECTOR = re.compile(r"(Herdr(?:UI|InApp|Font)Tests/\w+)(?:/(\w+)(?:\(\))?)?")
 SINCE = "2026-08-01"
 TEST_FILE = re.compile(r"^HerdrUITests/(\w+Tests)\.swift$")
 # A class split off another: the other's past commits count for it too, as its own say nothing yet.

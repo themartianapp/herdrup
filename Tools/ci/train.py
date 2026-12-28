@@ -34,6 +34,7 @@ import tempfile
 import time
 import urllib.request
 
+from changed_tests import UI_SELECTOR
 from ci_scope import BUILD_DIRS, is_no_ui_path
 
 REPO = "themartianapp/herdrup"
@@ -61,9 +62,18 @@ def git(*args, check=True):
 
 
 def changed(base, head):
-    """Files that differ since the two parted. A rename counts as both its names."""
+    """Root-relative paths -> regular file wherever present. A rename counts as both names."""
     fork = git("merge-base", base, head).stdout.strip()
-    return set(git("diff", "--no-renames", "--name-only", "-z", fork, head).stdout.split("\0")) - {""}
+    diff = git("diff", "--raw", "--no-renames", "--no-relative", "-z", fork, head).stdout
+    # With renames off, every header has exactly one path. Inspect both modes: even a
+    # .swift file can link outside the build directories. 000000 means add or delete.
+    fields = iter(diff.split("\0"))
+    regular = {"000000", "100644", "100755"}
+    paths = {}
+    for header, path in zip(fields, fields):
+        old, new, _ = header[1:].split(" ", 2)
+        paths[path] = old in regular and new in regular
+    return paths
 
 
 def checks_of(pr):
@@ -180,7 +190,7 @@ def only_ui_selectors(main, head):
             return False
         for name, tests in shards.items():
             if not isinstance(tests, list) or not tests or not all(
-                    isinstance(test, str) and re.fullmatch(r"Herdr(UI|InApp|Font)Tests/\w+(/\w+(\(\))?)?", test)
+                    isinstance(test, str) and UI_SELECTOR.fullmatch(test)
                     for test in tests):
                 return False
             shards[name] = None
@@ -188,20 +198,15 @@ def only_ui_selectors(main, head):
     return configs[0] == configs[1]
 
 
-def regular_build_inputs(head, paths):
-    """A Swift symlink can depend on a relay file outside the app's build directories."""
-    modes = git("--literal-pathspecs", "ls-tree", "-z", "--format=%(objectmode)", head, "--", *paths)
-    entries = modes.stdout.split("\0")[:-1]
-    return len(entries) == len(paths) and all(mode in ("100644", "100755") for mode in entries)
-
-
 def overlap(head, main):
     """Files that make `head` untested on top of `main`: changed on both sides since they parted,
     or on either side and shared by everything. Simulator shards stay tested over changes
     that skip the simulator, provided the batch cannot change the app's build inputs."""
-    ours, theirs = changed(main, head), changed(head, main)
+    theirs = changed(head, main).keys()
     if not theirs:
         return []
+    inputs = changed(main, head)
+    ours = inputs.keys()
     shared = {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)}
     # A project or package manifest can make a previously unrelated path a build input.
     # So can a script shard. Only test selectors can cross unrelated main changes.
@@ -209,7 +214,7 @@ def overlap(head, main):
             and all(is_no_ui_path(f) for f in theirs)
             and all(f == SIMULATOR_CONFIG or (f.startswith(BUILD_DIRS) and f.endswith(".swift"))
                     for f in ours)
-            and regular_build_inputs(head, ours)
+            and all(inputs.values())
             and only_ui_selectors(main, head)):
         return sorted(ours & theirs)
     return sorted(ours & theirs | shared)
