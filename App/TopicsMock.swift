@@ -96,13 +96,6 @@ final class TopicsMock: @unchecked Sendable {
     private static var staleAfterSettle: Bool {
         UITestConfig.environment["HERDR_MOCK_TOPICS_STALE_AFTER_SETTLE"] != nil
     }
-    /// `HERDR_MOCK_TOPICS_SLOW_SECOND_LIST=<seconds>`: the second list, the Inbox chat's first,
-    /// takes that long, also when its caller is cancelled meanwhile (a request on a slow link).
-    /// A cancelled caller gets no answer, as from the real client. Open suggestions are listed
-    /// from the third list on, so only a list asked for later shows one.
-    private static var slowSecondList: Double? {
-        UITestConfig.environment["HERDR_MOCK_TOPICS_SLOW_SECOND_LIST"].flatMap(Double.init)
-    }
     /// `HERDR_MOCK_TOPICS_SUGGEST_AFTER=<seconds>`: the list carries no open suggestion until
     /// that long after the mock starts, as an agent that suggests a topic while the reader is
     /// already in its Inbox.
@@ -231,14 +224,8 @@ final class TopicsMock: @unchecked Sendable {
     private static func now() -> UInt64 { UInt64(max(Date().timeIntervalSince1970, 0) * 1000) }
 
     /// Answers one `agent.topics.*` request, or nil for any other method.
-    func reply(method: String, id: String, params: [String: Any]) async throws -> String? {
+    func reply(method: String, id: String, params: [String: Any]) async -> String? {
         guard Self.enabled, method.hasPrefix("agent.topics.") else { return nil }
-        if method == "agent.topics.list", let seconds = Self.slowSecondList {
-            if lock.withLock({ listCalls }) == 1 {
-                await Task { try? await Task.sleep(for: .seconds(seconds)) }.value
-            }
-            try Task.checkCancellation()
-        }
         if method == "agent.topics.send", Self.sendDelay > 0 {
             try? await Task.sleep(for: .seconds(Self.sendDelay))
         }
@@ -330,8 +317,7 @@ final class TopicsMock: @unchecked Sendable {
                     },
                 ]
                 if Self.suggests {
-                    let suggesting = Date() >= suggestionsFrom && (Self.slowSecondList == nil || listCalls > 2)
-                    let shown = suggesting ? suggestions : []
+                    let shown = Date() >= suggestionsFrom ? suggestions : []
                     let stale = Self.staleAfterSettle && shown.contains { $0.state != "open" }
                     result["stale"] = stale
                     result["suggestions"] = shown.filter { stale || $0.state == "open" }.map { suggestion -> [String: Any] in

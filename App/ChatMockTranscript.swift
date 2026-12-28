@@ -1372,7 +1372,7 @@ struct ChatMockTransport: HerdrTransport {
             return #"{"id":"\#(id)","result":{"type":"ok"}}"#
         default:
             if let method = request["method"] as? String,
-               let reply = try await TopicsMock.owner.reply(method: method, id: id, params: params) {
+               let reply = await TopicsMock.owner.reply(method: method, id: id, params: params) {
                 return reply
             }
             return try await base.roundTrip(requestLine)
