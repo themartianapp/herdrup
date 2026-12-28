@@ -312,9 +312,10 @@ runner. `step --split` replaces a red train with its two halves until one pull r
 merged. `ready PR SHA --withdraw` on a member stops the train. `main_ahead` in the answer of `step` is
 how many commits main gained since the train was built; the full run did not include those. The
 train may land on them only when they change no file it changes, and neither side changes the
-project file, a package manifest or CI; otherwise close it and build it again. A train that changes
-the project file, a package manifest, `.macserve.json` or `Tools/ci/` may still land when main gained
-only files the app build never reads, such as the relay or docs. If main's own build goes red
+project file, a package manifest or CI; otherwise close it and build it again. One exception: a
+train changing only Swift sources in build directories, the project file, package manifests or
+`.macserve.json` may land over unrelated changes outside the app build, such as the relay or docs.
+CI scripts and workflows on either side still require a fresh run. If main's own build goes red
 after a landing, suspect the train first: separate files can still break each other.
 Pull requests at review level 3, version bumps and CI changes ride alone.
 

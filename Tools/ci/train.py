@@ -19,8 +19,8 @@ commits are its only record of who is in it: `step` reads the members back from 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
 closed, went red or was withdrawn, or main has since changed a file the batch changes or one
-that affects everything, or the batch changes one of those and main anything the app is built
-from: close its pull request, then start again). `main_ahead` counts the commits on main that the batch was
+that affects everything: close its pull request, then start again). Only a Swift and build-settings
+batch may cross unrelated non-app changes with a shared app file. `main_ahead` counts the commits on main that the batch was
 not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
@@ -34,12 +34,14 @@ import tempfile
 import time
 import urllib.request
 
-from ci_scope import is_no_ui_path
+from ci_scope import BUILD_DIRS, is_no_ui_path
 
 REPO = "themartianapp/herdrup"
 READY = "ci/batch"
 PREFIX = "train/"
-ALONE = (".github/", ".macserve.json", "Tools/ci/")
+GLOBAL_CI = (".github/", "Tools/ci/")
+SIMULATOR_CONFIG = ".macserve.json"
+ALONE = GLOBAL_CI + (SIMULATOR_CONFIG,)
 # With ALONE, what can affect everything: never separate from another change.
 SHARED = re.compile(r"^(project\.yml|(.*/)?Package\.(swift|resolved))$")
 VERSION = re.compile(r"^[+-]\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\b", re.M)
@@ -171,8 +173,13 @@ def overlap(head, main):
     if not theirs:
         return []
     shared = {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)}
-    if all(is_no_ui_path(f) for f in theirs):
-        shared = {f for f in shared if f in theirs or f.startswith(".github/")}
+    # Skipping the simulator does not imply independence of Linux checks. For example,
+    # Tools/ci runs the crash tools' tests and GuestRelay lints the app's Mermaid files.
+    # Only relax the app-build barrier for a train of Swift and its build settings.
+    if shared and not shared & theirs and all(is_no_ui_path(f) for f in theirs):
+        if all(f == SIMULATOR_CONFIG or SHARED.match(f)
+               or (f.startswith(BUILD_DIRS) and f.endswith(".swift")) for f in ours):
+            return sorted(ours & theirs)
     return sorted(ours & theirs | shared)
 
 

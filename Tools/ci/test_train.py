@@ -281,18 +281,25 @@ class Trains(unittest.TestCase):
         self.main_gains("other", "1")
         self.assertEqual(step()["overlap"], ["project.yml"])
 
-    def test_a_shared_file_in_the_batch_lands_when_main_gained_nothing_the_app_is_built_from(self):
-        for name in ("project.yml", ".macserve.json", "Tools/ci/x"):
+    def test_swift_and_build_settings_can_land_over_relay_changes(self):
+        for name in ("project.yml", ".macserve.json", "Package.swift"):
             self.root = self.git("rev-parse", "origin/main")
-            step = self.landing(name)
+            step = self.landing(name, "App/AccountLoginSheet.swift")
             self.main_gains("GuestRelay/src/x", name)
             self.main_gains("docs/x.md", name)
             result = step()
             self.assertEqual((result["state"], result["overlap"]), ("landed", []), name)
-        for ours, theirs in ((".github/workflows/x.yml", "GuestRelay/src/y"), ("GuestRelay/src/z", "GuestRelay/src/z"),
-                             ("a", ".github/workflows/y.yml")):
+
+    def test_linux_check_inputs_still_invalidate_a_shared_build(self):
+        for ours, theirs in (
+            (("Tools/ci/check.sh",), "Tools/crash/test_payload.py"),
+            (("project.yml", "App/Resources/Mermaid/diagram.xhtml"), "GuestRelay/scripts/ui-color-lint.py"),
+            ((".github/workflows/x.yml",), "GuestRelay/src/y"),
+            (("GuestRelay/src/z",), "GuestRelay/src/z"),
+            (("a",), ".github/workflows/y.yml"),
+        ):
             self.root = self.git("rev-parse", "origin/main")
-            step = self.landing(ours)
+            step = self.landing(*ours)
             self.main_gains(theirs, "main")
             self.assertEqual(step()["state"], "stale", (ours, theirs))
 
