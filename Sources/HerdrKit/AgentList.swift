@@ -786,3 +786,54 @@ public func compactTimeInState(sinceUnixMs: UInt64?, nowUnixMs: UInt64) -> Strin
     if seconds < 86_400 { return "\(seconds / 3600)h" }  // 1h … 23h
     return "\(seconds / 86_400)d"                         // 1d …
 }
+
+/// Per-pane live `AgentInfo` for open panes, shared between the agents list and
+/// mounted pane slots.
+public struct AgentPaneTracker: Equatable, Sendable {
+    public private(set) var agents: [String: AgentInfo] = [:]
+
+    public init() {}
+
+    /// Decides whether `live` should replace `current` for the same pane.
+    /// Keeps the prior agent only when the same named agent transiently loses its
+    /// composer without entering a menu/blocked state.
+    public static func shouldAdopt(live: AgentInfo, over current: AgentInfo?,
+                                   router: InputRouter = InputRouter()) -> Bool {
+        let sameNamedAgent = live.name != nil && live.name == current?.name
+        let priorWasIntent = current.map { router.mode(for: $0) == .intent } ?? false
+        let liveLostComposer = sameNamedAgent && router.mode(for: live) != .intent
+        if priorWasIntent && liveLostComposer && !live.isAwaitingMenuInput { return false }
+        return true
+    }
+
+    public func agent(for paneID: String, fallback: AgentInfo? = nil) -> AgentInfo? {
+        agents[paneID] ?? fallback
+    }
+
+    @discardableResult
+    public mutating func sync(agent info: AgentInfo, router: InputRouter = InputRouter()) -> Bool {
+        guard !info.paneID.isEmpty else { return false }
+        let current = agents[info.paneID]
+        guard Self.shouldAdopt(live: info, over: current, router: router) else { return false }
+        guard current != info else { return false }
+        agents[info.paneID] = info
+        return true
+    }
+
+    public mutating func sync(agents roster: [AgentInfo], router: InputRouter = InputRouter()) {
+        for info in roster {
+            sync(agent: info, router: router)
+        }
+    }
+
+    public func changedPaneIDs(from previous: AgentPaneTracker) -> Set<String> {
+        var changed: Set<String> = []
+        for (paneID, info) in agents where previous.agents[paneID] != info {
+            changed.insert(paneID)
+        }
+        for paneID in previous.agents.keys where agents[paneID] == nil {
+            changed.insert(paneID)
+        }
+        return changed
+    }
+}

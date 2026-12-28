@@ -74,6 +74,63 @@ final class PaneWakeStore {
     }
 }
 
+/// Shares per-pane live `AgentInfo` between `TerminalHomeView` (which owns the
+/// `events.subscribe` status stream and `agent.list` refreshes) and kept-alive
+/// `TerminalPaneContent` slots.
+///
+/// Observation is narrowed per `paneID` via an `@Observable` `Entry` box stored inside an
+/// `@ObservationIgnored` map: reading `agent(for: paneID)` registers tracking ONLY on that
+/// pane's entry, so another agent's status transition never re-renders hidden kept-alive panes.
+@MainActor
+@Observable
+final class PaneAgentStore {
+    @MainActor
+    @Observable
+    fileprivate final class Entry {
+        var agent: AgentInfo?
+        init(agent: AgentInfo? = nil) { self.agent = agent }
+    }
+
+    @ObservationIgnored private var tracker = AgentPaneTracker()
+    @ObservationIgnored private var entries: [String: Entry] = [:]
+
+    func agent(for paneID: String) -> AgentInfo? {
+        entry(for: paneID).agent
+    }
+
+    func sync(agent: AgentInfo) {
+        applyMutation { $0.sync(agent: agent) }
+    }
+
+    func sync(agents: [AgentInfo]) {
+        applyMutation { $0.sync(agents: agents) }
+    }
+
+    private func entry(for paneID: String) -> Entry {
+        if let existing = entries[paneID] { return existing }
+        let created = Entry(agent: tracker.agent(for: paneID))
+        entries[paneID] = created
+        return created
+    }
+
+    private func applyMutation(_ mutate: (inout AgentPaneTracker) -> Void) {
+        let previous = tracker
+        var next = tracker
+        mutate(&next)
+        let changed = next.changedPaneIDs(from: previous)
+        guard !changed.isEmpty else { return }
+        tracker = next
+        for paneID in changed {
+            if let entry = entries[paneID] {
+                let updated = next.agent(for: paneID)
+                if entry.agent != updated {
+                    entry.agent = updated
+                }
+            }
+        }
+    }
+}
+
 /// One open terminal in the keep-alive container. This is the OPEN CONTEXT captured when a
 /// pane is opened — NOT a cached object: the live stream, SwiftTerm emulator, and per-pane
 /// `@State` all live inside the mounted `TerminalPaneContent`, which is never torn down while

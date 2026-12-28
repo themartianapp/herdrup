@@ -171,4 +171,122 @@ final class DemoTransportTests: XCTestCase {
         let update = try await iterator.next()
         XCTAssertTrue(update?.contains("lagged") == true)
     }
+
+    @MainActor
+    func testAnsweredQuestionHidesOpenQuestionActionAndTransitionsTrackedPaneToIdle() async throws {
+        let transport = DemoTransport()
+        let client = HerdrClient(transport: transport)
+        let store = TranscriptStore(target: DemoTransport.docsPaneID)
+        var tracker = AgentPaneTracker()
+
+        // Initial load: docs-writer needs you and its open question offers "Open question".
+        tracker.sync(agents: try await client.agentList())
+        let initialDocs = try XCTUnwrap(tracker.agent(for: DemoTransport.docsPaneID))
+        XCTAssertEqual(AgentRow(info: initialDocs).group, .needsYou)
+
+        await store.refresh(client: client)
+        let openAskItem = try XCTUnwrap(
+            store.turns.flatMap(\.items).first { $0.id == DemoTransport.questionID }
+        )
+        XCTAssertTrue(openAskItem.showsOpenQuestionAction,
+                      "an open pending question should offer Open question")
+
+        // Answer the question: local state hides "Open question" at once.
+        let chosen = DemoTransport.questionOptions[0]
+        let status = try await client.agentAnswer(
+            target: DemoTransport.docsPaneID,
+            askID: DemoTransport.questionID,
+            option: chosen
+        )
+        XCTAssertEqual(status, .answered)
+        store.noteAnswered(askID: DemoTransport.questionID, option: chosen)
+
+        let locallyAnsweredItem = try XCTUnwrap(
+            store.turns.flatMap(\.items).first { $0.id == DemoTransport.questionID }
+        )
+        XCTAssertFalse(locallyAnsweredItem.showsOpenQuestionAction,
+                       "answering a question should hide Open question immediately")
+
+        // After refresh + roster sync: "Open question" stays gone and header state is Idle.
+        await store.refresh(client: client)
+        let refreshedItem = try XCTUnwrap(
+            store.turns.flatMap(\.items).first { $0.id == DemoTransport.questionID }
+        )
+        XCTAssertFalse(refreshedItem.showsOpenQuestionAction,
+                       "an answered question must not show Open question after refresh")
+
+        let beforeSync = tracker
+        tracker.sync(agents: try await client.agentList())
+        let updatedDocs = try XCTUnwrap(tracker.agent(for: DemoTransport.docsPaneID))
+        XCTAssertEqual(AgentRow(info: updatedDocs).group, .idle,
+                       "tracked pane should transition from Needs you to Idle after answering")
+        XCTAssertEqual(tracker.changedPaneIDs(from: beforeSync), [DemoTransport.docsPaneID],
+                       "only the answered pane should be marked changed")
+    }
+
+    func testOpenQuestionActionHiddenForDismissedHistoricalAndFormAsks() {
+        let q = TranscriptQuestion(question: "Pick one?", options: ["A", "B"], multi: false, recommended: 0)
+        let pending = TranscriptPendingAsk(id: "q1", questions: [q], answerable: true, dismissable: true)
+
+        let openItem = TranscriptItem.ask(id: "q1", TranscriptAsk(questions: [q]), pending: pending)
+        XCTAssertTrue(openItem.showsOpenQuestionAction)
+
+        let answeredItem = TranscriptItem.ask(id: "q1", TranscriptAsk(questions: [q], answer: ["A"]), pending: nil)
+        XCTAssertFalse(answeredItem.showsOpenQuestionAction)
+
+        let cancelledItem = TranscriptItem.ask(
+            id: "q1", TranscriptAsk(questions: [q], formStatus: .cancelled), pending: nil
+        )
+        XCTAssertFalse(cancelledItem.showsOpenQuestionAction)
+
+        let historicalItem = TranscriptItem.ask(id: "q1", TranscriptAsk(questions: [q]), pending: nil)
+        XCTAssertFalse(historicalItem.showsOpenQuestionAction)
+
+        let formField = AskFormField(name: "title", kind: .text, title: "Title")
+        let form = AskForm(fields: [formField])
+        let formItem = TranscriptItem.ask(
+            id: "q2", TranscriptAsk(questions: [], form: form),
+            pending: TranscriptPendingAsk(id: "q2", questions: [], answerable: false, form: form, formAnswerable: true)
+        )
+        XCTAssertFalse(formItem.showsOpenQuestionAction)
+    }
+
+    func testAgentPaneTrackerGuardsTransientComposerLossAndAdoptsRealTransitions() throws {
+        func makeAgent(pane: String, name: String, agent: String?, status: String,
+                       inputPending: Bool = false) throws -> AgentInfo {
+            var obj: [String: Any] = [
+                "pane_id": pane,
+                "name": name,
+                "agent_status": status,
+                "input_pending": inputPending,
+            ]
+            if let agent { obj["agent"] = agent }
+            let data = try JSONSerialization.data(withJSONObject: obj)
+            return try JSONDecoder().decode(AgentInfo.self, from: data)
+        }
+
+        var tracker = AgentPaneTracker()
+        let working = try makeAgent(pane: "p1", name: "writer", agent: "omp", status: "working")
+        tracker.sync(agents: [working])
+        XCTAssertEqual(tracker.agent(for: "p1")?.agentStatus, "working")
+
+        // Transient composer/agent loss without menu input is ignored.
+        let blip = try makeAgent(pane: "p1", name: "writer", agent: nil, status: "working")
+        tracker.sync(agents: [blip])
+        XCTAssertEqual(tracker.agent(for: "p1")?.agent, "omp")
+
+        // Transition to blocked (needsYou) is adopted.
+        let blocked = try makeAgent(pane: "p1", name: "writer", agent: "omp", status: "blocked", inputPending: true)
+        tracker.sync(agents: [blocked])
+        XCTAssertEqual(tracker.agent(for: "p1").map { AgentRow(info: $0).group }, .needsYou)
+
+        // Transition back to done (idle) is adopted.
+        let done = try makeAgent(pane: "p1", name: "writer", agent: "omp", status: "done", inputPending: false)
+        tracker.sync(agents: [done])
+        XCTAssertEqual(tracker.agent(for: "p1").map { AgentRow(info: $0).group }, .idle)
+
+        // Pane absent from a later roster keeps its last known AgentInfo.
+        tracker.sync(agents: [])
+        XCTAssertEqual(tracker.agent(for: "p1")?.agentStatus, "done")
+    }
 }

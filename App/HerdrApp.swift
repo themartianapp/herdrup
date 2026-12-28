@@ -2425,6 +2425,8 @@ struct TerminalHomeView: View {
     @State private var hibernationSupported = false
     /// Shared hibernation / wake phases across the roster and open panes.
     @State private var wakeStore = PaneWakeStore()
+    /// Shared per-pane live `AgentInfo` across the roster and open panes.
+    @State private var paneAgentStore = PaneAgentStore()
     /// One shared time source for every status-age badge, owned outside `TerminalHomeView`'s
     /// `@State` so advancing it on a backstop poll or scroll-end invalidates only the roster
     /// rows that read it — never `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`,
@@ -4194,10 +4196,12 @@ struct TerminalHomeView: View {
             // re-rendered every hidden pane on every publication.
             promptLog.updateRoster(roster)
             wakeStore.sync(agents: roster)
+            paneAgentStore.sync(agents: roster)
             groups.attach(client: client, host: hostKey)
         }
         .environment(avatars)
         .environment(wakeStore)
+        .environment(paneAgentStore)
         .task { attachServerUpdate() }
         // An update landed: the new server may support what the old one didn't (folders,
         // avatars, …). Ask it again instead of keeping the old answer for this home's life.
@@ -7438,6 +7442,8 @@ struct TerminalPaneContent: View {
     @Environment(AgentAvatarDirectory.self) private var avatars: AgentAvatarDirectory?
     /// Shared hibernation / wake phases from `TerminalHomeView`, when hosted there.
     @Environment(PaneWakeStore.self) private var wakeStore: PaneWakeStore?
+    /// Shared per-pane live `AgentInfo` from `TerminalHomeView`, when hosted there.
+    @Environment(PaneAgentStore.self) private var paneAgentStore: PaneAgentStore?
     /// Local fallback wake phase when `TerminalPaneContent` is hosted standalone.
     @State private var localWakePhase: AgentWakePhase
     @State private var editingAvatar = false
@@ -8500,6 +8506,12 @@ struct TerminalPaneContent: View {
                !chatModel.canRecoverUnsubmitted(actionNoteOutgoingID) {
                 setActionNote(nil)
             }
+        }
+        .onChange(of: paneAgentStore?.agent(for: paneID), initial: true) { _, live in
+            if let live { adoptLiveAgent(live) }
+        }
+        .onChange(of: chatModel.askSettledRevision) { _, _ in
+            Task { await refresh() }
         }
         .onChange(of: isForeground, initial: true) { _, nowFront in composerKeyboard.tracking = nowFront }
         .onChange(of: isForeground) { _, nowFront in
@@ -10223,19 +10235,12 @@ struct TerminalPaneContent: View {
     private func reresolveAgent(listSentAfter: ContinuousClock.Instant) async {
         guard let live = try? await client.agentListing(sentAfter: listSentAfter).agents
             .first(where: { $0.paneID == paneID }) else { return }
-        // Hold the prior agent ONLY when the SAME NAMED agent transiently loses its
-        // composer (a server hiccup) — flipping intent → rawKeys there would
-        // re-expose the raw-send path for a pane promptable a tick ago. Identity is
-        // the agent NAME, not the kind: replacing one claude with another claude
-        // must ADOPT the new one, not inherit stale composer/status. An unnamed or
-        // renamed live entry is a different identity → adopt (fail loud, not sticky).
-        let sameNamedAgent = live.name != nil && live.name == agent?.name
-        let priorWasIntent = agent.map { router.mode(for: $0) == .intent } ?? false
-        let liveLostComposer = sameNamedAgent && router.mode(for: live) != .intent
-        // A genuine MENU/blocked state is NOT a transient composer hiccup — adopt it so
-        // the app can drive the menu with raw keys (answer a plan-approval / AskUserQuestion).
-        // Only hold the prior intent agent for a true composer blip (composer nil, not blocked).
-        if priorWasIntent && liveLostComposer && !live.isAwaitingMenuInput { return }
+        adoptLiveAgent(live)
+        paneAgentStore?.sync(agent: live)
+    }
+
+    private func adoptLiveAgent(_ live: AgentInfo) {
+        guard AgentPaneTracker.shouldAdopt(live: live, over: agent, router: router) else { return }
         agent = live
         localWakePhase = localWakePhase.applying(info: live)
         wakeStore?.sync(agent: live)

@@ -50,6 +50,10 @@ final class DemoTests: XCTestCase {
                       "answering the demo question should record the chosen option")
         XCTAssertFalse(app.buttons["chat-ask-option-0"].exists,
                        "an answered demo question should no longer show option buttons")
+        XCTAssertFalse(app.buttons["chat-question-open"].exists,
+                       "an answered demo question should no longer show Open question")
+        XCTAssertTrue(app.staticTexts["Needs you"].gone(within: 5),
+                      "answering the demo question should clear Needs you from the chat header")
         attach(app, "demo-04-answered-question")
 
         let field = app.textViews["terminal-reply-input"]

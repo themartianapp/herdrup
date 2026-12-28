@@ -71,6 +71,9 @@ final class ChatModel {
     private(set) var recap: TranscriptRecap?
     /// One-shot jump trigger from the per-agent prompt history popover/sheet.
     private(set) var promptJumpToken = 0
+    /// Incremented whenever an open ask is answered, dismissed, or found already settled,
+    /// so the hosting pane refreshes its header status without waiting for a poll.
+    private(set) var askSettledRevision = 0
     /// Not tracked: `promptJumpToken` announces a request, and the reader's scroll clears it
     /// per sample.
     @ObservationIgnored private(set) var pendingPromptJumpTurnID: String?
@@ -399,14 +402,16 @@ final class ChatModel {
         answeringAskID = askID
         answerProblem = nil
         defer { answeringAskID = nil }
+        var settled = false
         do {
             _ = try await client.agentAnswer(target: target, askID: askID, option: option)
             store.noteAnswered(askID: askID, option: option)
+            settled = true
         } catch let error as APIError {
             switch error.code {
             case "ask_not_pending":
                 // Answered elsewhere (the terminal, the lock screen): the refresh shows it.
-                break
+                settled = true
             case "guest_forbidden":
                 // An older host that keeps answers for the owner: wait for them, as before.
                 answersRefused = true
@@ -427,6 +432,10 @@ final class ChatModel {
         } catch {
             answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't reach the agent. Try again.",
                                               offersTerminal: false)
+        }
+        if settled {
+            client.noteAgentListChanged()
+            askSettledRevision &+= 1
         }
         await store.refresh(client: client)
     }
@@ -458,6 +467,7 @@ final class ChatModel {
         answerProblem = nil
         draft.errors = [:]
         defer { answeringAskID = nil }
+        var settled = false
         do {
             let result = try await client.agentAnswerForm(target: target, askID: askID, values: draft.values)
             switch result.status {
@@ -467,11 +477,12 @@ final class ChatModel {
                 store.noteFormAnswered(askID: askID, answers: draft.localAnswers, confirmed: false)
             }
             formDrafts[askID] = nil
+            settled = true
         } catch let error as AgentAnswerFormError {
             switch error {
             case .notPending:
                 // Answered elsewhere (the terminal, the lock screen): the refresh shows it.
-                break
+                settled = true
             case .invalid(let field, let reason):
                 let onItsStep = draft.reject(field: field, reason: reason)
                 if error.asksForTerminalAnswer {
@@ -504,6 +515,10 @@ final class ChatModel {
             answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't reach the agent. Try again.",
                                               offersTerminal: false)
         }
+        if settled {
+            client.noteAgentListChanged()
+            askSettledRevision &+= 1
+        }
         await store.refresh(client: client)
     }
 
@@ -515,13 +530,15 @@ final class ChatModel {
         answeringAskID = askID
         answerProblem = nil
         defer { answeringAskID = nil }
+        var settled = false
         do {
             _ = try await client.agentDismissAsk(target: target, askID: askID)
             formDrafts[askID] = nil
+            settled = true
         } catch let error as AgentDismissAskError {
             switch error {
             case .alreadyAnswered:
-                break
+                settled = true
             case .refused(let refusal):
                 answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't dismiss: \(refusal.message)",
                                                   offersTerminal: false)
@@ -531,6 +548,10 @@ final class ChatModel {
         } catch {
             answerProblem = ChatAnswerProblem(askID: askID, message: "Couldn't reach the agent. Try again.",
                                               offersTerminal: false)
+        }
+        if settled {
+            client.noteAgentListChanged()
+            askSettledRevision &+= 1
         }
         await store.refresh(client: client)
     }
@@ -4333,9 +4354,11 @@ private struct ChatRowView: View, Equatable {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     askCard(id: id, ask: ask, pending: pending)
-                    Button("Open question") { actions.openQuestion(id) }
-                        .font(Typography.app(13 * textScale))
-                        .accessibilityIdentifier("chat-question-open")
+                    if item.showsOpenQuestionAction {
+                        Button("Open question") { actions.openQuestion(id) }
+                            .font(Typography.app(13 * textScale))
+                            .accessibilityIdentifier("chat-question-open")
+                    }
                 }
                 .frame(maxWidth: sizeClass == .regular ? 520 : .infinity, alignment: .leading)
             }
