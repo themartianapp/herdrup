@@ -374,7 +374,7 @@ struct GuestMockTransport: HerdrTransport {
             }
             return ChatMockReplyImages.handle(id: id, params: params)
         case _ where method.hasPrefix("agent.topics."):
-            let reply = await TopicsMock.guest.reply(method: method, id: id, params: params)
+            let reply = try await TopicsMock.guest.reply(method: method, id: id, params: params)
             return reply ?? Self.errorLine(id: id, code: "guest_forbidden", message: "guests can't call \(method)")
         case "agent.list":
             let folder = share.folderID.map {
