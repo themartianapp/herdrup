@@ -29,6 +29,17 @@ final class ChatFileViewerGalleryTests: XCTestCase {
                 container.exists(within: 15),
                 "Fixture \(fixture) must render"
             )
+            if fixture == "sheet-csv" {
+                let firstRow = app.staticTexts["1 Dec"].firstMatch
+                XCTAssertTrue(firstRow.exists(within: 10))
+                XCTAssertLessThan(firstRow.frame.midY, app.frame.height / 3,
+                                  "The header must leave room for the first rows")
+            }
+            if fixture == "svg-diagram" {
+                let diagram = app.webViews.images["SVG diagram"].firstMatch
+                XCTAssertTrue(diagram.exists(within: 10), "Wait for the embedded image, not just the gallery")
+                XCTAssertGreaterThan(diagram.frame.height, 40, "The diagram must have a visible drawing area")
+            }
             if fixture == "broken-file" || fixture == "unsupported-archive" {
                 XCTAssertTrue(
                     app.buttons["chat-file-save-button"].exists(within: 10),

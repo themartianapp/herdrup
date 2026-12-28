@@ -116,6 +116,8 @@ struct ChatFileSheetView: View {
                         }
                     }
                 }
+                // The vertical separators must not take half the sheet's height.
+                .fixedSize(horizontal: false, vertical: true)
                 .background(Palette.surfaceRaised)
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(Palette.hairline).frame(height: DesignTokens.Size.hairline)

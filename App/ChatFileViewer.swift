@@ -657,8 +657,8 @@ struct ChatFileViewer: View {
                 let wrapper = """
                 <!doctype html>
                 <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-                <style>html,body{margin:0;padding:16px;background:#13162A;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;}img{max-width:100%;height:auto;display:block;}</style>
-                </head><body><img src="data:image/svg+xml;base64,\(encoded)" alt=""></body></html>
+                <style>body{margin:0;padding:16px;background:#13162A;display:grid;place-items:center;min-height:100vh;box-sizing:border-box;}img{width:100%;height:auto;display:block;}</style>
+                </head><body><img src="data:image/svg+xml;base64,\(encoded)" alt="SVG diagram"></body></html>
                 """
                 state.loadState = .svg(sanitizedHTML: wrapper)
                 controls = []
