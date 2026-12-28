@@ -211,7 +211,7 @@ private struct ChatToolFileList: View {
                     if matches.isEmpty {
                         emptyState(
                             trimmedQuery.isEmpty
-                                ? "Files sent to or from this agent will appear here."
+                                ? "No files yet."
                                 : (loadingOlder ? "Searching older files…" : "No matching files.")
                         )
                     } else if viewMode == .grid {

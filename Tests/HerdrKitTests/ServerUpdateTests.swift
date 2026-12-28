@@ -319,7 +319,7 @@ final class ServerUpdateTests: XCTestCase {
         let result = card(try current(), check: .loaded(try check(Self.availableJSON)),
                           flow: .finished(attempt(phase: .confirming, outcome: .updated, panes: 14)),
                           missingBefore: [.agentGroups, .agentAvatar, .serverUpdate])
-        XCTAssertEqual(result, .done(new: "0.9.5", panes: 14, nowOn: [.agentGroups, .agentAvatar], diskStale: false))
+        XCTAssertEqual(result, .done(new: "0.9.5", nowOn: [.agentGroups, .agentAvatar], diskStale: false))
     }
 
     func testADownloadThatStoppedSaysWhere() throws {
@@ -400,7 +400,7 @@ final class ServerUpdateTests: XCTestCase {
 
     func testNothingToActOnHasNoBadge() {
         XCTAssertFalse(ServerUpdateCard.hidden.showsBadge(seen: nil))
-        XCTAssertFalse(ServerUpdateCard.done(new: "0.9.5", panes: 14, nowOn: [], diskStale: false).showsBadge(seen: nil))
+        XCTAssertFalse(ServerUpdateCard.done(new: "0.9.5", nowOn: [], diskStale: false).showsBadge(seen: nil))
         XCTAssertFalse(ServerUpdateCard.updating(step: 0, fraction: 0, phase: .downloading, bytesDone: 0,
                                                  bytesTotal: 0, restartLater: false).showsBadge(seen: nil))
         XCTAssertTrue(ServerUpdateCard.tooOld.showsBadge(seen: nil))

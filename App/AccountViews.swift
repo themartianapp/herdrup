@@ -85,7 +85,7 @@ struct AccountOnboardingView: View {
                     }
                 }
                 .padding(.bottom, 22)
-                Text("Keys and pairing secrets stay on this \(HerdrUpAccount.deviceKind). You can sign in later in Settings.")
+                Text("Keys stay on this device.")
                     .font(Typography.app(12))
                     .foregroundStyle(Palette.textFaint)
                     .multilineTextAlignment(.center)
@@ -253,7 +253,7 @@ struct HerdrUpAccountContent: View {
             Button("Cancel", role: .cancel) {}
         } message: { device in
             Text(device.current
-                 ? "This signs this \(HerdrUpAccount.deviceKind) out of the account. Its machines and prompts stay here."
+                 ? "Signs this device out; local machines stay."
                  : "\(device.name) is signed out of the account and can no longer open shares bound to it.")
         }
         .confirmationDialog("Sign out of your HerdrUp account?", isPresented: $confirmSignOut, titleVisibility: .visible) {
@@ -261,7 +261,7 @@ struct HerdrUpAccountContent: View {
                 .accessibilityIdentifier("account-confirm-sign-out")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your machines and prompts stay on this \(HerdrUpAccount.deviceKind). Changes stop syncing until you sign in again.")
+            Text("Local machines stay; syncing stops.")
         }
         .confirmationDialog("Delete your HerdrUp account?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete account", role: .destructive) { Task { await account.deleteAccount() } }
@@ -295,7 +295,7 @@ struct HerdrUpAccountContent: View {
 
     private var signedOut: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Sign in to bring your machines and prompts to every device you use. Keys, passwords and pairing secrets never leave this \(HerdrUpAccount.deviceKind).")
+            Text("Syncs machines and prompts. Keys stay on device.")
                 .font(Typography.app(15)).foregroundStyle(Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("account-signed-out")
@@ -344,7 +344,7 @@ struct HerdrUpAccountContent: View {
             .disabled(account.syncing)
             .accessibilityIdentifier("account-sync-now")
         }
-        footnote("Keys, passwords and host-key pins stay on each device. A machine from your account asks for its key or a pairing the first time you open it here.")
+        footnote("Keys stay on each device; new devices pair once.")
         group("DEVICES") {
             if case .failed(let code) = account.enrolment {
                 Button { Task { await account.enrolThisDevice() } } label: {
@@ -384,10 +384,10 @@ struct HerdrUpAccountContent: View {
                 if !pairs.requests.isEmpty { divider }
                 browserRows(none: "Browsers ask here too")
             }
-            footnote("The sheet opens by itself while HerdrUp is in front. Requests last 10 minutes.")
+            footnote("Requests last 10 minutes.")
         } else if webAccess.available {
             group("WEB ACCESS") {
-                browserRows(none: "A browser signed in to your account at herdrup.app asks here to reach your machines.")
+                browserRows(none: "Browser logins at herdrup.app ask here.")
             }
         }
         group(nil) {
@@ -494,7 +494,7 @@ struct HerdrUpAccountContent: View {
         switch code {
         case "too_many_devices": return "The account has 20 devices. Remove one, then try again."
         case "device_in_other_account": return "Its device key belongs to another HerdrUp account."
-        default: return "Sync works; shares bound to the account need it. It's tried again next time."
+        default: return "Sync works; shared access waits until added."
         }
     }
 

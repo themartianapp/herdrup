@@ -460,7 +460,7 @@ public enum ServerUpdateCard: Sendable, Equatable {
     /// Download → Check → Switch over. `step` is 0, 1 or 2; `fraction` fills the download.
     case updating(step: Int, fraction: Double, phase: ServerUpdateAttempt.Phase,
                   bytesDone: Int64, bytesTotal: Int64, restartLater: Bool)
-    case done(new: String, panes: Int?, nowOn: [ServerFeature], diskStale: Bool)
+    case done(new: String, nowOn: [ServerFeature], diskStale: Bool)
     /// Nothing changed. `canRetry` is false when the server would refuse the same build.
     case failed(old: String, failure: ServerUpdateFailure, canRetry: Bool)
     /// Installed on disk; herdr picks it up on its next restart.
@@ -603,7 +603,7 @@ extension ServerUpdateCard {
         switch attempt.outcome {
         case .updated, .updatedDiskStale:
             let nowOn = missingBefore.filter { $0 != .serverUpdate && $0.isAdvertised(by: capabilities) }
-            return .done(new: labels.new, panes: attempt.panes, nowOn: nowOn,
+            return .done(new: labels.new, nowOn: nowOn,
                          diskStale: attempt.outcome == .updatedDiskStale)
         case .downloadedRestartRequired:
             return nil
