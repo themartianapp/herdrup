@@ -382,6 +382,10 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         let dictate = onscreen("Dictate", timeout: 5)
         let enabled = dictate.map { $0.isEnabled ? 1 : 0 }
         let hittable = dictate.map { $0.isHittableOnScreen ? 1 : 0 }
+        // The system keyboard has a "Dictate" key too.
+        let isComposerMic = dictate.map { $0.identifier == "composer-dictation" ? 1 : 0 }
+        let keyboard = app.keyboards.firstMatch
+        let keyboardVisible = keyboard.exists && keyboard.frame.height >= 150
         let before = ctrlState()
         let beforeMS = elapsed()
         dictate?.tap()
@@ -407,6 +411,7 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         let atGuard = ctrlState()
         attachMeasurements("dictation-control", [
             "before_ms": beforeMS, "dictate_enabled": enabled, "dictate_hittable": hittable,
+            "dictate_is_composer_mic": isComposerMic, "keyboard_visible": keyboardVisible ? 1 : 0,
             "ctrl_armed_before": before, "after_ms": dictate == nil ? nil : afterMS,
             "ctrl_armed_after_tap": after, "guard_ms": elapsed(),
             "reply_disabled_seen": started ? 1 : 0, "ctrl_armed_at_guard": atGuard
