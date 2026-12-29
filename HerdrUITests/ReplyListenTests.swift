@@ -138,6 +138,9 @@ final class ReplyListenTests: XCTestCase {
     /// A subagent's conversation opens in a sheet over the page and its composer.
     func testListenWithoutKeyShowsItsNoticeInAReadOnlySheet() {
         let app = launch(fixture: "no-key", ["HERDR_CHAT_UX_SUBAGENTS": "1"])
+        let statusLine = app.buttons["chat-status-line"]
+        XCTAssertTrue(statusLine.waitForHittable(timeout: 12), app.debugDescription)
+        statusLine.tap()
         let row = app.descendants(matching: .any).matching(identifier: "chat-subagent-row").element(boundBy: 1)
         XCTAssertTrue(row.exists(within: 12), app.debugDescription)
         row.tap()

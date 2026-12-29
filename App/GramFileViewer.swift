@@ -194,8 +194,30 @@ struct GramFileViewer: ViewModifier {
             // reader save the raw file.
             .fullScreenCover(item: webDoc) { doc in
                 NavigationStack {
-                    HtmlWebView(html: doc.html, allowsJavaScript: previewJavaScript)
-                        .ignoresSafeArea(edges: .bottom)
+                    VStack(spacing: 0) {
+                        if !previewJavaScript && WebViewPolicy.hasScriptTag(doc.html) {
+                            HStack(spacing: DesignTokens.Space.stackMedium) {
+                                Text("This page has scripts, which are off here, so parts may be missing. Share it to open it in your browser.")
+                                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                                    .foregroundStyle(Palette.textDim)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                ShareLink("Share", item: doc.fileURL)
+                                    .buttonStyle(.capsule(.plain, .compact))
+                                    .accessibilityIdentifier("gram-preview-script-share")
+                            }
+                            .padding(.horizontal, DesignTokens.Space.stackLarge)
+                            .padding(.vertical, DesignTokens.Space.stackMedium)
+                            .background(Palette.surface)
+                            .overlay(alignment: .bottom) {
+                                Rectangle().fill(Palette.hairlineQuiet).frame(height: DesignTokens.Size.hairline)
+                            }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("gram-preview-script-notice")
+                        }
+                        HtmlWebView(html: doc.html, allowsJavaScript: previewJavaScript)
+                            .ignoresSafeArea(edges: .bottom)
+                    }
                         .navigationTitle(doc.title)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {

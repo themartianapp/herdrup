@@ -15,6 +15,19 @@ public enum AgentMascot: String, CaseIterable, Sendable, Identifiable {
 
     /// Display name for the picker and VoiceOver ("Herdy", "Bot", ...).
     public var displayName: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+    /// Deterministic mascot for any agent name: FNV-1a (32-bit) over the name's UTF-8 bytes
+    /// modulo `allCases` (matches desktop `agentMascot`). Pinned: `"isim"` -> `.drop`,
+    /// `"jarvis"` -> `.herdy`, `"herdrup-ci"` -> `.cub`.
+    public static func forName(_ name: String) -> AgentMascot {
+        var hash: UInt32 = 0x811c_9dc5
+        for byte in name.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 0x0100_0193
+        }
+        let all = Self.allCases
+        return all[Int(hash % UInt32(all.count))]
+    }
 }
 
 // MARK: - Descriptor

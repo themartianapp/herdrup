@@ -8,6 +8,20 @@ final class GitmootNoteTests: XCTestCase {
     private static let pongWithoutGitmootShow =
         #"{"id":"x","result":{"type":"pong","version":"0.9.5","protocol":23,"capabilities":{"agent_transcript":true}}}"#
 
+    func testTranscriptNoteDecodesHowItsJobsEnded() throws {
+        for (field, expected) in [
+            (#", "job_statuses": ["completed", "failed"]"#, ["completed", "failed"]),
+            (#", "job_statuses": 7"#, []),
+            ("", []),
+        ] {
+            let json = #"{"id":"n1","ts_ms":1,"kind":"note","source":"async_result","title":"t","body":"b"\#(field)}"#
+            guard case .note(let note) = try JSONDecoder().decode(TranscriptEntry.self, from: Data(json.utf8)).kind else {
+                return XCTFail("expected .note")
+            }
+            XCTAssertEqual(note.jobStatuses, expected)
+        }
+    }
+
     // MARK: - TranscriptNote message_ids decoding
 
     func testTranscriptNoteDecodesMessageIDsWhenPresentAndDefaultsEmptyWhenAbsent() throws {

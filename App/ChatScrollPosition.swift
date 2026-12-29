@@ -5,6 +5,8 @@ import UIKit
 @MainActor
 final class ChatScrollPosition {
     weak var view: UIScrollView?
+    private var gliding = false
+    private var glideGeneration: UInt64 = 0
 
     private var bottomOffset: CGFloat? {
         guard let view else { return nil }
@@ -17,6 +19,12 @@ final class ChatScrollPosition {
         return view.contentOffset.y >= bottomOffset - 8
     }
 
+    /// Points from the current offset to the tail, or nil before the scroll view is known.
+    var distanceFromBottom: CGFloat? {
+        guard let view, let bottomOffset else { return nil }
+        return max(0, bottomOffset - view.contentOffset.y)
+    }
+
     /// The chat's vertical scroll offset, or nil before the scroll view is known. The up arrow
     /// compares it with where its last jump settled (`TranscriptPreviousMine.LastJump`).
     var offset: CGFloat? { view?.contentOffset.y }
@@ -26,8 +34,38 @@ final class ChatScrollPosition {
     var contentHeight: CGFloat? { view?.contentSize.height }
 
     func jumpToLatest() {
+        gliding = false
+        glideGeneration &+= 1
         guard let view, let bottomOffset, abs(view.contentOffset.y - bottomOffset) > 0.5 else { return }
         view.setContentOffset(CGPoint(x: view.contentOffset.x, y: bottomOffset), animated: false)
+    }
+
+    /// Shifts the vertical scroll offset by `delta` without animation (clamped to scrollable
+    /// bounds) so content growing above the viewport does not move the text the reader reads.
+    func adjustOffset(by delta: CGFloat) {
+        guard abs(delta) > 0.5, let view, let bottomOffset else { return }
+        let minY = -view.adjustedContentInset.top
+        let target = min(max(view.contentOffset.y + delta, minY), bottomOffset)
+        guard abs(view.contentOffset.y - target) > 0.5 else { return }
+        view.setContentOffset(CGPoint(x: view.contentOffset.x, y: target), animated: false)
+    }
+
+    /// Stops an in-flight programmatic glide (`glideToLatest` / `animateToLatest`) where it
+    /// visually stands, so the reader's scroll or a bubble resize wins instead of snapping to the end.
+    func stopGlide() {
+        guard gliding, let view else { return }
+        gliding = false
+        glideGeneration &+= 1
+        let visualOrigin = view.layer.presentation()?.bounds.origin ?? view.contentOffset
+        for key in view.layer.animationKeys() ?? [] where key.hasPrefix("bounds") {
+            view.layer.removeAnimation(forKey: key)
+        }
+        let inset = view.adjustedContentInset
+        let maxY = bottomOffset ?? -inset.top
+        let clampedY = min(max(visualOrigin.y, -inset.top), maxY)
+        if abs(view.contentOffset.y - clampedY) > 0.5 {
+            view.setContentOffset(CGPoint(x: view.contentOffset.x, y: clampedY), animated: false)
+        }
     }
 
     /// Stops an in-flight fling deceleration immediately so a programmatic prompt jump is not
@@ -43,11 +81,20 @@ final class ChatScrollPosition {
     /// again (the composer shrinking under it), and then the glide carries on from where it is.
     func glideToLatest() {
         guard let view, let bottomOffset, abs(view.contentOffset.y - bottomOffset) > 0.5 else { return }
+        gliding = true
+        glideGeneration &+= 1
+        let gen = glideGeneration
         UIView.animate(springDuration: ChatSendMotion.scrollSpringDuration,
                        bounce: ChatSendMotion.scrollSpringBounce,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+                       options: [.allowUserInteraction, .beginFromCurrentState],
+                       animations: {
             view.contentOffset = CGPoint(x: view.contentOffset.x, y: bottomOffset)
-        }
+        }, completion: { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.glideGeneration == gen else { return }
+                self.gliding = false
+            }
+        })
     }
 
     /// Centres `rect` (window coordinates, as SwiftUI's `.global` frames are) in the visible
@@ -93,8 +140,16 @@ final class ChatScrollPosition {
         if bottomOffset - view.contentOffset.y > 2 * view.bounds.height {
             view.setContentOffset(CGPoint(x: view.contentOffset.x, y: bottomOffset - view.bounds.height), animated: false)
         }
-        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+        gliding = true
+        glideGeneration &+= 1
+        let gen = glideGeneration
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
             view.contentOffset = CGPoint(x: view.contentOffset.x, y: bottomOffset)
-        }
+        }, completion: { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.glideGeneration == gen else { return }
+                self.gliding = false
+            }
+        })
     }
 }
