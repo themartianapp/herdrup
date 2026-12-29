@@ -348,6 +348,24 @@ final class AccountShareSyncTests: XCTestCase {
         XCTAssertEqual(mac.ledger.held[Self.accountA], [])
     }
 
+    func testSharePushDoesNotConsumeAnUnmergedRemotePrompt() async throws {
+        let engine = try engine()
+        let local = FakeLocalStore(machines: [])
+        let sync = AccountLocalSync(engine: engine, store: local)
+        let id = UUID().uuidString.lowercased()
+        service.write("prompts", id, body: ["text": "original"])
+        _ = try await sync.run()
+        let share = access(Self.enyoID)
+        let store = FakeShareStore(shares: [])
+        store.add(share, account: Self.accountA)
+        service.write("prompts", id, body: ["text": "remote"])
+        try await AccountShareSync(engine: engine, store: store, account: Self.accountA).run()
+        XCTAssertNotNil(service.body("shares", share.id))
+        _ = try await sync.run()
+        XCTAssertEqual(local.prompts.first?.text, "remote")
+        XCTAssertEqual(service.body("prompts", id)?["text"] as? String, "remote")
+    }
+
     func testAShareLeftWhileTheRunWaitsIsDeletedByTheNextRun() async throws {
         let enyo = access(Self.enyoID)
         let store = FakeShareStore(shares: [])

@@ -148,6 +148,11 @@ struct HostEditor: View {
                 }
             }
         }
+        .onAppear {
+            if case .add = target {
+                UsagePingLaunch.firstStep(.connectTried)
+            }
+        }
         .sheet(isPresented: $showingKeySheet) { keySheet }
     }
 

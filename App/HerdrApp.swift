@@ -2697,6 +2697,8 @@ struct TerminalHomeView: View {
     /// No full-screen notice is shown; fork-only tabs, settings and menu actions stay hidden,
     /// and Settings › Machines offers a single quiet link to the HerdrUp version.
     @State private var isOrdinaryHerdr = false
+    @State private var probingFork = false
+    @State private var identifiedFork = false
     /// A presentation of this home is up (`coversChat`: its sheets, a roster dialog,
     /// the section bar's prompt history), so the pane under it shows no reply as seen;
     /// ORed into the `chatCoveredAbove` it receives (`RootView`'s) and handed down.
@@ -4038,17 +4040,7 @@ struct TerminalHomeView: View {
         .onChange(of: fullList, initial: true) { _, list in
             guard !isDemo else { return }
             LiveActivityController.shared.update(LiveActivityController.state(from: list))
-        }
-        // Detect ordinary `herdrdev/herdr` quietly: no full-screen notice. What ordinary
-        // herdr lacks stays hidden, and Settings › Machines offers a single quiet link.
-        .task {
-            guard !isDemo else { return }
-            let ordinary = await client.probeFork() == .notFork
-            isOrdinaryHerdr = ordinary
-            serverUpdate?.ordinaryHerdr = ordinary
-            if ordinary && selectedTab == .gram {
-                selectedTab = .agents
-            }
+            if !list.rows.isEmpty { UsagePingLaunch.firstStep(.agentSeen) }
         }
         .onAppear {
             guard !isDemo else { return }
@@ -6163,6 +6155,22 @@ struct TerminalHomeView: View {
             sessionCache?.store(fetched, session: session)
             if showingCachedRoster { showingCachedRoster = false }   // fresh rows replaced the kept ones
             if !rosterValidated { rosterValidated = true }
+            // Retry an inconclusive probe after the next successful list, including
+            // recovery on this same screen. Never delay publishing the roster.
+            if !isDemo, !identifiedFork, !probingFork {
+                probingFork = true
+                Task {
+                    defer { probingFork = false }
+                    let probe = await client.probeFork()
+                    guard probe != .indeterminate else { return }
+                    identifiedFork = true
+                    let ordinary = probe == .notFork
+                    isOrdinaryHerdr = ordinary
+                    serverUpdate?.ordinaryHerdr = ordinary
+                    if ordinary && selectedTab == .gram { selectedTab = .agents }
+                    UsagePingLaunch.firstStep(.connected(ordinary ? .ordinary : .ours))
+                }
+            }
 
             clearSuccessfulLoadState()
             // Prune keep-mounted panes whose agent is gone (Stopped / vanished) so no dead
@@ -6256,6 +6264,9 @@ struct TerminalHomeView: View {
             // A stale failure must not replace a newer success, clear its deep link,
             // or turn a recovered connection back into an error screen.
             guard rosterLoadGate.accepts(loadToken) else { return }
+            if !isDemo, !rosterValidated, !(error is CancellationError) {
+                UsagePingLaunch.firstStep(.connectFailed(FirstSteps.FailureReason(error: error)))
+            }
             liveEvents.backstop.loadFailed()
             let rejected: String?
             var notInstalled = false
@@ -10236,9 +10247,11 @@ struct TerminalPaneContent: View {
             let alreadyMatched = isOutgoingMatched(outgoingID, in: outgoingModel)
             switch result {
             case .submitted:
+                if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
                 setActionNote(nil)
                 outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
             case .writtenToPty:
+                if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
                 outgoingModel?.notePromptCallSucceeded(outgoingID)
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                 setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
@@ -10257,6 +10270,7 @@ struct TerminalPaneContent: View {
         // Record every delivered owner prompt (including `.writtenToPty`) once on return,
         // matching `GitHubStarPrompt.swift` and `deliverPrefillOnce` (#1455).
         GitHubStarPrompt.recordPrompt(author: .owner, delivery: receipt.delivery, in: .standard)
+        if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
         // A newer prompt written to this pane supersedes any earlier in-flight verification
         // so a quick second send never surfaces a false warning for the first (#1453).
         for prior in promptVerifyTasks.values { prior.cancel() }
@@ -10408,6 +10422,7 @@ struct TerminalPaneContent: View {
                 let delivery = try await client.prompt(pane: paneID, text: reply)
                 // The owner's task from New Agent is a prompt like any other (#602).
                 GitHubStarPrompt.recordPrompt(author: .owner, delivery: delivery, in: .standard)
+                if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
                 reply = ""
                 pendingPrefill = false
                 setActionNote(nil)
@@ -11608,8 +11623,8 @@ struct SettingsView: View {
             UsagePing.setEnabled(shareUsageCount, in: .standard)
             CrashReportsLaunch.usageCountSwitched(on: shareUsageCount)
         } label: {
-            glyphRow("Share anonymous usage count", systemImage: "chart.bar",
-                     subtitle: "A random ID, the app version, the platform and crashes. Nothing about your agents or machines.") {
+            glyphRow("Share anonymous usage", systemImage: "chart.bar",
+                     subtitle: "Daily usage, first steps like connecting, and crash reports. No names or content.") {
                 SwitchTrack(isOn: shareUsageCount)
             }
         }
@@ -12530,6 +12545,7 @@ struct SettingsView: View {
                 #if DEBUG
                 guard ScreenshotMock.mode == nil else { return }
                 #endif
+                UsagePingLaunch.firstStep(.pushAllowed)
                 // (Re)register for APNs so a token actually issues — e.g. the user just
                 // enabled notifications in iOS Settings. registerForRemoteNotifications is
                 // idempotent, so refreshing repeatedly is harmless.
@@ -12546,7 +12562,10 @@ struct SettingsView: View {
         #endif
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             DispatchQueue.main.async {
-                if granted { UIApplication.shared.registerForRemoteNotifications() }
+                if granted {
+                    UsagePingLaunch.firstStep(.pushAllowed)
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
                 refreshNotifyAuth()
             }
         }
