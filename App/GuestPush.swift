@@ -205,7 +205,11 @@ extension GuestPushSystem {
             }
         },
         requestAuthorization: {
-            (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+            if granted {
+                await MainActor.run { UsagePingLaunch.firstStep(.pushAllowed) }
+            }
+            return granted
         },
         registerForRemoteNotifications: {
             await MainActor.run { UIApplication.shared.registerForRemoteNotifications() }

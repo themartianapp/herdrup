@@ -61,7 +61,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // Refresh for any granted state, including provisional/ephemeral (which also deliver
             // pushes) — not just the full .authorized grant.
             guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else { return }
-            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+            DispatchQueue.main.async {
+                UsagePingLaunch.firstStep(.pushAllowed)
+                UIApplication.shared.registerForRemoteNotifications()
+            }
         }
     }
 
@@ -82,7 +85,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         guard PushCenter.Prefs.current.anyEnabled else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard granted else { return }
-            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+            DispatchQueue.main.async {
+                UsagePingLaunch.firstStep(.pushAllowed)
+                UIApplication.shared.registerForRemoteNotifications()
+            }
         }
     }
 
