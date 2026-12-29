@@ -205,7 +205,7 @@ public actor SyncEngine {
     private let store: SyncStateStore
     private let now: @Sendable () -> Date
     private var state: SyncState
-    private var running: Task<SyncReport, Error>?
+    private var running: (task: Task<SyncReport, Error>, sharesOnly: Bool)?
     /// Bumped by `clear()`. A run started under another epoch belongs to a session that has
     /// ended: after every await it checks this, and drops its results without touching
     /// `state` or the store, so a sign-out mid-sync can't write the old account's copy back.
@@ -299,7 +299,7 @@ public actor SyncEngine {
     /// full pull from 0.
     public func clear() throws {
         epoch += 1
-        running?.cancel()
+        running?.task.cancel()
         running = nil
         state = SyncState()
         try store.deleteSyncState()
@@ -314,11 +314,26 @@ public actor SyncEngine {
     /// Pushes the queue, then pulls. Concurrent calls share one run. A run that `clear()`
     /// ended throws `CancellationError`.
     public func sync() async throws -> SyncReport {
-        if let running { return try await running.value }
+        try await sync(sharesOnly: false)
+    }
+
+    /// The app has already merged its local stores. A share upload must not pull the other
+    /// collections past that merge, or send edits that the app has not reconciled yet.
+    func pushShares() async throws -> SyncReport {
+        try await sync(sharesOnly: true)
+    }
+
+    private func sync(sharesOnly: Bool) async throws -> SyncReport {
         let started = epoch
-        let task = Task { try await self.run(epoch: started) }
-        running = task
-        defer { if running == task { running = nil } }
+        while let active = running {
+            let report = try await active.task.value
+            try ensureCurrent(started)
+            if active.sharesOnly == sharesOnly { return report }
+            if running?.task == active.task { running = nil }
+        }
+        let task = Task { try await self.run(epoch: started, sharesOnly: sharesOnly) }
+        running = (task, sharesOnly)
+        defer { if running?.task == task { running = nil } }
         return try await task.value
     }
 
@@ -327,10 +342,17 @@ public actor SyncEngine {
         guard epoch == started else { throw CancellationError() }
     }
 
-    private func run(epoch started: Int) async throws -> SyncReport {
-        let before = effective()
+    private func run(epoch started: Int, sharesOnly: Bool) async throws -> SyncReport {
+        try ensureCurrent(started)
         var report = SyncReport()
-        try await push(into: &report, epoch: started)
+        if sharesOnly {
+            try await push(into: &report, epoch: started, sharesOnly: true)
+            try ensureCurrent(started)
+            try store.saveSyncState(state)
+            return report
+        }
+        let before = effective()
+        try await push(into: &report, epoch: started, sharesOnly: false)
         try await pull(into: &report, epoch: started)
         try ensureCurrent(started)
         try store.saveSyncState(state)
@@ -345,10 +367,11 @@ public actor SyncEngine {
 
     // MARK: Push
 
-    private func push(into report: inout SyncReport, epoch started: Int) async throws {
+    private func push(into report: inout SyncReport, epoch started: Int, sharesOnly: Bool) async throws {
         // The queue boundary: a change from a stored state was never checked by `stage`.
         var eligible: [SyncChange] = []
         for change in state.pending {
+            if sharesOnly && change.key.collection != .shares { continue }
             if change.key.collection == .settings,
                Self.optInSettingKeys.contains(change.key.id),
                !enabledOptInSettingKeys.contains(change.key.id) {

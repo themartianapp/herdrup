@@ -254,11 +254,11 @@ final class AccountLocalSyncTests: XCTestCase {
         ])
         let eng = try engine()
         // Even a previously queued voice setting write must stay queued and NOT be pushed while the gate is off,
-        // including when another caller (e.g. AccountShareSync) subsequently invokes engine.sync().
+        // including when another caller subsequently invokes engine.sync().
         try await eng.stage(.upsert(.setting(SyncVoiceSettingKey.engine), .setting(.string("openrouter"))))
         let summary = try await AccountLocalSync(engine: eng, store: store, syncedSettingKeys: []).run()
         XCTAssertTrue(summary.rejected.isEmpty)
-        // Simulate AccountShareSync staging a share and calling engine.sync() right after AccountLocalSync.
+        // A subsequent full sync with a share must still respect the gate.
         let hostID = "HostAAAAAAAAAAAAAAAAAA", guestID = "GuestAAAAAAAAAAAAAAAAA"
         let nodePub = String(repeating: "N", count: 43)
         try await eng.stage(.upsert(.share(hostID: hostID, guestID: guestID), .share(SyncShare(
@@ -730,6 +730,91 @@ final class AccountLocalSyncTests: XCTestCase {
         XCTAssertEqual(store.settings[key], .string(value), "here. \(message)", file: file, line: line)
         XCTAssertEqual(service.body("settings", key)?["value"] as? String, value, "on the account. \(message)",
                        file: file, line: line)
+    }
+
+    func testSecondPullMergesRemoteChangesBeforeRelaunch() async throws {
+        let states = InMemorySyncStateStore()
+        let store = FakeLocalStore(machines: [machine("local")], keys: [localID])
+        let id = accountID.uuidString.lowercased()
+        let key = SyncVoiceSettingKey.dictionary
+        accountHost(accountID, nickname: "original", authKind: "key")
+        let service = self.service!
+        service.write("prompts", id, body: ["text": "original"])
+        service.write("settings", key, body: ["value": "original"])
+        func relaunched() throws -> AccountLocalSync {
+            try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                 store: store, syncedSettingKeys: [key])
+        }
+        AccountServiceStub.handler = { request in
+            let reply = service.handle(request)
+            if request.method == "POST", request.path == "/v1/sync" {
+                service.write("hosts", id, body: ["host": "fleet-hel1", "username": "jerry",
+                                                   "nickname": "remote", "auth_kind": "key"])
+                service.write("prompts", id, body: ["text": "remote"])
+                service.write("settings", key, body: ["value": "remote"])
+            }
+            return reply
+        }
+        _ = try await relaunched().run()
+        AccountServiceStub.handler = { service.handle($0) }
+        XCTAssertEqual(store.machines.first { $0.id == accountID }?.nickname, "remote")
+        XCTAssertEqual(store.prompts.first?.text, "remote")
+        assertBothHold("remote", key, store)
+        _ = try await relaunched().run()
+        XCTAssertEqual(service.body("hosts", id)?["nickname"] as? String, "remote")
+        XCTAssertEqual(service.body("prompts", id)?["text"] as? String, "remote")
+        XCTAssertEqual(accountNickname, "local")
+    }
+
+    func testSecondPullKeepsLocalEditsFromBothWaitsAndAppliesRemoteRemoval() async throws {
+        let store = FakeLocalStore(machines: [machine("local")], keys: [localID])
+        let id = accountID.uuidString.lowercased()
+        accountHost(accountID, authKind: "key")
+        let service = self.service!
+        service.write("prompts", id, body: ["text": "original"])
+        let first = PullBarrier(), second = PullBarrier()
+        first.arm()
+        second.arm()
+        AccountServiceStub.handler = { request in
+            let reply = service.handle(request)
+            if request.path == "/v1/sync" {
+                if request.method == "GET" { first.waitIfArmed() }
+                if request.method == "POST" { second.waitIfArmed() }
+            }
+            return reply
+        }
+        let sync = try AccountLocalSync(engine: engine(), store: store)
+        let run = Task { try await sync.run() }
+        let pulled = await first.waitUntilArrived()
+        XCTAssertTrue(pulled)
+        store.setPrompts([prompt("during first")])
+        first.signalRelease()
+        let pushed = await second.waitUntilArrived()
+        XCTAssertTrue(pushed)
+        store.putMachine(machine("during second"))
+        service.write("hosts", id, body: nil)
+        service.write("prompts", localID.uuidString.lowercased(), body: ["text": "competing"])
+        second.signalRelease()
+        _ = try await run.value
+        XCTAssertFalse(first.didReleaseTimeOut || second.didReleaseTimeOut)
+        XCTAssertEqual(store.machines, [machine("during second")])
+        XCTAssertEqual(store.prompts.first { $0.id == localID }, prompt("during first"))
+        _ = try await sync.run()
+        XCTAssertEqual(accountNickname, "during second")
+        XCTAssertEqual(accountPrompt?["text"] as? String, "during first")
+    }
+
+    func testSecondPullDoesNotDeleteARefusedLocalCreate() async throws {
+        let store = FakeLocalStore(machines: [machine("local")], keys: [localID])
+        let sync = try AccountLocalSync(engine: engine(), store: store)
+        service.pushRefusal = { _ in .json(400, ["error": "invalid_item", "field": "host", "index": 0]) }
+        let summary = try await sync.run()
+        XCTAssertEqual(summary.rejected.count, 1)
+        XCTAssertEqual(store.machines, [machine("local")])
+        XCTAssertNil(accountNickname)
+        service.pushRefusal = nil
+        _ = try await sync.run()
+        XCTAssertEqual(accountNickname, "local")
     }
 
     func testFailedFirstPushDoesNotTurnUnmergedAccountEditsIntoLocalChanges() async throws {
