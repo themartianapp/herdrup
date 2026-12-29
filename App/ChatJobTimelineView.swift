@@ -73,7 +73,6 @@ struct ChatJobTimelineView: View {
     }
 
     var body: some View {
-        let since = JobTimeline.since(for: row)
         let items = railItems
         let timeSample = longestTimeSample
 
@@ -84,12 +83,19 @@ struct ChatJobTimelineView: View {
                     .foregroundStyle(Palette.text)
                     .lineLimit(wrapsText ? nil : 1)
                     .truncationMode(.tail)
-                if !since.isEmpty {
-                    Text(since)
-                        .font(Typography.app(14 * textScale))
-                        .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                if row.running, row.startMs > 0 {
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        let nowMs = UInt64(max(context.date.timeIntervalSince1970 * 1000, 0))
+                        let since = JobTimeline.since(for: row, nowMs: nowMs)
+                        if !since.isEmpty {
+                            sinceText(since)
+                        }
+                    }
+                } else {
+                    let since = JobTimeline.since(for: row)
+                    if !since.isEmpty {
+                        sinceText(since)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -106,6 +112,14 @@ struct ChatJobTimelineView: View {
         .padding(.bottom, DesignTokens.Space.stackSmall)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-timeline")
+    }
+
+    private func sinceText(_ since: String) -> some View {
+        Text(since)
+            .font(Typography.app(14 * textScale))
+            .foregroundStyle(Palette.textDim)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder

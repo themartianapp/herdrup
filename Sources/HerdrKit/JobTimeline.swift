@@ -155,17 +155,19 @@ public enum JobTimelineRowKind {
 }
 
 /// Remembers the starting step found for each timeline's first report so rebuilding rows on every
-/// poll does not scan all earlier steps again. A step not found is looked for again only once an
-/// older page arrives and changes the oldest entry id.
+/// poll does not scan all earlier steps again. Looked for again only once an older page arrives
+/// and changes the oldest entry id.
 public final class JobTimelineStartCache {
     fileprivate struct CachedStart {
         let oldestID: String
         let command: String
+        let stepID: String?
         let intent: String?
         let tsMs: UInt64
     }
 
     fileprivate var starts: [String: CachedStart] = [:]
+    fileprivate var bareDetails: [String: (detail: String, bare: String)] = [:]
 
     public init() {}
 }
@@ -209,14 +211,9 @@ public enum JobTimeline {
         pattern: #"\\n|\n|…"#,
         options: []
     )
-    private static let leadingParenSpaceRegex = try! NSRegularExpression(
-        pattern: #"^[\s(]+"#,
-        options: []
-    )
-    private static let trailingParenSpaceRegex = try! NSRegularExpression(
-        pattern: #"[\s)]+$"#,
-        options: []
-    )
+    private static let minCommand = 8
+    private static let minLine = 12
+    private static let rivalMs: UInt64 = 5 * 60_000
 
     /// What one job reported in a note: `note` is the whole one, or the job's part of a note about
     /// several. `label` is omp's, `command` as far as a title holds it.
@@ -277,8 +274,11 @@ public enum JobTimeline {
         return found
     }
 
-    /// The labels of the jobs an `async_result` ending note is about.
+    /// The labels of the jobs an ending note is about.
     public static func endedLabels(note: TranscriptNote) -> [String] {
+        if let service = AgentMessages.serviceEnd(title: note.title)?.name {
+            return [service]
+        }
         guard note.source == .asyncResult else { return [] }
         let title = note.title
         let titleRange = NSRange(title.startIndex..., in: title)
@@ -293,55 +293,136 @@ public enum JobTimeline {
         }
     }
 
-    /// Extracts the searchable command prefix from a report title's command snippet.
-    static func commandNeedle(from command: String) -> String {
-        let range = NSRange(command.startIndex..., in: command)
-        let firstLine: String
-        if let split = commandSplitRegex.firstMatch(in: command, range: range),
-           let splitRange = Range(split.range, in: command) {
-            firstLine = String(command[..<splitRange.lowerBound])
-        } else {
-            firstLine = command
+    /// A command without what differs between what the agent wrote and a title: the title holds it
+    /// as bash prints it again, with other line breaks (spelled `\n`), spaces and semicolons.
+    static func bare(_ command: String) -> String {
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(command.unicodeScalars.count)
+        let scalars = command.unicodeScalars
+        var i = scalars.startIndex
+        while i < scalars.endIndex {
+            let s = scalars[i]
+            if s == "\\" {
+                let next = scalars.index(after: i)
+                if next < scalars.endIndex, scalars[next] == "n" {
+                    i = scalars.index(after: next)
+                    continue
+                }
+                i = next
+                continue
+            }
+            if s == ";" || s == "\"" || s == "'" || s.properties.isWhitespace {
+                i = scalars.index(after: i)
+                continue
+            }
+            out.append(s)
+            i = scalars.index(after: i)
         }
-        var line = replace(leadingParenSpaceRegex, in: firstLine, with: "")
-        line = replace(trailingParenSpaceRegex, in: line, with: "")
-        return line
+        return String(out)
+    }
+
+    private static func trimParensAndAmp(_ bareText: String) -> String {
+        var s = bareText[...]
+        while s.first == "(" { s = s.dropFirst() }
+        while let last = s.last, last == ")" || last == "&" { s = s.dropLast() }
+        return String(s)
+    }
+
+    private static func bareDetail(
+        for stepID: String,
+        detail: String,
+        cache: JobTimelineStartCache
+    ) -> String {
+        if let known = cache.bareDetails[stepID], known.detail == detail {
+            return known.bare
+        }
+        let computed = bare(detail)
+        cache.bareDetails[stepID] = (detail: detail, bare: computed)
+        return computed
     }
 
     private static func startedBy(
         entries: [TranscriptEntry],
         at index: Int,
         firstID: String,
+        label: String,
         command: String,
+        claimed: [String: String],
         cache: JobTimelineStartCache
-    ) -> (intent: String, tsMs: UInt64)? {
+    ) -> (stepID: String, intent: String, tsMs: UInt64)? {
         guard let oldestID = entries.first?.id else { return nil }
         if let known = cache.starts[firstID],
-           known.command == command,
-           (known.intent != nil || known.oldestID == oldestID) {
-            return known.intent.map { ($0, known.tsMs) }
+           known.oldestID == oldestID,
+           known.command == command {
+            if let stepID = known.stepID, let intent = known.intent {
+                return (stepID, intent, known.tsMs)
+            }
+            return nil
         }
-        let needle = commandNeedle(from: command)
-        var found: (intent: String, tsMs: UInt64)?
-        if needle.count >= 12, index > 0 {
+
+        let wholePrefix: String
+        if let ellipsis = command.firstIndex(of: "…") {
+            wholePrefix = String(command[..<ellipsis])
+        } else {
+            wholePrefix = command
+        }
+        let linePrefix: String
+        let commandRange = NSRange(command.startIndex..., in: command)
+        if let split = commandSplitRegex.firstMatch(in: command, range: commandRange),
+           let splitRange = Range(split.range, in: command) {
+            linePrefix = String(command[..<splitRange.lowerBound])
+        } else {
+            linePrefix = command
+        }
+
+        let whole = trimParensAndAmp(bare(wholePrefix))
+        let line = trimParensAndAmp(bare(linePrefix))
+
+        typealias Candidate = (id: String, intent: String, tsMs: UInt64, bareDetail: String)
+        var wholes: [Candidate] = []
+        var lines: [Candidate] = []
+
+        if whole.count >= minCommand, index > 0 {
             for i in stride(from: index - 1, through: 0, by: -1) {
                 let entry = entries[i]
-                if case .step(let step) = entry.kind {
-                    let intent = step.intent.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !intent.isEmpty, let detail = step.detail, detail.contains(needle) {
-                        found = (intent, entry.tsMs)
-                        break
-                    }
+                guard case .step(let step) = entry.kind else { continue }
+                let intent = step.intent.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !intent.isEmpty, let detail = step.detail, !detail.isEmpty else { continue }
+                let bareStep = bareDetail(for: entry.id, detail: detail, cache: cache)
+                if bareStep.contains(whole) {
+                    wholes.append((entry.id, intent, entry.tsMs, bareStep))
+                } else if line.count >= minLine, bareStep.contains(line) {
+                    lines.append((entry.id, intent, entry.tsMs, bareStep))
                 }
             }
         }
+
+        let free = wholes.filter { (claimed[$0.id] ?? label) == label }
+        if !free.isEmpty { wholes = free }
+
+        let chosen: Candidate?
+        if let newest = wholes.first {
+            let rival = wholes.contains { candidate in
+                candidate.intent != newest.intent
+                    && (newest.tsMs <= candidate.tsMs || newest.tsMs - candidate.tsMs < rivalMs)
+            }
+            if rival {
+                chosen = wholes.first { trimParensAndAmp($0.bareDetail) == whole }
+            } else {
+                chosen = newest
+            }
+        } else {
+            chosen = lines.count == 1 ? lines[0] : nil
+        }
+
         cache.starts[firstID] = JobTimelineStartCache.CachedStart(
             oldestID: oldestID,
             command: command,
-            intent: found?.intent,
-            tsMs: found?.tsMs ?? 0
+            stepID: chosen?.id,
+            intent: chosen?.intent,
+            tsMs: chosen?.tsMs ?? 0
         )
-        return found
+        return chosen.map { ($0.id, $0.intent, $0.tsMs) }
     }
 
     /// True when `entry` closes open job timelines (a reply, a prompt, or any other row that is no
@@ -373,6 +454,7 @@ public enum JobTimeline {
         // The rows each note begins, by their place in `rows`.
         var begun: [String: [Int]] = [:]
         var open: [String: (row: Int, command: String, ended: Bool)] = [:]
+        var claimed: [String: String] = [:]
         var held = Set<String>()
 
         for (index, entry) in entries.enumerated() {
@@ -381,7 +463,7 @@ public enum JobTimeline {
                 for (place, report) in reports.enumerated() {
                     let line = JobTimelineReport(
                         id: place == 0 ? entry.id : "\(entry.id)/\(place)", tsMs: entry.tsMs, note: report.note)
-                    // A supervised process has no ending note of its own: its last report says it.
+                    // A report can be the last word: a supervised process that ended just after it.
                     let endMs = report.ended ? entry.tsMs : nil
                     if let job = open[report.label], job.command == report.command {
                         rows[job.row].reports.append(line)
@@ -390,7 +472,17 @@ public enum JobTimeline {
                         continue
                     }
                     let start = startedBy(
-                        entries: entries, at: index, firstID: line.id, command: report.command, cache: startCache)
+                        entries: entries,
+                        at: index,
+                        firstID: line.id,
+                        label: report.label,
+                        command: report.command,
+                        claimed: claimed,
+                        cache: startCache
+                    )
+                    if let start {
+                        claimed[start.stepID] = report.label
+                    }
                     begun[entry.id, default: []].append(rows.count)
                     open[report.label] = (row: rows.count, command: report.command, ended: report.ended)
                     rows.append(JobTimelineRow(
@@ -424,6 +516,10 @@ public enum JobTimeline {
         if !startCache.starts.isEmpty {
             let liveIDs = Set(rows.map(\.id))
             startCache.starts = startCache.starts.filter { liveIDs.contains($0.key) }
+        }
+        if startCache.bareDetails.count > entries.count + 64 {
+            let liveEntryIDs = Set(entries.map(\.id))
+            startCache.bareDetails = startCache.bareDetails.filter { liveEntryIDs.contains($0.key) }
         }
 
         let remaining = held.isEmpty ? entries : entries.filter { !held.contains($0.id) }
@@ -492,8 +588,12 @@ public enum JobTimeline {
     }
 
     /// What stands after the job's name (`"running for 9 min"`, `"took 14 min"`, `"running"`, or `""`).
-    public static func since(for row: JobTimelineRow) -> String {
-        let until = (row.end ?? row.reports.last)?.tsMs ?? 0
+    public static func since(
+        for row: JobTimelineRow,
+        nowMs: UInt64 = UInt64(max(Date().timeIntervalSince1970 * 1000, 0))
+    ) -> String {
+        let last = (row.end ?? row.reports.last)?.tsMs ?? 0
+        let until = row.running ? max(last, nowMs) : last
         let took = (row.startMs > 0 && until > row.startMs)
             ? TranscriptDuration.format(ms: until - row.startMs)
             : ""
@@ -509,10 +609,5 @@ public enum JobTimeline {
         let words = AgentMessages.jobWords(for: note)
         return JobTimelineEndLine(
             text: words.ending.prefix(1).uppercased() + words.ending.dropFirst(), state: words.state, sheetTitle: words.text)
-    }
-
-    private static func replace(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
     }
 }

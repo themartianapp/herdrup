@@ -197,7 +197,9 @@ final class JobTimelineTests: XCTestCase {
     func testJobRunsOnlyWhileWorkingAndOpenWithoutEnding() {
         let reports = [start("s", at: 1), report("a", at: 2, body: "built")]
         XCTAssertEqual(jobs(reports, working: true).map(\.running), [true])
-        XCTAssertEqual(JobTimeline.since(for: jobs(reports, working: true)[0]), "running for 1 min")
+        XCTAssertEqual(JobTimeline.since(for: jobs(reports, working: true)[0], nowMs: 40 * minMs), "running for 39 min")
+        // A clock behind the machine's does not take back what the reports show.
+        XCTAssertEqual(JobTimeline.since(for: jobs(reports, working: true)[0], nowMs: 0), "running for 1 min")
         XCTAssertEqual(jobs(reports, working: false).map(\.running), [false])
         XCTAssertEqual(jobs(reports + [reply("r", at: 3)], working: true).map(\.running), [false])
 
@@ -226,6 +228,117 @@ final class JobTimelineTests: XCTestCase {
         let withStart = jobs([start("s", at: 1)] + reports, startCache: cache)
         XCTAssertEqual(withStart.map(\.name), ["Running all tests"])
         XCTAssertEqual(withStart.map { JobTimeline.since(for: $0) }, [""])
+    }
+
+    func testRunningJobSinceCountsToNow() {
+        let nowMs = UInt64(max(Date().timeIntervalSince1970 * 1000, 0))
+        let startEntry = TranscriptEntry(
+            id: "s",
+            tsMs: nowMs - 40 * minMs,
+            kind: .step(TranscriptStep(tool: "bash", intent: "Running all tests", status: .ok, detail: "cd /work\n\(command) --all"))
+        )
+        let reportEntry = TranscriptEntry(
+            id: "a",
+            tsMs: nowMs - 39 * minMs,
+            kind: .note(TranscriptNote(source: .other, title: "Background job fleet-job-7 (( \(command)…", body: "built"))
+        )
+        let job = jobs([startEntry, reportEntry], working: true)[0]
+        XCTAssertEqual(JobTimeline.since(for: job), "running for 40 min")
+    }
+
+    func testServiceClosingLineEndsItsTimelineAndSaysHow() {
+        func note(_ id: String, at minutes: UInt64, _ title: String) -> TranscriptEntry {
+            TranscriptEntry(id: id, tsMs: minutes * minMs, kind: .note(TranscriptNote(source: .other, title: title, body: "")))
+        }
+        let running = note("a", at: 1, "Supervised process web is still running. Its output matched /MARK/:")
+        func check(_ title: String, expectedEnding: String, expectedState: AgentJobState, line: UInt = #line) {
+            let all = [running, waitStep("w1", at: 2), note("z", at: 3, title), waitStep("w2", at: 4)]
+            let found = jobs(all, working: true)
+            XCTAssertEqual(found.count, 1, line: line)
+            let job = found[0]
+            XCTAssertEqual(items(all, working: true).map(\.id), ["a", "w1"], line: line)
+            XCTAssertFalse(job.running, line: line)
+            XCTAssertEqual(job.end?.id, "z", line: line)
+            if let endNote = job.end?.note {
+                let words = AgentMessages.jobWords(for: endNote)
+                XCTAssertEqual(words.ending, expectedEnding, line: line)
+                XCTAssertEqual(words.state, expectedState, line: line)
+            }
+        }
+        check("Supervised process web exited with exit code 0.", expectedEnding: "finished", expectedState: .finished)
+        check("Supervised process web failed with exit code 1.", expectedEnding: "failed", expectedState: .failed)
+        check("Supervised process web exited without an exit code.", expectedEnding: "ended", expectedState: .ended)
+
+        // Another service's end is not this one's.
+        let other = jobs([running, note("z", at: 3, "Supervised process api exited with exit code 0.")], working: true)
+        XCTAssertEqual(other.map(\.running), [true])
+        XCTAssertEqual(other.map { $0.end?.id }, [nil])
+    }
+
+    func testJobNeverTakesAnotherCommandsName() {
+        func names(_ entries: [TranscriptEntry]) -> [String] {
+            jobs(entries).map(\.name)
+        }
+        func bashStep(_ id: String, at minutes: UInt64, _ intent: String, _ detail: String) -> TranscriptEntry {
+            TranscriptEntry(
+                id: id,
+                tsMs: minutes * minMs,
+                kind: .step(TranscriptStep(tool: "bash", intent: intent, status: .ok, detail: detail))
+            )
+        }
+        // The same first line in another command: the whole command decides.
+        let testStep = bashStep("s1", at: 1, "Testing the app", "cd /work/herdrup-desktop\nbun test --all")
+        let statusStep = bashStep("s2", at: 2, "Checking the status", "cd /work/herdrup-desktop\ngit status")
+        XCTAssertEqual(
+            names([testStep, statusStep, report("a", at: 3, body: "built", label: "job-1", command: "cd /work/herdrup-desktop\\nbun test --all")]),
+            ["Testing the app"]
+        )
+        // bash prints a command again with its own line breaks and spaces.
+        let loop = bashStep("s1", at: 1, "Counting to three", "for i in 1 2 3; do sleep 2; echo \"MARK $i\"; done")
+        XCTAssertEqual(
+            names([loop, report("a", at: 2, body: "MARK 1", label: "job-1", command: "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone")]),
+            ["Counting to three"]
+        )
+        // Two commands that begin alike, and the title is cut before they differ: no guess.
+        let long = "/usr/local/bin/fleet-job auto --spare 300s -- env PATH=/opt/swift/usr/bin swift test"
+        let relay = bashStep("s1", at: 1, "Testing the relay", "\(long) --filter Relay")
+        let chat = bashStep("s2", at: 2, "Testing the chat", "\(long) --filter Chat")
+        XCTAssertEqual(names([relay, chat, report("a", at: 3, body: "built", label: "job-1", command: long)]), ["job-1"])
+        // Started again long after: the newest start, and each job keeps the step that started it.
+        let later = bashStep("s3", at: 20, "Testing the relay again", "\(long) --filter Relay2")
+        XCTAssertEqual(
+            names([relay, report("a", at: 2, body: "built", label: "job-1", command: long), later, report("b", at: 21, body: "built", label: "job-2", command: long)]),
+            ["Testing the relay", "Testing the relay again"]
+        )
+        // One step starts one job: the second of two begun together takes the step that is left.
+        XCTAssertEqual(
+            names([relay, report("a", at: 1, body: "built", label: "job-1", command: long), chat, report("b", at: 3, body: "built", label: "job-2", command: long)]),
+            ["Testing the relay", "Testing the chat"]
+        )
+        // The same words for both starts: no doubt.
+        XCTAssertEqual(
+            names([bashStep("s1", at: 1, "Testing the relay", long), bashStep("s2", at: 2, "Testing the relay", long), report("a", at: 3, body: "built", label: "job-1", command: long)]),
+            ["Testing the relay"]
+        )
+        // Exact match wins over a rival; without any whole match, the only first-line match wins.
+        let exact = bashStep("s1", at: 1, "Running exact", long)
+        XCTAssertEqual(names([exact, chat, report("a", at: 3, body: "built", label: "job-1", command: long)]), ["Running exact"])
+        let firstLineOnly = bashStep("s1", at: 1, "Running deploy", "cd /work/app-release\n./deploy.sh --prod")
+        XCTAssertEqual(
+            names([firstLineOnly, report("a", at: 2, body: "ok", label: "job-1", command: "cd /work/app-release\\n./other.sh")]),
+            ["Running deploy"]
+        )
+        // Cache re-evaluates when an older page brings a rival, and preserves claimed steps on hit.
+        let cache = JobTimelineStartCache()
+        let firstPass = jobs([chat, report("a", at: 3, body: "built", label: "job-1", command: long)], startCache: cache)
+        XCTAssertEqual(firstPass.map(\.name), ["Testing the chat"])
+        let withOlderRival = jobs([relay, chat, report("a", at: 3, body: "built", label: "job-1", command: long)], startCache: cache)
+        XCTAssertEqual(withOlderRival.map(\.name), ["job-1"])
+        let claimCache = JobTimelineStartCache()
+        let firstJob = jobs([relay, report("a", at: 1, body: "built", label: "job-1", command: long)], startCache: claimCache)
+        XCTAssertEqual(firstJob.map(\.name), ["Testing the relay"])
+        let secondJob = jobs([relay, report("a", at: 1, body: "built", label: "job-1", command: long), chat, report("b", at: 3, body: "built", label: "job-2", command: long)], startCache: claimCache)
+        XCTAssertEqual(secondJob.map(\.name), ["Testing the relay", "Testing the chat"])
     }
 
     // Mirror of desktop test 7
