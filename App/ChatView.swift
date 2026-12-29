@@ -5623,7 +5623,10 @@ private struct ChatRowView: View, Equatable {
                         .foregroundStyle(Palette.textDim)
                         .accessibilityHidden(true)
                 case .ended:
-                    EmptyView()
+                    Image(systemName: "minus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .accessibilityHidden(true)
                 }
                 Text(words.text)
                     .font(Typography.app(14 * textScale))
@@ -5647,6 +5650,8 @@ private struct ChatRowView: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // The press keeps its 44 points; the line itself stands as close as the ones around it.
+        .padding(.vertical, -6)
         .accessibilityLabel(spoken)
         .accessibilityHint("Opens the background job output")
         .accessibilityIdentifier("chat-job")

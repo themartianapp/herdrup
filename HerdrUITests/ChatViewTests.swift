@@ -505,6 +505,8 @@ final class ChatViewTests: XCTestCase {
 
         XCTAssertTrue(app.buttons.matching(identifier: "chat-job")
             .matching(NSPredicate(format: "label BEGINSWITH 'Background job finished'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(identifier: "chat-job")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Background job ended'")).firstMatch.exists)
         let failedJob = app.buttons.matching(identifier: "chat-job")
             .matching(NSPredicate(format: "label BEGINSWITH 'Background job failed'")).firstMatch
         XCTAssertTrue(failedJob.waitForHittable(timeout: 5), app.debugDescription)

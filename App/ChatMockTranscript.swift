@@ -1227,6 +1227,11 @@ final class ChatMockConversation: @unchecked Sendable {
                 "title": "Background job ios-tests (swift test) has completed.",
                 "body": "Resume your work using the result below.\nExecuted 21 tests, with 1 failure\n[took 41.2s]\n[exit code 1]",
             ]),
+            Self.entry("cb1j3", ts + 21_700, [
+                "kind": "note", "source": "async_result",
+                "title": "Background job watch-build (make watch) has completed.",
+                "body": "Resume your work using the result below.\nThe build is up.\n[took 12.4s]",
+            ]),
             Self.entry("cb1p", ts + 22_000, [
                 "kind": "plan",
                 "items": [
