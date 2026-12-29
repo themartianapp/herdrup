@@ -5300,7 +5300,7 @@ struct TerminalHomeView: View {
     private var terminalsSection: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
                     terminalsCollapsed.toggle()
                 }
             } label: {
@@ -5366,7 +5366,7 @@ struct TerminalHomeView: View {
         AnyView(VStack(alignment: .leading, spacing: 0) {
             // #352: a plain list row ("Archived  1 ›") at the end of the roster, not a header.
             disclosureRow("Archived", count: fullList.archived.count, open: !archivedCollapsed) {
-                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
                     archivedCollapsed.toggle()
                 }
             }
@@ -5530,7 +5530,7 @@ struct TerminalHomeView: View {
                               backgroundWorkAgents: backgroundWorkSupported ? section.backgroundWorkAgentCount : 0,
                               open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
-                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
                         idleToggled = true
                         if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
                     }
@@ -8306,6 +8306,7 @@ struct TerminalPaneContent: View {
                         .environment(\.openChatFile, openChatFileItem)
                         .environment(\.chatFileSourceProvider, chatFileSourceProvider)
                         .padding(.leading, topicsColumnInset)
+                        .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         .onAppear {
                             topicsModel.connect(inboxChat: chatModel)
                             // A started topic that ended before its first turn (`start_failed`,
@@ -8412,6 +8413,7 @@ struct TerminalPaneContent: View {
                         // gaps between the keycaps and around the card.
                         .background(Palette.groundMachine)
                         .padding(.leading, topicsColumnInset)
+                        .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         }
                     }
             }
