@@ -23,6 +23,7 @@ public struct SyncState: Codable, Equatable, Sendable {
     /// The local copies refused by the account, until the app has merged the account's
     /// answer. A failed pull or a relaunch must not turn them back into new edits.
     var refusedPrompts: [String: SyncPrompt]?
+    var refusedMachines: [String: SyncHost]?
     /// Items edited here while a pull deleted them. Until recreated or removed here, the
     /// tombstone is a base revision for a create, not a deletion still to apply locally.
     var editedAfterRemoval: Set<SyncKey>?
@@ -299,10 +300,16 @@ public actor SyncEngine {
 
     /// Retire the rejected text once the app has merged it, but keep the notice if a
     /// later push, pull or share upload fails. Never store the body of an unvalidated edit.
-    func recordMerge(refused: [String: SyncPrompt]?, editedAfterRemoval: Set<SyncKey>, conflicts: Int) throws {
+    func recordMerge(refused: [String: SyncPrompt]?, refusedMachines: [String: SyncHost]?,
+                     editedAfterRemoval: Set<SyncKey>, conflicts: Int) throws {
         let edits = editedAfterRemoval.isEmpty ? nil : editedAfterRemoval
         let count = conflicts == 0 ? nil : conflicts
-        guard refused != nil || edits != state.editedAfterRemoval || count != state.unreportedConflicts else { return }
+        guard refused != nil || refusedMachines != nil || edits != state.editedAfterRemoval
+                || count != state.unreportedConflicts else { return }
+        if let refusedMachines {
+            let left = state.refusedMachines?.filter { refusedMachines[$0.key] != $0.value } ?? [:]
+            state.refusedMachines = left.isEmpty ? nil : left
+        }
         if let refused {
             let left = state.refusedPrompts?.filter { refused[$0.key] != $0.value } ?? [:]
             state.refusedPrompts = left.isEmpty ? nil : left
@@ -440,8 +447,7 @@ public actor SyncEngine {
                 let changes = remaining
                 do {
                     let result = try await send(changes, epoch: started)
-                    apply(result, of: changes, into: &report)
-                    remaining = []
+                    remaining = try apply(result, of: changes, into: &report)
                 } catch AccountError.refused(400, "invalid_item", let field, let index?, _) where changes.indices.contains(index) {
                     try ensureCurrent(started)
                     // One bad change refuses the whole push: drop it, push the rest again.
@@ -534,7 +540,8 @@ public actor SyncEngine {
         return batch
     }
 
-    private func apply(_ result: SyncPushResult, of changes: [SyncChange], into report: inout SyncReport) {
+    private func apply(_ result: SyncPushResult, of changes: [SyncChange], into report: inout SyncReport) throws -> [SyncChange] {
+        var retry: [SyncChange] = []
         let updatedMs = Int(now().timeIntervalSince1970 * 1000)
         for applied in result.applied {
             guard let change = changes.first(where: { $0.key == applied.key }) else { continue }
@@ -552,6 +559,7 @@ public actor SyncEngine {
             } else {
                 store(SyncItem(key: applied.key, rev: applied.rev, updatedMs: updatedMs, body: change.body), force: false)
             }
+            state.editedAfterRemoval?.remove(change.key)
             dropPending(change)
         }
         for conflict in result.conflicts {
@@ -560,19 +568,35 @@ public actor SyncEngine {
                 store(server, force: true)
             } else {
                 state.items.removeAll { $0.key == conflict.key }
+                // A pruned tombstone has no revision. Retry this restore once as a
+                // create, never as an unconditional write over a concurrent recreation.
+                if state.editedAfterRemoval?.contains(change.key) == true,
+                   let base = change.baseRev, base > 0, let body = change.body,
+                   let index = state.pending.firstIndex(of: change) {
+                    let create = try SyncChange.upsert(change.key, body, baseRev: 0)
+                    state.pending[index] = create
+                    retry.append(create)
+                    continue
+                }
             }
+            state.editedAfterRemoval?.remove(change.key)
             dropPending(change)
             // If an earlier unanswered push landed first, the pull settles that
             // send. It isn't a competing edit.
             if let server = conflict.server, state.itemSends?.contains(where: {
                 $0.change.key == change.key && $0.mayHaveWritten(server)
             }) == true { continue }
-            if case .prompt(let prompt)? = change.body {
+            if case .host(let host)? = change.body {
+                if state.refusedMachines == nil { state.refusedMachines = [:] }
+                state.refusedMachines?[change.key.id] = host
+            } else if case .prompt(let prompt)? = change.body {
                 if state.refusedPrompts == nil { state.refusedPrompts = [:] }
                 state.refusedPrompts?[change.key.id] = prompt
             }
             report.conflicts.append(SyncConflict(local: change, server: conflict.server))
         }
+        if state.editedAfterRemoval?.isEmpty == true { state.editedAfterRemoval = nil }
+        return retry
     }
 
     /// Unqueues `change`, unless it was replaced by a newer edit while its push ran.
