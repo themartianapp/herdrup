@@ -387,6 +387,40 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(missing, [])
     }
 
+    /// A finger rarely meets the middle of the button, stays a moment and slips a little: the
+    /// whole button answers all of it. Taps at the exact middle passed while the owner's did not.
+    func testRightToolbarButtonAnswersAFingerAnywhereOnIt() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
+        let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
+        let panel = element(app, "chat-tools-panel")
+        let button = app.buttons["chat-tools-toggle"].firstMatch
+        XCTAssertTrue(button.waitForHittable(timeout: 10), app.debugDescription)
+        var unanswered: [String] = []
+        let places: [(String, CGVector)] = [
+            ("middle", CGVector(dx: 0.5, dy: 0.5)), ("left", CGVector(dx: 0.12, dy: 0.5)),
+            ("right", CGVector(dx: 0.88, dy: 0.5)), ("top", CGVector(dx: 0.5, dy: 0.12)),
+            ("bottom", CGVector(dx: 0.5, dy: 0.88)),
+        ]
+        for (place, offset) in places {
+            let point = button.coordinate(withNormalizedOffset: offset)
+            let presses: [(String, () -> Void)] = [
+                ("tap", { point.tap() }),
+                ("press of 0.3 s", { point.press(forDuration: 0.3) }),
+                ("press that slips", {
+                    point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 3, dy: 3)))
+                }),
+            ]
+            for (kind, press) in presses {
+                press()
+                guard poll(3, every: 0.2, { panel.exists }) else { unanswered.append("\(place), \(kind)"); continue }
+                app.buttons["chat-tools-close"].firstMatch.tap()
+                XCTAssertTrue(panel.gone(within: 5), "\(place), \(kind): the panel closes")
+            }
+        }
+        record(app, "Right toolbar button - after every press", fullScreen: true)
+        XCTAssertEqual(unanswered, [])
+    }
+
     func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
         let wide = UIDevice.current.userInterfaceIdiom == .pad
         if wide {
