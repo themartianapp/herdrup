@@ -388,9 +388,14 @@ enum ChatUXSmoke {
         "ux-gram-html": (htmlDocument, "text/html", htmlPreviewData),
         "ux-gram-audio": ("Audio/Sample.mp3", "audio/mpeg", smokeMP3Data),
         "ux-gram-chart": ("Metrics/Latency.png", "image/png", smokePNGData),
+        "ux-gram-webm": (webmName, "video/webm", webmData),
         "ux-gram-other-agent": ("OtherAgent.md", "text/markdown", Data("Other agent file".utf8)),
         "ux-gram-other-host": ("RemoteHost.md", "text/markdown", Data("Remote host file".utf8)),
     ]
+
+    private static let webmName = "Videos/Demo.webm"
+    /// A WebM file's header (EBML with doc type "webm"), which no iPhone can play.
+    private static let webmData = Data([0x1A, 0x45, 0xDF, 0xA3, 0x87, 0x42, 0x82, 0x84]) + Data("webm".utf8)
 
     private static func gramToolsReply(method: String?, id: String, params: [String: Any]) async -> String? {
         let includeLargeMedia = UITestConfig.environment["HERDR_CHAT_UX_LARGE_MEDIA"] == "1"
@@ -564,6 +569,22 @@ enum ChatUXSmoke {
                             "size": largeVideoSize,
                             "mime": "video/mp4",
                             "sha256": "ux-large-video-sha256",
+                        ],
+                    ], at: 0)
+                }
+                if UITestConfig.environment["HERDR_CHAT_UX_WEBM"] == "1" {
+                    messages.insert([
+                        "id": "ux-gram-webm",
+                        "direction": "agent_to_owner",
+                        "from": "herdr-app",
+                        "text": "Demo video as WebM",
+                        "created_unix_ms": timestamp + 1_000,
+                        "read_by_owner": true,
+                        "file": [
+                            "name": webmName,
+                            "size": webmData.count,
+                            "mime": "video/webm",
+                            "sha256": "ux-webm-sha256",
                         ],
                     ], at: 0)
                 }

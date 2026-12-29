@@ -420,5 +420,8 @@ struct DesktopReferenceProbe: UIViewRepresentable {
 enum MockClock {
     static let pinned: Date? = UITestConfig.environment["HERDR_MOCK_NOW"]
         .flatMap { ISO8601DateFormatter().date(from: $0) }
+    /// Seconds the clock behind the day labels runs ahead: an in-app test's midnight. The mock
+    /// conversations keep the real date.
+    nonisolated(unsafe) static var ahead: TimeInterval = 0
 }
 #endif

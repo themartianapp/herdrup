@@ -242,7 +242,8 @@ with no failed test. On macserve `HerdrFontTests` therefore runs in the
 `font` shard only (`mac-evidence/full/font`, required on main); the local `ui-shard.sh` still
 runs it with `iphone-terminal`.
 
-`in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests that run inside the app and send
+`in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests, and a few tests that need the
+app's insides ("No UI original" in their comment), that run inside the app and send
 touches and keys with [Hammer](../Vendor/Hammer/VENDORED.md), in about half the test time. Its
 check is not required to merge. The originals keep running until `in-app` has had 20 clean full
 runs. On a pull request, Scope warns if an original test method changes but its in-app copy
