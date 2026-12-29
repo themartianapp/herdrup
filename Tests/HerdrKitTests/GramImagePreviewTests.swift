@@ -19,6 +19,19 @@ final class GramImagePreviewTests: XCTestCase {
                        "a file that is not an image is never fetched unasked")
     }
 
+    func testAPictureIsFetchedAgainAfterADropButNotAfterARefusal() {
+        let drop = TransportError.closedBeforeResponse
+        XCTAssertEqual((0..<6).map { GramImagePreview.prefetchRetryDelay(after: drop, retries: $0) },
+                       [2, 4, 8, 15, 30, 30].map { Duration.seconds($0) })
+
+        XCTAssertNil(GramImagePreview.prefetchRetryDelay(after: APIError(code: "not_found", message: ""), retries: 0),
+                     "the host has no such file")
+        XCTAssertNil(GramImagePreview.prefetchRetryDelay(after: GramError.invalidFileData, retries: 0),
+                     "the file is no picture")
+        XCTAssertNil(GramImagePreview.prefetchRetryDelay(after: CocoaError(.fileWriteOutOfSpace), retries: 0),
+                     "this device is full")
+    }
+
     func testSlotsAdmitTheLimitThenQueueInOrder() async throws {
         let slots = AsyncSlots(limit: 2)
         try await slots.acquire()

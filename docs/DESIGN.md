@@ -242,7 +242,8 @@ with no failed test. On macserve `HerdrFontTests` therefore runs in the
 `font` shard only (`mac-evidence/full/font`, required on main); the local `ui-shard.sh` still
 runs it with `iphone-terminal`.
 
-`in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests that run inside the app and send
+`in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests, and a few tests that need the
+app's insides ("No UI original" in their comment), that run inside the app and send
 touches and keys with [Hammer](../Vendor/Hammer/VENDORED.md), in about half the test time. Its
 check is not required to merge. The originals keep running until `in-app` has had 20 clean full
 runs. On a pull request, Scope warns if an original test method changes but its in-app copy
@@ -322,7 +323,10 @@ runner. `step --split` replaces a red train with its two halves until one pull r
 merged. `ready PR SHA --withdraw` on a member stops the train. `main_ahead` in the answer of `step` is
 how many commits main gained since the train was built; the full run did not include those. The
 train may land on them only when they change no file it changes, and neither side changes the
-project file, a package manifest or CI; otherwise close it and build it again. If main's own build goes red
+project file, a package manifest or CI; otherwise close it and build it again. One exception: a
+train changing `.macserve.json` alone or with Swift sources in build directories may land over
+unrelated changes outside the app build, such as the relay or docs. Project files, package
+manifests, scripts and workflows still require a fresh run. If main's own build goes red
 after a landing, suspect the train first: separate files can still break each other.
 Pull requests at review level 3, version bumps and CI changes ride alone.
 

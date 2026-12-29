@@ -524,6 +524,32 @@ final class ChatUXSmokeTests: XCTestCase {
                       "Large streamed video should start playing once downloaded")
     }
 
+    /// A video this device cannot play says so and can be shared, instead of a player that
+    /// stays at 0:00.
+    func testChatToolsSaysAVideoCannotBePlayed() {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: [
+            "HERDR_CHAT_UX_TOOLS": "1",
+            "HERDR_CHAT_UX_STATIC": "1",
+            "HERDR_CHAT_UX_WEBM": "1",
+        ])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
+        app.buttons["chat-tools-toggle"].tap()
+        openSidePanelTool("files", in: app)
+
+        let video = app.buttons["Videos/Demo.webm"].firstMatch
+        XCTAssertTrue(video.exists(within: 8), app.debugDescription)
+        video.tap()
+
+        XCTAssertTrue(element(app, "preview-media-unplayable").exists(within: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["preview-media-play-pause"].firstMatch.exists, "no player for a file that cannot play")
+        XCTAssertTrue(app.buttons["preview-media-share"].firstMatch.isHittableOnScreen, app.debugDescription)
+        record(app, "Chat tools - video that cannot be played", fullScreen: true)
+    }
+
     func testChatToolsSlidePreservesTheSelectedTabAndDraft() {
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
         let toggle = app.buttons["chat-tools-toggle"]

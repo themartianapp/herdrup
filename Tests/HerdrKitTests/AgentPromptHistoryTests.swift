@@ -1063,39 +1063,56 @@ final class AgentPromptHistoryTests: XCTestCase {
         // Undisturbed: the fetch restores its anchor.
         let quiet = coord.beginOlderFetch()
         XCTAssertTrue(coord.hasOlderFetchAnchor)
-        XCTAssertEqual(coord.olderPageLanded(quiet, added: true, topSentinelVisible: false), .restoreAnchor)
+        XCTAssertEqual(coord.olderPageLanded(quiet, page: .rows, topSentinelVisible: false), .restoreAnchor)
         XCTAssertFalse(coord.hasOlderFetchAnchor)
 
         // The reader moved away while it loaded: merge only, never the old anchor.
         let away = coord.beginOlderFetch()
         coord.readerInput(hadSettledJump: false)
         XCTAssertFalse(coord.hasOlderFetchAnchor)
-        XCTAssertEqual(coord.olderPageLanded(away, added: true, topSentinelVisible: false), .mergeOnly)
+        XCTAssertEqual(coord.olderPageLanded(away, page: .rows, topSentinelVisible: false), .mergeOnly)
 
         // The reader moved but is at the top again: draw the page from the CURRENT top row.
         let back = coord.beginOlderFetch()
         coord.readerInput(hadSettledJump: false)
-        XCTAssertEqual(coord.olderPageLanded(back, added: true, topSentinelVisible: true), .revealFromCurrentTop)
+        XCTAssertEqual(coord.olderPageLanded(back, page: .rows, topSentinelVisible: true), .revealFromCurrentTop)
 
         // A fetch started by a jump the reader then took over: same rule.
         let jump = coord.beginJump(to: "u1")
         let jumpFetch = coord.beginOlderFetch()
         XCTAssertEqual(jumpFetch.generation, jump)
         coord.readerInput(hadSettledJump: false)
-        XCTAssertEqual(coord.olderPageLanded(jumpFetch, added: true, topSentinelVisible: false), .mergeOnly)
+        XCTAssertEqual(coord.olderPageLanded(jumpFetch, page: .rows, topSentinelVisible: false), .mergeOnly)
 
         // A superseded fetch never restores; a page that added nothing never moves anything.
         let first = coord.beginOlderFetch()
         let second = coord.beginOlderFetch()
-        XCTAssertEqual(coord.olderPageLanded(first, added: true, topSentinelVisible: false), .mergeOnly)
+        XCTAssertEqual(coord.olderPageLanded(first, page: .rows, topSentinelVisible: false), .mergeOnly)
         XCTAssertTrue(coord.hasOlderFetchAnchor, "the newer fetch keeps its anchor")
-        XCTAssertEqual(coord.olderPageLanded(second, added: false, topSentinelVisible: true), .mergeOnly)
+        XCTAssertEqual(coord.olderPageLanded(second, page: .nothing, topSentinelVisible: true), .mergeOnly)
         XCTAssertFalse(coord.hasOlderFetchAnchor)
 
         // Jump to latest / Find / pane switch (`cancel`) retire it too.
         let cancelled = coord.beginOlderFetch()
         coord.cancel()
-        XCTAssertEqual(coord.olderPageLanded(cancelled, added: true, topSentinelVisible: false), .mergeOnly)
+        XCTAssertEqual(coord.olderPageLanded(cancelled, page: .rows, topSentinelVisible: false), .mergeOnly)
+    }
+
+    /// A page that only made the top step group longer draws no row, so the top sentinel never
+    /// fires again: while it is on screen the next page is fetched, whoever owned this one.
+    func testAPageOfStepsOnlyFetchesTheNextWhileTheTopIsOnScreen() {
+        var coord = ChatPromptJumpCoordinator()
+        let first = coord.beginOlderFetch()
+        XCTAssertEqual(coord.olderPageLanded(first, page: .entriesOnly, topSentinelVisible: true), .fetchNext)
+        XCTAssertFalse(coord.hasOlderFetchAnchor)
+        XCTAssertFalse(coord.hasQueuedAnchorRestore, "nothing was drawn, so nothing scrolls back")
+
+        let touched = coord.beginOlderFetch()
+        coord.readerInput(hadSettledJump: false)
+        XCTAssertEqual(coord.olderPageLanded(touched, page: .entriesOnly, topSentinelVisible: true), .fetchNext)
+
+        let away = coord.beginOlderFetch()
+        XCTAssertEqual(coord.olderPageLanded(away, page: .entriesOnly, topSentinelVisible: false), .mergeOnly)
     }
 
     /// Regression (post-merge review of #1254): a landed page queues its anchor restore and
@@ -1107,7 +1124,7 @@ final class AgentPromptHistoryTests: XCTestCase {
 
         // A page landed and queued its restore; the reader drags before it scrolls.
         let ticket = coord.beginOlderFetch()
-        XCTAssertEqual(coord.olderPageLanded(ticket, added: true, topSentinelVisible: false), .restoreAnchor)
+        XCTAssertEqual(coord.olderPageLanded(ticket, page: .rows, topSentinelVisible: false), .restoreAnchor)
         XCTAssertTrue(coord.hasQueuedAnchorRestore)
         let queued = coord.generation
         coord.readerInput(hadSettledJump: false)
@@ -1117,7 +1134,7 @@ final class AgentPromptHistoryTests: XCTestCase {
         // Once that restore has scrolled, the reader's own scrolling leaves the generation alone,
         // so a reveal the reader triggers at the top keeps its anchor.
         let settled = coord.beginOlderFetch()
-        XCTAssertEqual(coord.olderPageLanded(settled, added: true, topSentinelVisible: false), .restoreAnchor)
+        XCTAssertEqual(coord.olderPageLanded(settled, page: .rows, topSentinelVisible: false), .restoreAnchor)
         coord.anchorRestoreSettled(generation: coord.generation)
         let afterScroll = coord.generation
         coord.readerInput(hadSettledJump: false)
@@ -1307,7 +1324,7 @@ final class AgentPromptHistoryTests: XCTestCase {
                 }
                 let topVisible = (next() % 2 == 0)
                 let added = (next() % 2 == 0)
-                XCTAssertEqual(coord.olderPageLanded(ticket, added: added, topSentinelVisible: topVisible),
+                XCTAssertEqual(coord.olderPageLanded(ticket, page: added ? .rows : .nothing, topSentinelVisible: topVisible),
                                added && topVisible ? .revealFromCurrentTop : .mergeOnly)
                 let finding = (next() % 3 == 0)
                 let pending = (next() % 7 == 0)
