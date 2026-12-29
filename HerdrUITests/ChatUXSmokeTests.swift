@@ -493,6 +493,40 @@ final class ChatUXSmokeTests: XCTestCase {
             XCTAssertFalse(poll(2, every: 0.1) { playPause.label == "Pause" },
                            "Paused media started playing again after switching tabs")
         }
+
+        // Landscape docks the panel on both devices. Full size covers the chat and its header.
+        openSidePanelTool("files", in: app)
+        if !wide {
+            rotated = true
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        let device = wide ? "iPad" : "iPhone"
+        let chat = element(app, "chat-view")
+        let divider = element(app, "chat-tools-resize")
+        let refresh = app.buttons["terminal-refresh"].firstMatch
+        let sizeToggle = app.buttons["side-panel-fullsize"].firstMatch
+        let file = app.buttons["Reports/Release.md"].firstMatch
+        XCTAssertTrue(divider.exists(within: 10), "landscape docks the panel: \(app.debugDescription)")
+        XCTAssertTrue(file.exists(within: 8), app.debugDescription)
+        XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
+        XCTAssertEqual(sizeToggle.label, "Full size")
+        panel.waitForSettledFrame()
+        let docked = panel.frame
+        XCTAssertLessThanOrEqual(chat.frame.maxX, docked.minX + 1, "the docked panel must sit beside the chat")
+        record(app, "Chat tools - \(device) landscape docked panel", fullScreen: true)
+
+        sizeToggle.tap()
+        XCTAssertTrue(divider.gone(within: 5), "the full-size panel has no divider: \(app.debugDescription)")
+        XCTAssertTrue(refresh.gone(within: 5), "the full-size panel covers the chat header: \(app.debugDescription)")
+        XCTAssertTrue(poll(5, every: 0.1) { sizeToggle.label == "Exit full size" }, app.debugDescription)
+        panel.waitForSettledFrame()
+        // The chat beside the docked panel is at least 280 pt wide, and full size takes that width.
+        XCTAssertGreaterThan(panel.frame.width, docked.width + 200, "the panel did not take the chat's width")
+        XCTAssertTrue(file.exists(within: 5), "expanding lost the open tool: \(app.debugDescription)")
+        record(app, "Chat tools - \(device) landscape full-size panel", fullScreen: true)
+
+        sizeToggle.tap()
+        XCTAssertTrue(divider.exists(within: 5), "the panel did not shrink: \(app.debugDescription)")
     }
 
     func testChatToolsLargeVideoShowsProgressThenPlays() {
