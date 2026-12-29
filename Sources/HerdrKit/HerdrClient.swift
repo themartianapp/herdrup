@@ -72,6 +72,12 @@ public actor HerdrClient {
         transport.actsAsGuest
     }
 
+    /// True when this client is backed by the offline `DemoTransport`. Nothing done in the
+    /// demo is recorded as a first-steps analytics event.
+    public nonisolated var isDemo: Bool {
+        transport is DemoTransport
+    }
+
     public init(transport: HerdrTransport, contentCache: ContentCacheScope? = nil) {
         self.transport = transport
         self.inputSource = transport.actsAsGuest ? nil : Self.appInputSource

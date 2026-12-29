@@ -328,7 +328,7 @@ public struct AccountShareSync {
         for key in plan.delete {
             if try await stage(key, nil, into: &summary) { staged = true }
         }
-        if staged { summary.absorb(try await engine.sync()) }
+        if staged { summary.absorb(try await engine.pushShares()) }
 
         // What changed here while the run waited (a share left, one added) is in the ledger
         // and the store now: read both again.

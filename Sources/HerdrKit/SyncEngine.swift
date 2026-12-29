@@ -20,6 +20,9 @@ public struct SyncState: Codable, Equatable, Sendable {
     public var landedMachines: [String: Int]?
     /// The same for the prompts. Nil as `itemSends`.
     public var landedPrompts: [String: LandedPrompt]?
+    /// The local copies refused by the account, until the app has merged the account's
+    /// answer. A failed pull or a relaunch must not turn them back into new edits.
+    var refusedPrompts: [String: SyncPrompt]?
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -31,8 +34,6 @@ public struct SyncState: Codable, Equatable, Sendable {
 /// A prompt's copy on the account that a send without an answer turned out to have written.
 public struct LandedPrompt: Codable, Equatable, Sendable {
     public let rev: Int
-    /// The prompt's order on the account before that write, which put an older one back.
-    public let order: Double?
 }
 
 /// One send of a setting, machine or prompt, kept from before its request goes out until it is known
@@ -176,8 +177,8 @@ public struct SyncRejection: Equatable, Sendable {
 ///
 /// - **Order.** The service orders writes: each takes the account's next revision, and the last
 ///   write to reach it wins, per item. Settings are one item per key, so two devices changing
-///   different settings don't clobber each other. A local edit stays queued (and wins here)
-///   until its push lands, since it will be the later write.
+///   different settings don't clobber each other. A queued edit wins here until it lands,
+///   except that prompt creates and edits use `baseRev`: on conflict the account's copy wins.
 /// - **Push.** `stage` queues a change, which `SyncChange` has already checked against the
 ///   service's schema and `SyncSecretScan`. `sync` pushes the queue (≤ 100 changes and 256 KB a
 ///   push), then pulls. A change with `baseRev` that the service refuses comes back in
@@ -205,7 +206,7 @@ public actor SyncEngine {
     private let store: SyncStateStore
     private let now: @Sendable () -> Date
     private var state: SyncState
-    private var running: Task<SyncReport, Error>?
+    private var running: (task: Task<SyncReport, Error>, sharesOnly: Bool)?
     /// Bumped by `clear()`. A run started under another epoch belongs to a session that has
     /// ended: after every await it checks this, and drops its results without touching
     /// `state` or the store, so a sign-out mid-sync can't write the old account's copy back.
@@ -220,7 +221,7 @@ public actor SyncEngine {
     /// The service's clock in its last answer, and when that arrived.
     private var serviceClock: (nowMs: Int, readAt: ContinuousClock.Instant)?
     /// The settings in the push that is out now.
-    private var sending: Set<SyncKey> = []
+    private var sending: Set<String> = []
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.session = session
@@ -274,17 +275,28 @@ public actor SyncEngine {
     /// `SyncState.agreedSettings` without the settings in a push that is still out: a refusal
     /// would put those back.
     public func settledAgreedSettings() -> [String: AgreedSetting] {
-        (state.agreedSettings ?? [:]).filter { !sending.contains(.setting($0.key)) }
+        (state.agreedSettings ?? [:]).filter { !sending.contains($0.key) }
     }
 
     /// The machines whose copy on the account is still the one in `SyncState.landedMachines`.
     public func landedMachines() -> Set<String> {
-        Set((state.landedMachines ?? [:]).filter { serverRev(SyncKey(.hosts, $0.key)) == $0.value }.keys)
+        Set(currentMachineLandings().keys)
+    }
+
+    private func currentMachineLandings() -> [String: Int] {
+        (state.landedMachines ?? [:]).filter { serverRev(SyncKey(.hosts, $0.key)) == $0.value }
     }
 
     /// The prompts whose copy on the account is still the one in `SyncState.landedPrompts`.
     public func landedPrompts() -> [String: LandedPrompt] {
         (state.landedPrompts ?? [:]).filter { serverRev(SyncKey(.prompts, $0.key)) == $0.value.rev }
+    }
+
+    /// Acknowledge only refusals the app saw when it wrote its local store.
+    func forgetRefusedPrompts(_ taken: [String: SyncPrompt]) throws {
+        let left = state.refusedPrompts?.filter { taken[$0.key] != $0.value } ?? [:]
+        state.refusedPrompts = left.isEmpty ? nil : left
+        try store.saveSyncState(state)
     }
 
     /// Drops `taken` from `SyncState.agreedSettings`, once the caller has it in its baseline.
@@ -299,7 +311,7 @@ public actor SyncEngine {
     /// full pull from 0.
     public func clear() throws {
         epoch += 1
-        running?.cancel()
+        running?.task.cancel()
         running = nil
         state = SyncState()
         try store.deleteSyncState()
@@ -314,11 +326,26 @@ public actor SyncEngine {
     /// Pushes the queue, then pulls. Concurrent calls share one run. A run that `clear()`
     /// ended throws `CancellationError`.
     public func sync() async throws -> SyncReport {
-        if let running { return try await running.value }
+        try await sync(sharesOnly: false)
+    }
+
+    /// The app has already merged its local stores. A share upload must not pull the other
+    /// collections past that merge, or send edits that the app has not reconciled yet.
+    func pushShares() async throws -> SyncReport {
+        try await sync(sharesOnly: true)
+    }
+
+    private func sync(sharesOnly: Bool) async throws -> SyncReport {
         let started = epoch
-        let task = Task { try await self.run(epoch: started) }
-        running = task
-        defer { if running == task { running = nil } }
+        while let active = running {
+            let report = try await active.task.value
+            try ensureCurrent(started)
+            if active.sharesOnly == sharesOnly { return report }
+            if running?.task == active.task { running = nil }
+        }
+        let task = Task { try await self.run(epoch: started, sharesOnly: sharesOnly) }
+        running = (task, sharesOnly)
+        defer { if running?.task == task { running = nil } }
         return try await task.value
     }
 
@@ -327,10 +354,17 @@ public actor SyncEngine {
         guard epoch == started else { throw CancellationError() }
     }
 
-    private func run(epoch started: Int) async throws -> SyncReport {
-        let before = effective()
+    private func run(epoch started: Int, sharesOnly: Bool) async throws -> SyncReport {
+        try ensureCurrent(started)
         var report = SyncReport()
-        try await push(into: &report, epoch: started)
+        if sharesOnly {
+            try await push(into: &report, epoch: started, sharesOnly: true)
+            try ensureCurrent(started)
+            try store.saveSyncState(state)
+            return report
+        }
+        let before = effective()
+        try await push(into: &report, epoch: started, sharesOnly: false)
         try await pull(into: &report, epoch: started)
         try ensureCurrent(started)
         try store.saveSyncState(state)
@@ -345,10 +379,11 @@ public actor SyncEngine {
 
     // MARK: Push
 
-    private func push(into report: inout SyncReport, epoch started: Int) async throws {
+    private func push(into report: inout SyncReport, epoch started: Int, sharesOnly: Bool) async throws {
         // The queue boundary: a change from a stored state was never checked by `stage`.
         var eligible: [SyncChange] = []
         for change in state.pending {
+            if sharesOnly && change.key.collection != .shares { continue }
             if change.key.collection == .settings,
                Self.optInSettingKeys.contains(change.key.id),
                !enabledOptInSettingKeys.contains(change.key.id) {
@@ -416,17 +451,17 @@ public actor SyncEngine {
             ItemSend(id: UUID(), change: $0, baseRev: serverRev($0.key), notAfter: notAfter,
                      agreedBefore: $0.key.collection == .settings ? state.agreedSettings?[$0.key.id] : nil)
         }
+        defer { sending = [] }
         if !sends.isEmpty {
             var journaled = state
             journaled.itemSends = (state.itemSends ?? []) + sends
             for send in sends where send.change.key.collection == .settings {
+                sending.insert(send.change.key.id)
                 journaled.setAgreed(send.change.key.id, AgreedSetting(value: nil))
             }
             try store.saveSyncState(journaled)
             state = journaled
         }
-        sending = Set(sends.map(\.change.key))
-        defer { sending = [] }
         let client = session.client
         do {
             let result = try await session.authorized {
@@ -506,14 +541,14 @@ public actor SyncEngine {
                 state.items.removeAll { $0.key == conflict.key }
             }
             dropPending(change)
-            // A lost response can turn a retry into a revision conflict. There is
-            // no competing edit to report if the value is already there or if the
-            // preceding unanswered push landed first. The pull settles that send.
-            if change.key.collection == .prompts, let server = conflict.server,
-               server.body == change.body || state.itemSends?.contains(where: {
-                   $0.change.key == change.key && $0.mayHaveWritten(server)
-               }) == true {
-                continue
+            // If an earlier unanswered push landed first, the pull settles that
+            // send. It isn't a competing edit.
+            if let server = conflict.server, state.itemSends?.contains(where: {
+                $0.change.key == change.key && $0.mayHaveWritten(server)
+            }) == true { continue }
+            if case .prompt(let prompt)? = change.body {
+                if state.refusedPrompts == nil { state.refusedPrompts = [:] }
+                state.refusedPrompts?[change.key.id] = prompt
             }
             report.conflicts.append(SyncConflict(local: change, server: conflict.server))
         }
@@ -530,9 +565,19 @@ public actor SyncEngine {
         serviceClock = nowMs.map { ($0, .now) }
     }
 
-    /// Ends the sends that the account's copy, complete up to `nowMs`, decides. `before` is that
-    /// copy as it was until this pull.
-    private func settleSends(asOf nowMs: Int?, before: [SyncItem]) {
+    /// Ends the sends that the account's copy, complete up to `nowMs`, decides.
+    private func settleSends(asOf nowMs: Int?) {
+        // Pulls without outstanding sends can also supersede or delete a landed item.
+        defer {
+            if state.landedMachines != nil {
+                let current = currentMachineLandings()
+                state.landedMachines = current.isEmpty ? nil : current
+            }
+            if state.landedPrompts != nil {
+                let current = landedPrompts()
+                state.landedPrompts = current.isEmpty ? nil : current
+            }
+        }
         guard var sends = state.itemSends else { return }
         for key in Set(sends.map(\.change.key)) {
             guard let item = state.items.first(where: { $0.key == key }) else { continue }
@@ -542,15 +587,9 @@ public actor SyncEngine {
                 switch item.body {
                 case .setting(let value)?:
                     state.setAgreed(key.id, AgreedSetting(value: value))
-                case .prompt(let written)?:
-                    var order = written.order
-                    if let old = before.first(where: { $0.key == key }), case .prompt(let prompt)? = old.body {
-                        // The old copy can be such a write itself, its order not put right yet.
-                        let landed = state.landedPrompts?[key.id]
-                        order = landed?.rev == old.rev ? landed?.order : prompt.order
-                    }
-                    state.landedPrompts = (state.landedPrompts ?? [:])
-                        .merging([key.id: LandedPrompt(rev: item.rev, order: order)]) { $1 }
+                case .prompt?:
+                    if state.landedPrompts == nil { state.landedPrompts = [:] }
+                    state.landedPrompts?[key.id] = LandedPrompt(rev: item.rev)
                 default:
                     state.landedMachines = (state.landedMachines ?? [:]).merging([key.id: item.rev]) { $1 }
                 }
@@ -577,7 +616,6 @@ public actor SyncEngine {
             do {
                 let (items, rev, nowMs) = try await pullPages(since: since)
                 try ensureCurrent(started)
-                let before = state.items
                 if since == 0 {
                     // A full pull replaces this device's copy (DESIGN §5.5): what it doesn't
                     // list is gone, including deletes whose tombstones were pruned meanwhile.
@@ -586,7 +624,7 @@ public actor SyncEngine {
                 }
                 for item in items { store(item, force: false) }
                 state.since = rev
-                settleSends(asOf: nowMs, before: before)
+                settleSends(asOf: nowMs)
                 return
             } catch AccountError.refused(410, "reset_required", _, _, _) where resets < Self.maxResets {
                 try ensureCurrent(started)

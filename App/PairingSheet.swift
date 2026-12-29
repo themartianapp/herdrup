@@ -49,11 +49,15 @@ final class PairingRouter: ObservableObject {
     }
 
     /// Opens the scanner.
-    func scan() { pending = PendingPairing(payload: nil) }
+    func scan() {
+        UsagePingLaunch.firstStep(.connectTried)
+        pending = PendingPairing(payload: nil)
+    }
 
     /// Reads `text` (a link or the raw JSON) and shows its confirmation, or says why not.
     /// Never connects: that takes the Connect on the confirmation.
     func open(_ text: String) {
+        UsagePingLaunch.firstStep(.connectTried)
         do {
             pending = PendingPairing(payload: try Pairing.parse(code: text))
             failure = nil
@@ -399,8 +403,12 @@ struct PairingSheet: View {
                     payload: payload, deviceLabel: label)
                 phase = .paired(nickname)
             } catch let failure as PairingCoordinator.Failure {
+                UsagePingLaunch.firstStep(.connectFailed(FirstSteps.FailureReason(error: failure)))
                 phase = .failed(failure.userFacingMessage)
             } catch {
+                if !(error is CancellationError) {
+                    UsagePingLaunch.firstStep(.connectFailed(FirstSteps.FailureReason(error: error)))
+                }
                 phase = .failed(error.localizedDescription)
             }
         }
