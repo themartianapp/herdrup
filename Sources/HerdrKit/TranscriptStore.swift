@@ -58,6 +58,7 @@ public enum TranscriptItem: Identifiable, Sendable, Equatable {
     case work(TranscriptWork)
     case reply(id: String, text: String, final: Bool)
     case note(id: String, tsMs: UInt64, TranscriptNote)
+    case job(JobTimelineRow)
     case plan(id: String, [TranscriptPlanItem])
     /// `pending` is set while this is the agent's open question (`pending_ask`).
     case ask(id: String, TranscriptAsk, pending: TranscriptPendingAsk?)
@@ -72,6 +73,7 @@ public enum TranscriptItem: Identifiable, Sendable, Equatable {
     public var id: String {
         switch self {
         case .work(let work): return work.id
+        case .job(let job): return job.id
         case .reply(let id, _, _), .note(let id, _, _), .plan(let id, _), .ask(let id, _, _),
              .turnFailed(let id, _, _), .summary(let id, _, _, _), .topicSuggestion(let id, _), .relay(let id, _):
             return id
@@ -137,8 +139,10 @@ public enum TranscriptGrouping {
         _ entries: [TranscriptEntry],
         pendingAsk: TranscriptPendingAsk? = nil,
         working: Bool = false,
-        keepWorkIDs: Set<String> = []
+        keepWorkIDs: Set<String> = [],
+        jobStartCache: JobTimelineStartCache = JobTimelineStartCache()
     ) -> [TranscriptTurn] {
+        let jobResult = JobTimeline.timelines(entries: entries, working: working, startCache: jobStartCache)
         var turns: [TranscriptTurn] = []
         var current: TranscriptTurn?
         var openWork: TranscriptWork?
@@ -158,7 +162,7 @@ public enum TranscriptGrouping {
             current?.items.append(item)
         }
 
-        for entry in entries {
+        for entry in jobResult.entries {
             switch entry.kind {
             case .user:
                 closeWork(at: entry.tsMs)
@@ -185,7 +189,11 @@ public enum TranscriptGrouping {
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 append(.reply(id: entry.id, text: text, final: final), entry)
             case .note(let note):
-                append(.note(id: entry.id, tsMs: entry.tsMs, note), entry)
+                if let jobs = jobResult.rows[entry.id] {
+                    for job in jobs { append(.job(job), entry) }
+                } else {
+                    append(.note(id: entry.id, tsMs: entry.tsMs, note), entry)
+                }
             case .plan(let items):
                 current?.items.removeAll { if case .plan = $0 { return true }; return false }
                 append(.plan(id: entry.id, items), entry)
@@ -289,6 +297,7 @@ public final class TranscriptStore {
     /// Only the rows drawn just before a regroup: an id a newer snapshot replaced (a kept page's
     /// `work-1` under a live page that starts at `work-69`) is no row's anymore and must not win.
     private var drawnWorkIDs: Set<String> = []
+    private let jobStartCache = JobTimelineStartCache()
     public private(set) var pendingAsk: TranscriptPendingAsk?
     public private(set) var working: TranscriptWorking?
     public private(set) var compacting: TranscriptCompacting?
@@ -810,7 +819,7 @@ public final class TranscriptStore {
         }
         let pending = pendingAsk.flatMap { localAnswers[$0.id] == nil ? $0 : nil }
         turns = TranscriptGrouping.turns(shown, pendingAsk: pending, working: working != nil,
-                                         keepWorkIDs: drawnWorkIDs)
+                                         keepWorkIDs: drawnWorkIDs, jobStartCache: jobStartCache)
         var drawn = Set<String>()
         for turn in turns {
             for case .work(let work) in turn.items { drawn.insert(work.id) }

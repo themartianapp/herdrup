@@ -897,7 +897,7 @@ final class AgentMessagesTests: XCTestCase {
                 title: "Background job a (…) has completed.",
                 body: "\(lead)exit 0\nexit 1\nOutput: local://1.log"
             ),
-            AgentJobWords(text: "Background job finished", state: .finished)
+            AgentJobWords(text: "Background job finished", ending: "finished", state: .finished)
         )
         // Leading exit N > 0.
         XCTAssertEqual(
@@ -905,7 +905,7 @@ final class AgentMessagesTests: XCTestCase {
                 title: "Background job a (…) has completed.",
                 body: "\(lead)exit 101\nerror\nOutput: proc://a/streams/0"
             ),
-            AgentJobWords(text: "Background job failed", state: .failed)
+            AgentJobWords(text: "Background job failed", ending: "failed", state: .failed)
         )
         // Real omp notice: output, optional [took 1.2s], then [exit code N] on the last line.
         XCTAssertEqual(
@@ -913,14 +913,14 @@ final class AgentMessagesTests: XCTestCase {
                 title: "Background job build-ios (swift test) has completed.",
                 body: "\(lead)Test Suite 'All tests' failed\n[took 1.2s]\n[exit code 1]\n"
             ),
-            AgentJobWords(text: "Background job failed", state: .failed)
+            AgentJobWords(text: "Background job failed", ending: "failed", state: .failed)
         )
         XCTAssertEqual(
             AgentMessages.jobWords(
                 title: "Background job build-ios (swift test) has completed.",
                 body: "\(lead)Test Suite 'All tests' passed\n[took 0.8s]\n[exit code 0]\n"
             ),
-            AgentJobWords(text: "Background job finished", state: .finished)
+            AgentJobWords(text: "Background job finished", ending: "finished", state: .finished)
         )
         // Neither the job's own name nor an output that ends in dots says how it ended.
         XCTAssertEqual(
@@ -928,7 +928,7 @@ final class AgentMessagesTests: XCTestCase {
                 title: "Background job retry-failed (rerun failed tests) has completed.",
                 body: "\(lead)all green, cleaning up…"
             ),
-            AgentJobWords(text: "Background job ended", state: .ended)
+            AgentJobWords(text: "Background job ended", ending: "ended", state: .ended)
         )
         // The endings of real notes, and text that only talks about one.
         let one = "Background job a (x) has completed."
@@ -954,7 +954,7 @@ final class AgentMessagesTests: XCTestCase {
         for item in inText {
             XCTAssertEqual(
                 AgentMessages.jobWords(title: one, body: lead + item.body),
-                AgentJobWords(text: "Background job \(item.text)", state: item.state), item.body)
+                AgentJobWords(text: "Background job \(item.text)", ending: item.text, state: item.state), item.body)
         }
         // The server says how each job ended.
         let told: [(status: String, text: String, state: AgentJobState)] = [
@@ -964,13 +964,13 @@ final class AgentMessagesTests: XCTestCase {
         for item in told {
             XCTAssertEqual(
                 AgentMessages.jobWords(title: one, body: "\(lead)done", statuses: [item.status]),
-                AgentJobWords(text: "Background job \(item.text)", state: item.state), item.status)
+                AgentJobWords(text: "Background job \(item.text)", ending: item.text, state: item.state), item.status)
         }
         XCTAssertEqual(
             AgentMessages.jobWords(
                 title: "2 background jobs have completed.",
                 body: "── Job a (x)\nok\n\n── Job b (y)\nok", statuses: ["cancelled", "failed"]),
-            AgentJobWords(text: "2 background jobs ended, 1 failed, 1 stopped", state: .failed)
+            AgentJobWords(text: "2 background jobs ended, 1 failed, 1 stopped", ending: "ended", state: .failed)
         )
         // A note cut at its end does not claim success; one cut in its middle still says it.
         let long = lead + String(repeating: "x", count: 5000)
@@ -979,14 +979,14 @@ final class AgentMessagesTests: XCTestCase {
                 title: "Background job build-ios (swift test) has completed.",
                 body: "\(long.prefix(3999))…"
             ),
-            AgentJobWords(text: "Background job ended", state: .ended)
+            AgentJobWords(text: "Background job ended", ending: "ended", state: .ended)
         )
         XCTAssertEqual(
             AgentMessages.jobWords(
                 title: "Background job build-ios (swift test) has completed.",
                 body: "\(long.prefix(1999))\n…\n\(long.suffix(1983))\n[exit code 1]"
             ),
-            AgentJobWords(text: "Background job failed", state: .failed)
+            AgentJobWords(text: "Background job failed", ending: "failed", state: .failed)
         )
         // Multiple jobs with leading exit codes.
         XCTAssertEqual(
@@ -994,7 +994,7 @@ final class AgentMessagesTests: XCTestCase {
                 title: "2 background jobs have completed.",
                 body: "── Job a (x)\nexit 0\nok\nOutput: local://1.log\n── Job b (y)\nexit 2\nno\nOutput: local://2.log"
             ),
-            AgentJobWords(text: "2 background jobs finished, 1 failed", state: .failed)
+            AgentJobWords(text: "2 background jobs finished, 1 failed", ending: "finished", state: .failed)
         )
         // Multiple jobs with trailing [took ...] and [exit code N].
         XCTAssertEqual(
@@ -1002,7 +1002,7 @@ final class AgentMessagesTests: XCTestCase {
                 title: "2 background jobs have completed.",
                 body: "── Job a (x)\nall green\n[took 1.1s]\n[exit code 0]\n── Job b (y)\nboom\n[took 2.4s]\n[exit code 2]"
             ),
-            AgentJobWords(text: "2 background jobs finished, 1 failed", state: .failed)
+            AgentJobWords(text: "2 background jobs finished, 1 failed", ending: "finished", state: .failed)
         )
         // Multiple jobs truncated with no failure seen -> ended.
         XCTAssertEqual(
@@ -1010,7 +1010,7 @@ final class AgentMessagesTests: XCTestCase {
                 title: "2 background jobs have completed.",
                 body: "── Job a (x)\nall green\n[exit code 0]\n── Job b (y)\n\(long.prefix(3950))…"
             ),
-            AgentJobWords(text: "2 background jobs ended", state: .ended)
+            AgentJobWords(text: "2 background jobs ended", ending: "ended", state: .ended)
         )
         // A job whose whole part was cut out is not known to be fine.
         XCTAssertEqual(
@@ -1018,7 +1018,7 @@ final class AgentMessagesTests: XCTestCase {
                 title: "3 background jobs have completed.",
                 body: "── Job a (x)\nexit 0\n…\n── Job c (z)\nexit 1\nOutput: local://3.log"
             ),
-            AgentJobWords(text: "3 background jobs ended, 1 failed", state: .failed)
+            AgentJobWords(text: "3 background jobs ended, 1 failed", ending: "ended", state: .failed)
         )
     }
 
