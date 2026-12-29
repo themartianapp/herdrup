@@ -231,13 +231,13 @@ public struct AccountClient: Sendable {
     /// the request never had a connection. The service writes nothing once its clock (`now_ms`)
     /// is past `notAfter`.
     public func push(_ changes: [SyncChange], notAfter: Int?, accessToken: String) async throws -> SyncPushResult {
-        var connected = true
+        let request = try request("POST", "v1/sync", query: [], bearer: accessToken,
+                                  body: SyncPushRequest(changes: changes, notAfter: notAfter))
         do {
-            return try await send("POST", "v1/sync", bearer: accessToken,
-                                  body: SyncPushRequest(changes: changes, notAfter: notAfter),
-                                  onNoConnection: { connected = false })
+            return try await decodedResponse(for: request)
+        } catch is NoConnection {
+            throw AccountError.unreachable
         } catch {
-            if !connected { throw error }
             if case AccountError.refused(400..<500, _, _, _, _) = error { throw error }
             throw SyncPushUnanswered(reason: error)
         }
@@ -268,7 +268,9 @@ public struct AccountClient: Sendable {
         .secureConnectionFailed,
     ]
 
-    private func data(for request: URLRequest, onNoConnection: () -> Void = {}) async throws -> (Data, Int) {
+    private struct NoConnection: Error {}
+
+    private func data(for request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
@@ -277,8 +279,9 @@ public struct AccountClient: Sendable {
             throw CancellationError()
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as URLError where Self.noConnection.contains(error.code) {
+            throw NoConnection()
         } catch {
-            if let error = error as? URLError, Self.noConnection.contains(error.code) { onNoConnection() }
             throw AccountError.unreachable
         }
         guard let http = response as? HTTPURLResponse else { throw AccountError.unreachable }
@@ -291,14 +294,20 @@ public struct AccountClient: Sendable {
             throw AccountError.refused(status: status, code: refusal?.error ?? "", field: refusal?.field,
                                        index: refusal?.index, retryAfter: retryAfter)
         }
-        return (data, status)
+        return data
     }
 
     private func send<Answer: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [],
-                                         bearer: String? = nil, body: (any Encodable)? = nil,
-                                         onNoConnection: () -> Void = {}) async throws -> Answer {
-        let (data, _) = try await data(for: request(method, path, query: query, bearer: bearer, body: body),
-                                       onNoConnection: onNoConnection)
+                                         bearer: String? = nil, body: (any Encodable)? = nil) async throws -> Answer {
+        do {
+            return try await decodedResponse(for: request(method, path, query: query, bearer: bearer, body: body))
+        } catch is NoConnection {
+            throw AccountError.unreachable
+        }
+    }
+
+    private func decodedResponse<Answer: Decodable>(for request: URLRequest) async throws -> Answer {
+        let data = try await data(for: request)
         do {
             return try JSONDecoder().decode(Answer.self, from: data)
         } catch {
@@ -308,7 +317,11 @@ public struct AccountClient: Sendable {
 
     private func sendNoContent(_ method: String, _ path: String, bearer: String,
                                body: (any Encodable)? = nil) async throws {
-        _ = try await data(for: request(method, path, query: [], bearer: bearer, body: body))
+        do {
+            _ = try await data(for: request(method, path, query: [], bearer: bearer, body: body))
+        } catch is NoConnection {
+            throw AccountError.unreachable
+        }
     }
 
     private struct Refusal: Decodable {

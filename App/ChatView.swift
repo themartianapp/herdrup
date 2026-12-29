@@ -389,6 +389,7 @@ final class ChatModel {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
             case .unavailable: return "The agent's conversation can't be read right now."
+            case .conversationMissing: return "This conversation could not be found on the machine."
             default: break
             }
         }
@@ -843,6 +844,10 @@ final class ChatModel {
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
                 assign(\.failure, "The agent's conversation can't be read right now.")
+            case .conversationMissing:
+                assign(\.unsupported, false)
+                assign(\.unsupportedRecoverable, false)
+                assign(\.failure, "This conversation could not be found on the machine.")
             case .cursorExpired:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
@@ -4360,6 +4365,18 @@ private struct ChatRowView: View, Equatable {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                 ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
                     .environment(\.chatReplyImageContext, replyImageContext)
+                // Only the cards need the opener; its closure changes on every host update.
+                if chatLinksFiles {
+                    let replyFiles = ChatFile.extractFromReply(
+                        text: text,
+                        paneId: replyImageContext?.target ?? "",
+                        hostId: ""
+                    )
+                    if !replyFiles.isEmpty {
+                        ChatFileCardsList(files: replyFiles)
+                            .padding(.top, DesignTokens.Space.stackTight)
+                    }
+                }
                 if showsListenButton {
                     Button {
                         actions.listen(replyID, text)
