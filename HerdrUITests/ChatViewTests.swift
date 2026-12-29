@@ -1460,7 +1460,9 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(option.exists(within: 8), "a guest answers with the owner's buttons")
         XCTAssertFalse(app.descendants(matching: .any)["chat-ask-waiting"].exists,
                        "an answerable question does not wait for the owner")
-        XCTAssertFalse(app.descendants(matching: .any)["chat-note"].exists, "guests see no note cards")
+        for id in ["chat-note", "chat-agent-group", "chat-agent-messages", "chat-quiet", "chat-job"] {
+            XCTAssertFalse(app.descendants(matching: .any)[id].exists, "guests see no \(id)")
+        }
         attach(app, "chat-guest")
 
         app.buttons["guest-tab-terminal"].tap()

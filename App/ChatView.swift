@@ -875,6 +875,8 @@ final class ChatModel {
         rebuildRows()
     }
 
+    @ObservationIgnored private let noteReader = AgentNoteReader()
+
     private func rebuildRows() {
         let previousRowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let previousIDs = Set(previousRowsByID.keys)
@@ -883,7 +885,8 @@ final class ChatModel {
             outgoing: outgoing,
             listed: listedSuggestions,
             settled: settledSuggestions,
-            folded: foldAgentMessages
+            folded: foldAgentMessages,
+            reader: noteReader
         )
         let nextIndex = Dictionary(nextRows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         if arrivalTrackingActive, loaded, !previousIDs.isEmpty {
@@ -1194,7 +1197,8 @@ private enum ChatRow: Identifiable, Equatable {
     static func rows(turns: [TranscriptTurn], outgoing: [TranscriptOutgoingMessage],
                      listed: [AgentTopicSuggestion] = [],
                      settled: [String: TranscriptTopicSuggestion] = [:],
-                     folded: Bool = ChatPreference.defaultFoldAgentMessages) -> [ChatRow] {
+                     folded: Bool = ChatPreference.defaultFoldAgentMessages,
+                     reader: AgentNoteReader = AgentNoteReader()) -> [ChatRow] {
         var inTranscript = Set<String>()
         var open: [(id: String, suggestion: TranscriptTopicSuggestion)] = []
         for turn in turns {
@@ -1244,7 +1248,7 @@ private enum ChatRow: Identifiable, Equatable {
                 return .other(row)
             }
         }
-        return AgentMessages.rows(inputs, folded: folded).map { output in
+        return AgentMessages.rows(inputs, folded: folded, reader: reader).map { output in
             switch output {
             case .messages(let group): return .agentMessages(group)
             case .sent(let group): return .agentSent(group)
@@ -1283,14 +1287,7 @@ private enum ChatRow: Identifiable, Equatable {
             return prompt.text
         case .outgoing(let message):
             return ([message.text] + message.files.map(\.name)).joined(separator: "\n")
-        case .agentMessages(let group):
-            var parts = group.exchanges.flatMap { exchange in
-                [exchange.from]
-                    + exchange.messages.compactMap(\.text)
-                    + exchange.answers.compactMap(\.text)
-            }
-            if !group.note.body.isEmpty { parts.append(group.note.body) }
-            return parts.joined(separator: "\n")
+        case .agentMessages(let group): return group.searchText
         case .agentSent(let group):
             return group.items.flatMap { [$0.to, $0.text ?? ""] }.joined(separator: "\n")
         case .agentQuiet(let group):
@@ -1298,7 +1295,7 @@ private enum ChatRow: Identifiable, Equatable {
         case .agentGroup(let group):
             return group.rows.map { part -> String in
                 switch part {
-                case .messages(let row): return ChatRow.agentMessages(row).searchSource
+                case .messages(let row): return row.searchText
                 case .sent(let row): return ChatRow.agentSent(row).searchSource
                 case .quiet(let row): return ChatRow.agentQuiet(row).searchSource
                 }
@@ -2025,7 +2022,7 @@ struct ChatView: View {
         }
     }
 
-    private static let scrollSpace = "chat-scroll"
+    fileprivate nonisolated static let scrollSpace = "chat-scroll"
 
     var body: some View {
         // Only values the body reads anyway: tracing another would itself cause redraws.
@@ -5750,7 +5747,7 @@ private struct ChatRowView: View, Equatable {
                             }
                         }
                         .modifier(AgentFoldPlaceModifier(place: { proxy in
-                            let frame = proxy.frame(in: .named("chat-scroll"))
+                            let frame = proxy.frame(in: .named(ChatView.scrollSpace))
                             return .part(topInGroup: Double(proxy.frame(in: .named("agent-group")).minY),
                                          minY: Double(frame.minY), maxY: Double(frame.maxY),
                                          spacing: Double(spacing), readingTop: readingTop)
@@ -5763,7 +5760,7 @@ private struct ChatRowView: View, Equatable {
                 .modifier(ChatBubbleFadeModifier(shownFull: isOpen))
                 .modifier(AgentFoldPlaceModifier(place: { proxy in
                     .group(height: Double(proxy.size.height),
-                           maxY: Double(proxy.frame(in: .named("chat-scroll")).maxY), readingTop: readingTop)
+                           maxY: Double(proxy.frame(in: .named(ChatView.scrollSpace)).maxY), readingTop: readingTop)
                 }, moved: holdReadText))
             }
         }
@@ -5805,30 +5802,17 @@ private struct ChatRowView: View, Equatable {
     private func agentMessagesView(_ group: AgentMessagesRow, inGroup: Bool = false) -> some View {
         let rowArrivalOrder = inGroup ? nil : arrivalOrder
         var lineIndex = 0
-        var seenBubbles: [String: Int] = [:]
-        var seenAnswers: [String: Int] = [:]
         let indexedExchanges: [(
             index: Int,
             lineBase: Int,
             exchange: AgentMessageExchange,
             bubbleKeys: [String],
             answerKeys: [String]
-        )] = group.exchanges.enumerated().map { idx, exchange in
+        )] = zip(group.exchanges, AgentMessages.partKeys(in: group)).enumerated().map { idx, pair in
+            let (exchange, keys) = pair
             let base = lineIndex
             lineIndex += 1 + exchange.answers.count
-            let bKeys = exchange.messages.map { msg -> String in
-                let raw = AgentMessages.bubblePartKey(noteID: group.id, message: msg)
-                let occ = seenBubbles[raw, default: 0]
-                seenBubbles[raw] = occ + 1
-                return AgentMessages.bubblePartKey(noteID: group.id, message: msg, occurrence: occ)
-            }
-            let aKeys = exchange.answers.map { ans -> String in
-                let raw = AgentMessages.answerPartKey(noteID: group.id, answerID: ans.id)
-                let occ = seenAnswers[raw, default: 0]
-                seenAnswers[raw] = occ + 1
-                return AgentMessages.answerPartKey(noteID: group.id, answerID: ans.id, occurrence: occ)
-            }
-            return (idx, base, exchange, bKeys, aKeys)
+            return (idx, base, exchange, keys.bubbles, keys.answers)
         }
         return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
             ForEach(indexedExchanges, id: \.exchange.id) { entry in
@@ -5898,13 +5882,8 @@ private struct ChatRowView: View, Equatable {
 
     private func agentSentView(_ group: AgentSentRow, inGroup: Bool = false) -> some View {
         let rowArrivalOrder = inGroup ? nil : arrivalOrder
-        var seen: [String: Int] = [:]
-        let keyedItems: [(index: Int, key: String, item: AgentSentMessageItem)] = group.items.enumerated().map { idx, item in
-            let raw = AgentMessages.sentPartKey(rowID: group.id, itemID: item.id)
-            let occ = seen[raw, default: 0]
-            seen[raw] = occ + 1
-            return (idx, AgentMessages.sentPartKey(rowID: group.id, itemID: item.id, occurrence: occ), item)
-        }
+        let keyedItems: [(index: Int, key: String, item: AgentSentMessageItem)] =
+            zip(group.items, AgentMessages.partKeys(in: group)).enumerated().map { ($0, $1.1, $1.0) }
         return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
             ForEach(keyedItems, id: \.item.id) { entry in
                 let itemOrder = rowArrivalOrder.map { $0 + entry.index } ?? arrivedPartOrders[entry.key]
@@ -6003,29 +5982,7 @@ private struct ChatRowView: View, Equatable {
             .accessibilityHint(isOpen ? "Hides quiet updates" : "Shows quiet updates")
             .accessibilityIdentifier("chat-quiet-toggle")
 
-            if isOpen {
-                ForEach(group.items) { item in
-                    let senderRaw = resolvedSender(raw: item.message.from, messageID: item.message.id)
-                    let displayFrom = AgentMessages.shownName(senderRaw)
-                    HStack(alignment: .bottom, spacing: DesignTokens.Space.stackMedium) {
-                        AgentAvatarView(agentMessageSender: displayFrom, size: 20)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            agentSenderHeader(from: displayFrom, tsMs: item.tsMs, note: item.note)
-                            agentBubble(
-                                id: item.message.id,
-                                from: senderRaw,
-                                text: item.message.text,
-                                truncated: item.message.truncated,
-                                isOwn: false,
-                                isQuiet: true,
-                                isLastInStack: true
-                            )
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
+            if isOpen { agentQuietLinesView(group) }
         }
         .modifier(ChatArrivalModifier(order: arrivalOrder, kind: .message))
         .accessibilityElement(children: .contain)

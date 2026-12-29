@@ -109,6 +109,21 @@ public struct AgentMessagesRow: Sendable, Equatable, Identifiable {
         self.goesOn = goesOn
     }
 
+    /// What search reads of this row: its senders, what they said and the answers. The note's own
+    /// text, which holds the same words again, only when nothing could be read from it.
+    public var searchText: String {
+        var parts: [String] = []
+        for exchange in exchanges {
+            parts.append(exchange.from)
+            parts += exchange.messages.compactMap(\.text)
+            parts += exchange.answers.compactMap(\.text)
+        }
+        if !exchanges.contains(where: { $0.messages.contains { $0.text != nil } }), !note.body.isEmpty {
+            parts.append(note.body)
+        }
+        return parts.joined(separator: "\n")
+    }
+
     /// Returns a copy of this row with `goesOn` cleared so the first drawn row in a window
     /// always names its sender.
     public func namingSender() -> AgentMessagesRow {
@@ -271,27 +286,6 @@ public struct AgentGroupRow: Sendable, Equatable, Identifiable {
         guard isOpen(in: expanded) else { return }
         for key in openKeys { expanded.insert(key) }
     }
-
-    /// True when this group contains a message with the given id.
-    public func containsMessage(id: String) -> Bool {
-        guard !id.isEmpty else { return false }
-        for part in rows {
-            switch part {
-            case .sent(let row):
-                if row.items.contains(where: { $0.id == id }) { return true }
-            case .quiet(let row):
-                if row.items.contains(where: { $0.message.id == id }) { return true }
-            case .messages(let row):
-                for exchange in row.exchanges {
-                    if exchange.messages.contains(where: { $0.id == id })
-                        || exchange.answers.contains(where: { $0.id == id }) {
-                        return true
-                    }
-                }
-            }
-        }
-        return false
-    }
 }
 
 /// Summary line for a folded `AgentGroupRow`.
@@ -400,6 +394,15 @@ public enum AgentMessageInput<Other: Equatable>: Equatable {
     case work(steps: [TranscriptStepRow], payload: Other)
     /// Any other row, passed through unchanged.
     case other(Other)
+}
+
+/// What each Gitmoot note of one chat was read as, kept from one `AgentMessages.rows(_:)` to the
+/// next: a chat rebuilds its rows on every step, and reading all its notes anew each time takes
+/// longer than a frame in a long chat. A note is read again only when it changed.
+public final class AgentNoteReader {
+    fileprivate var notes: [String: (note: TranscriptNote, messages: [AgentIncomingMessage])] = [:]
+
+    public init() {}
 }
 
 /// Output row of `AgentMessages.rows(_:)`.
@@ -574,20 +577,6 @@ public enum AgentMessages {
         return next < current.endIndex ? Array(current[next...]) : []
     }
 
-    /// The rows a chat draws of `rows`, from `start` on: the first drawn row never hides its
-    /// sender as `goesOn`, since the row that named it is not on screen.
-    public static func rowsFrom<Other: Equatable>(
-        _ rows: [AgentMessageOutput<Other>],
-        start: Int
-    ) -> [AgentMessageOutput<Other>] {
-        let clamped = min(max(start, 0), rows.count)
-        var drawn = Array(rows[clamped...])
-        if case .messages(let first) = drawn.first, first.goesOn {
-            drawn[0] = .messages(first.namingSender())
-        }
-        return drawn
-    }
-
     /// Stable identity key for one bubble inside a messages row.
     public static func bubblePartKey(noteID: String, message: AgentIncomingMessage, occurrence: Int = 0) -> String {
         let base = message.id.isEmpty ? "bubble:\(noteID):text:\(message.text ?? "")" : "bubble:\(noteID):\(message.id)"
@@ -616,8 +605,8 @@ public enum AgentMessages {
 
     /// Sent-item keys in `after` that did not already stand in `before`, in display order.
     public static func arrivedPartKeys(before: AgentSentRow, after: AgentSentRow) -> [String] {
-        let stood = Set(orderedPartKeys(in: before))
-        return orderedPartKeys(in: after).filter { !stood.contains($0) }
+        let stood = Set(partKeys(in: before))
+        return partKeys(in: after).filter { !stood.contains($0) }
     }
 
     /// Part keys in `after` that did not already stand in `before`, in display order.
@@ -633,7 +622,7 @@ public enum AgentMessages {
             case .messages(let row):
                 keys.append(contentsOf: orderedPartKeys(in: row))
             case .sent(let row):
-                keys.append(contentsOf: orderedPartKeys(in: row))
+                keys.append(contentsOf: partKeys(in: row))
             case .quiet(let row):
                 var seen: [String: Int] = [:]
                 for item in row.items {
@@ -797,28 +786,33 @@ public enum AgentMessages {
         jobWords(title: note.title, body: note.body, statuses: note.jobStatuses)
     }
 
-    private static func orderedPartKeys(in row: AgentMessagesRow) -> [String] {
-        var keys: [String] = []
+    /// The keys of each exchange's bubbles and answers, in display order.
+    public static func partKeys(in row: AgentMessagesRow) -> [(bubbles: [String], answers: [String])] {
         var seenBubbles: [String: Int] = [:]
         var seenAnswers: [String: Int] = [:]
-        for exchange in row.exchanges {
-            for message in exchange.messages {
+        return row.exchanges.map { exchange in
+            let bubbles = exchange.messages.map { message -> String in
                 let raw = bubblePartKey(noteID: row.id, message: message)
                 let occ = seenBubbles[raw, default: 0]
                 seenBubbles[raw] = occ + 1
-                keys.append(bubblePartKey(noteID: row.id, message: message, occurrence: occ))
+                return bubblePartKey(noteID: row.id, message: message, occurrence: occ)
             }
-            for answer in exchange.answers {
+            let answers = exchange.answers.map { answer -> String in
                 let raw = answerPartKey(noteID: row.id, answerID: answer.id)
                 let occ = seenAnswers[raw, default: 0]
                 seenAnswers[raw] = occ + 1
-                keys.append(answerPartKey(noteID: row.id, answerID: answer.id, occurrence: occ))
+                return answerPartKey(noteID: row.id, answerID: answer.id, occurrence: occ)
             }
+            return (bubbles, answers)
         }
-        return keys
     }
 
-    private static func orderedPartKeys(in row: AgentSentRow) -> [String] {
+    private static func orderedPartKeys(in row: AgentMessagesRow) -> [String] {
+        partKeys(in: row).flatMap { $0.bubbles + $0.answers }
+    }
+
+    /// The key of each item, in display order.
+    public static func partKeys(in row: AgentSentRow) -> [String] {
         var keys: [String] = []
         var seen: [String: Int] = [:]
         for item in row.items {
@@ -912,8 +906,11 @@ public enum AgentMessages {
     /// quiet row.
     public static func rows<Other: Equatable>(
         _ input: [AgentMessageInput<Other>],
-        folded: Bool = false
+        folded: Bool = false,
+        reader: AgentNoteReader = AgentNoteReader()
     ) -> [AgentMessageOutput<Other>] {
+        let read = reader.notes
+        reader.notes = [:]
         var latestNoteOf: [String: String] = [:]
         var answers: [AgentAnswerTarget: [AgentSentMessageItem]] = [:]
 
@@ -923,7 +920,13 @@ public enum AgentMessages {
         for row in input {
             switch row {
             case .agentNote(let id, let tsMs, let note):
-                let messages = incomingMessages(from: note)
+                let messages: [AgentIncomingMessage]
+                if let before = read[id], before.note == note {
+                    messages = before.messages
+                } else {
+                    messages = incomingMessages(from: note)
+                }
+                reader.notes[id] = (note, messages)
                 for m in messages where !m.id.isEmpty {
                     latestNoteOf[m.id] = id
                 }

@@ -513,7 +513,7 @@ final class AgentMessagesTests: XCTestCase {
         XCTAssertEqual(answeredGoesOn, [false, false])
 
         // A long run names its sender again once 5 minutes have passed since the name was last
-        // drawn (not since the message before), and the first drawn row in a window names its sender.
+        // drawn (not since the message before); a row drawn first in a window names its sender.
         let run = rowsOf([
             one,
             at("n2", msgID: "2", from: "isim", text: "More.", minutes: 3),
@@ -527,9 +527,40 @@ final class AgentMessagesTests: XCTestCase {
             }
         }
         XCTAssertEqual(namesShown(run), [true, false, true, false])
-        XCTAssertEqual(namesShown(AgentMessages.rowsFrom(run, start: 1)), [true, true, false])
-        XCTAssertEqual(namesShown(AgentMessages.rowsFrom(run, start: 0)), [true, false, true, false])
-        XCTAssertTrue(AgentMessages.rowsFrom(run, start: run.count).isEmpty)
+        guard case .messages(let second) = run[1] else { return XCTFail("expected a messages row") }
+        XCTAssertFalse(second.namingSender().goesOn)
+    }
+
+    func testSearchReadsEachMessageOnceAndItsNoteOnlyWhenNothingWasRead() {
+        let rows = rowsOf([
+            note("n1", parts: [part("1", from: "isim", text: "The zebra is green.")]),
+            step("s1", sent: [TranscriptSentMessage(id: "r1", to: "isim", replyTo: "1", text: "Good.")]),
+        ])
+        guard case .messages(let row) = rows.first else { return XCTFail("expected a messages row") }
+        XCTAssertEqual(row.searchText.components(separatedBy: "zebra").count, 2, "one hit for one word on screen")
+        XCTAssertTrue(row.searchText.contains("isim"))
+        XCTAssertTrue(row.searchText.contains("Good."))
+
+        let unread = AgentMessagesRow(
+            id: "n2", tsMs: 1,
+            note: TranscriptNote(source: .gitmoot, title: "Gitmoot", from: nil, body: "message 2 is waiting"),
+            exchanges: [AgentMessageExchange(from: "isim", messages: [
+                AgentIncomingMessage(id: "2", from: "isim", text: nil, truncated: false, quiet: false),
+            ])]
+        )
+        XCTAssertTrue(unread.searchText.contains("message 2 is waiting"))
+    }
+
+    func testAKeptReaderGivesTheSameRowsAndReadsAChangedNoteAgain() {
+        func input(_ text: String) -> [AgentMessageInput<Int>] {
+            [.agentNote(id: "n1", tsMs: 1, note: TranscriptNote(
+                source: .gitmoot, title: "Gitmoot", from: nil,
+                body: "gitmoot reply event for org-reply:me: \(part("1", from: "isim", text: text))"))]
+        }
+        let reader = AgentNoteReader()
+        for text in ["First words.", "First words.", "Second words."] {
+            XCTAssertEqual(AgentMessages.rows(input(text), reader: reader), AgentMessages.rows(input(text)))
+        }
     }
 
     func testOnlyNewBubblesAndAnswersAnimateWhenEarlierMessageIsAnswered() {
@@ -827,8 +858,6 @@ final class AgentMessagesTests: XCTestCase {
         }
         XCTAssertEqual(prepended.id, "n0")
         XCTAssertTrue(prepended.isOpen(in: expanded))
-        XCTAssertTrue(prepended.containsMessage(id: "2"))
-        XCTAssertFalse(prepended.containsMessage(id: "999"))
 
         // Reminder naming the same message id "1" in a different note "n-rem" has a distinct key:
         // opening n1's group must NOT open a separate group holding n-rem.
