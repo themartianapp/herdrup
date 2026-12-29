@@ -206,28 +206,34 @@ public struct AccountLocalSync {
         self.applying = applying
     }
 
-    public func run() async throws -> AccountSyncSummary {
+    /// Shares use the newly merged mirror. A failure there also prevents the caller from
+    /// displaying this run's conflict notice.
+    public func run(then syncShares: (@MainActor () async throws -> AccountSyncSummary)? = nil) async throws -> AccountSyncSummary {
         var summary = AccountSyncSummary()
         await engine.setEnabledOptInSettingKeys(syncedSettingKeys)
         // Left when the app ended before the last run could.
         try await adoptAgreedSettings()
         let before = await engine.currentState
+        summary.conflicts = before.unreportedConflicts ?? 0
         var local = snapshot()
+        var edits = Edits()
         try await stageMachineEdits(local.machines, held: store.heldMachineIDs.union(await engine.landedMachines()),
-                                    into: &summary)
+                                    edits: &edits, into: &summary)
         let heldPrompts = store.heldPromptIDs.union(await engine.landedPrompts().keys)
         try await stagePromptEdits(local.prompts, held: heldPrompts, refused: before.refusedPrompts,
-                                   into: &summary)
-        var edits = Edits()
+                                   edits: &edits, into: &summary)
         edits.refusedSettings = try await stageSettingEdits(
             local.settings, baseline: local.baseline, retained: local.retained, into: &summary
         )
         let first = try await syncEngine()
         summary.absorb(first.report)
+        func known(_ collection: SyncCollection) -> Set<String> {
+            Set(before.items.lazy.filter {
+                $0.key.collection == collection && !($0.deleted && before.editedAfterRemoval?.contains($0.key) == true)
+            }.map(\.key.id))
+        }
         let staged = try await merge(
-            first,
-            knownHosts: Set(before.items.lazy.filter { $0.key.collection == .hosts }.map(\.key.id)),
-            knownPrompts: Set(before.items.lazy.filter { $0.key.collection == .prompts }.map(\.key.id)),
+            first, knownHosts: known(.hosts), knownPrompts: known(.prompts),
             local: &local, edits: &edits, into: &summary
         )
         if staged {
@@ -240,6 +246,9 @@ public struct AccountLocalSync {
                                     local: &local, edits: &edits, into: &summary)
             }
         }
+        let conflicts = summary.conflicts
+        if let syncShares { summary.absorb(try await syncShares()) }
+        if conflicts > 0 { try await engine.reportedConflicts(conflicts) }
         return summary
     }
 
@@ -264,29 +273,44 @@ public struct AccountLocalSync {
         var prompts: Set<UUID> = []
         var settings: Set<String> = []
         var refusedSettings: Set<String> = []
+
+        mutating func refuse(_ key: SyncKey) {
+            switch key.collection {
+            case .settings: refusedSettings.insert(key.id)
+            case .hosts: if let id = UUID(uuidString: key.id) { machines.insert(id) }
+            case .prompts: if let id = UUID(uuidString: key.id) { prompts.insert(id) }
+            case .shares, .agentPrefs: break
+            }
+        }
+
+        func survivingEdits(in local: Snapshot, state: SyncState) -> Set<SyncKey> {
+            guard !machines.isEmpty || !prompts.isEmpty || state.editedAfterRemoval != nil else { return [] }
+            var keys = Set<SyncKey>()
+            for host in local.machines {
+                let key = SyncKey(.hosts, AccountLocalSync.id(host.id))
+                if machines.contains(host.id) || state.editedAfterRemoval?.contains(key) == true { keys.insert(key) }
+            }
+            for prompt in local.prompts {
+                let key = SyncKey(.prompts, AccountLocalSync.id(prompt.id))
+                if prompts.contains(prompt.id) || state.editedAfterRemoval?.contains(key) == true { keys.insert(key) }
+            }
+            return keys.intersection(state.items.lazy.filter(\.deleted).map(\.key))
+        }
     }
 
     private func merge(_ result: (report: SyncReport, agreed: [String: AgreedSetting]),
                        knownHosts: Set<String>, knownPrompts: Set<String>, local: inout Snapshot,
                        edits: inout Edits, into summary: inout AccountSyncSummary) async throws -> Bool {
         // A refused local create disappearing from the pending overlay is not a remote deletion.
-        for rejection in result.report.rejected {
-            let key = rejection.change.key
-            switch key.collection {
-            case .settings: edits.refusedSettings.insert(key.id)
-            case .hosts: if let id = UUID(uuidString: key.id) { edits.machines.insert(id) }
-            case .prompts: if let id = UUID(uuidString: key.id) { edits.prompts.insert(id) }
-            case .shares, .agentPrefs: break
-            }
-        }
+        for rejection in result.report.rejected { edits.refuse(rejection.change.key) }
         // An earlier push without an answer landed only now: what is here since is newer.
         let landed = await engine.landedMachines()
         var staged = try await stageMachineEdits(store.machines.filter { landed.contains(Self.id($0.id)) },
-                                                 held: landed, into: &summary)
+                                                 held: landed, edits: &edits, into: &summary)
         let landedPrompts = await engine.landedPrompts()
         if !landedPrompts.isEmpty,
            try await stagePromptEdits(store.prompts.filter { landedPrompts[Self.id($0.id)] != nil },
-                                      held: Set(landedPrompts.keys), refused: nil, into: &summary) { staged = true }
+                                      held: Set(landedPrompts.keys), refused: nil, edits: &edits, into: &summary) { staged = true }
 
         let hostMirror = await engine.items(in: .hosts)
         let promptMirror = await engine.items(in: .prompts)
@@ -325,12 +349,17 @@ public struct AccountLocalSync {
         applying(false)
         local = snapshot()
 
-        if let refused = afterState.refusedPrompts { try await engine.forgetRefusedPrompts(refused) }
+        let surviving = edits.survivingEdits(in: local, state: afterState)
+        try await engine.recordMerge(refused: afterState.refusedPrompts, editedAfterRemoval: surviving,
+                                     conflicts: summary.conflicts)
         for (key, body) in creates {
             if try await stage(key, body, baseRev: await engine.serverRev(key), into: &summary) { staged = true }
+            else { edits.refuse(key) }
         }
         for (key, body) in changes {
-            if try await stage(key, body, into: &summary) { staged = true }
+            let base = surviving.contains(key) ? await engine.serverRev(key) : nil
+            if try await stage(key, body, baseRev: base, into: &summary) { staged = true }
+            else { edits.refuse(key) }
         }
 
         // In step: what the merge left here and the account holds, or will once the changes just
@@ -382,16 +411,18 @@ public struct AccountLocalSync {
     /// `held` that is not among them. Returns whether anything was staged.
     @discardableResult
     private func stageMachineEdits(_ machines: [LocalMachine], held: Set<String>,
-                                   into summary: inout AccountSyncSummary) async throws -> Bool {
+                                   edits: inout Edits, into summary: inout AccountSyncSummary) async throws -> Bool {
         var staged = false
         let mirror = Dictionary(await engine.items(in: .hosts).map { ($0.key.id, $0) }) { first, _ in first }
         var local: Set<String> = []
         for machine in machines {
             let id = Self.id(machine.id)
             local.insert(id)
-            guard case .host(let remote)? = mirror[id]?.body, !Self.sameFields(machine, remote),
-                  let body = Self.syncBody(machine, label: remote.label) else { continue }
-            if try await stage(SyncKey(.hosts, id), .host(body), into: &summary) { staged = true }
+            guard !edits.machines.contains(machine.id), case .host(let remote)? = mirror[id]?.body,
+                  !Self.sameFields(machine, remote), let body = Self.syncBody(machine, label: remote.label) else { continue }
+            let key = SyncKey(.hosts, id)
+            if try await stage(key, .host(body), into: &summary) { staged = true }
+            else { edits.refuse(key) }
         }
         for id in held where !local.contains(id) && mirror[id] != nil {
             if try await stage(SyncKey(.hosts, id), nil, into: &summary) { staged = true }
@@ -480,7 +511,7 @@ public struct AccountLocalSync {
     /// that is not among them. Returns whether anything was staged.
     @discardableResult
     private func stagePromptEdits(_ prompts: [LocalPrompt], held: Set<String>, refused: [String: SyncPrompt]?,
-                                  into summary: inout AccountSyncSummary) async throws -> Bool {
+                                  edits: inout Edits, into summary: inout AccountSyncSummary) async throws -> Bool {
         var staged = false
         let mirror = Dictionary(await engine.items(in: .prompts).map { ($0.key.id, $0) }) { first, _ in first }
         var local: Set<String> = []
@@ -492,11 +523,13 @@ public struct AccountLocalSync {
                 summary.conflicts += 1
                 continue
             }
-            guard let item = mirror[id], case .prompt(let remote)? = item.body,
+            guard !edits.prompts.contains(prompt.id), let item = mirror[id], case .prompt(let remote)? = item.body,
                   !Self.sameFields(prompt, remote) else { continue }
             if try await stage(item.key, .prompt(Self.syncBody(prompt, order: remote.order)),
                                baseRev: item.rev, into: &summary) {
                 staged = true
+            } else {
+                edits.refuse(item.key)
             }
         }
         for id in held where !local.contains(id) && mirror[id] != nil {
@@ -671,7 +704,7 @@ public struct AccountLocalSync {
 
     // MARK: Conversions (the allowlisted fields only, DESIGN §5.1)
 
-    static func id(_ uuid: UUID) -> String { uuid.uuidString.lowercased() }
+    nonisolated static func id(_ uuid: UUID) -> String { uuid.uuidString.lowercased() }
 
     static func nickname(_ text: String?) -> String? {
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)

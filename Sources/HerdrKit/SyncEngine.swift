@@ -23,6 +23,11 @@ public struct SyncState: Codable, Equatable, Sendable {
     /// The local copies refused by the account, until the app has merged the account's
     /// answer. A failed pull or a relaunch must not turn them back into new edits.
     var refusedPrompts: [String: SyncPrompt]?
+    /// Items edited here while a pull deleted them. Until recreated or removed here, the
+    /// tombstone is a base revision for a create, not a deletion still to apply locally.
+    var editedAfterRemoval: Set<SyncKey>?
+    /// Conflicts already applied locally, but not yet returned in a successful summary.
+    var unreportedConflicts: Int?
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -292,11 +297,27 @@ public actor SyncEngine {
         (state.landedPrompts ?? [:]).filter { serverRev(SyncKey(.prompts, $0.key)) == $0.value.rev }
     }
 
-    /// Acknowledge only refusals the app saw when it wrote its local store.
-    func forgetRefusedPrompts(_ taken: [String: SyncPrompt]) throws {
-        let left = state.refusedPrompts?.filter { taken[$0.key] != $0.value } ?? [:]
-        state.refusedPrompts = left.isEmpty ? nil : left
+    /// Retire the rejected text once the app has merged it, but keep the notice if a
+    /// later push, pull or share upload fails. Never store the body of an unvalidated edit.
+    func recordMerge(refused: [String: SyncPrompt]?, editedAfterRemoval: Set<SyncKey>, conflicts: Int) throws {
+        let edits = editedAfterRemoval.isEmpty ? nil : editedAfterRemoval
+        let count = conflicts == 0 ? nil : conflicts
+        guard refused != nil || edits != state.editedAfterRemoval || count != state.unreportedConflicts else { return }
+        if let refused {
+            let left = state.refusedPrompts?.filter { refused[$0.key] != $0.value } ?? [:]
+            state.refusedPrompts = left.isEmpty ? nil : left
+        }
+        state.editedAfterRemoval = edits
+        state.unreportedConflicts = count
         try store.saveSyncState(state)
+    }
+
+    func reportedConflicts(_ count: Int) throws {
+        guard state.unreportedConflicts == count else { return }
+        var reported = state
+        reported.unreportedConflicts = nil
+        try store.saveSyncState(reported)
+        state = reported
     }
 
     /// Drops `taken` from `SyncState.agreedSettings`, once the caller has it in its baseline.

@@ -27,15 +27,11 @@ final class TerminalDropTests: TerminalInteractionTestCase {
     /// under their own names and start uploading at once, exactly as on the composer bar;
     /// the text lands nowhere. Send then posts those uploads without uploading again.
     ///
-    /// WITH ANIMATIONS: the app stages a drop's files one after another, so the PDF's load
-    /// starts only once the note has staged, after `performDrop` returned, while the drop
-    /// session that vends it stays open for the system's drop animation. With animations off
-    /// (`HERDR_NO_ANIMATIONS=1`) the session ended first and the PDF could not be read
-    /// ("Couldn't add that attachment.", #716 on iPhone and iPad). This test is about staging,
-    /// so it runs with the drop as users see it; a first file slow enough to outlast the
-    /// animation would hit the same failure, and that is the app's to fix, not this test's.
+    /// Without animations, as every UI test: the drop session then ends as soon as the handler
+    /// returns, so a file the app asks for only after an earlier one has staged could not be
+    /// read any more ("Couldn't add that attachment.", #722).
     func testFilesDroppedOnTheTerminalStageInTheComposerAndUploadEarly() {
-        launch("control", environment: ["HERDR_NO_ANIMATIONS": "0"])
+        launch("control")
         let reply = app.textViews["terminal-reply-input"]
         XCTAssertTrue(reply.exists(within: 10))
         XCTAssertEqual(probe()["dropTargets"] as? Int, 0)

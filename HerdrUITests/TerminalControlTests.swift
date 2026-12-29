@@ -379,13 +379,16 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         launch("control"); focusTerminal()
         cap("terminal-ctrl").tap()
         XCTAssertTrue(armed)
-        let dictate = onscreen("Dictate", timeout: 5)
-        let enabled = dictate.map { $0.isEnabled ? 1 : 0 }
-        let hittable = dictate.map { $0.isHittableOnScreen ? 1 : 0 }
+        // By identifier: other buttons on screen can carry the label "Dictate" too.
+        let dictate = try XCTUnwrap(
+            onscreen("composer-dictation", timeout: 5, requiringHittable: true),
+            "the composer's own mic must be on screen, enabled and hittable. \(elementDump())")
+        let keyboard = app.keyboards.firstMatch
+        let keyboardVisible = keyboard.exists && keyboard.frame.height >= 150
         let before = ctrlState()
         let beforeMS = elapsed()
-        dictate?.tap()
-        let after = dictate == nil ? nil : ctrlState()
+        dictate.tap()
+        let after = ctrlState()
         let afterMS = elapsed()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         // Permissions may already be settled by another case on this simulator.
@@ -406,8 +409,8 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         let started = poll(5, every: 0.25) { !reply.isEnabled }
         let atGuard = ctrlState()
         attachMeasurements("dictation-control", [
-            "before_ms": beforeMS, "dictate_enabled": enabled, "dictate_hittable": hittable,
-            "ctrl_armed_before": before, "after_ms": dictate == nil ? nil : afterMS,
+            "before_ms": beforeMS, "keyboard_visible": keyboardVisible ? 1 : 0,
+            "ctrl_armed_before": before, "after_ms": afterMS,
             "ctrl_armed_after_tap": after, "guard_ms": elapsed(),
             "reply_disabled_seen": started ? 1 : 0, "ctrl_armed_at_guard": atGuard
         ])

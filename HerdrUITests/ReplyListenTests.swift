@@ -169,6 +169,54 @@ final class ReplyListenTests: XCTestCase {
         add(image)
     }
 
+    /// Listen would take the microphone's audio session and put its player over the button that
+    /// stops the dictation.
+    func testListenIsOffWhileDictating() {
+        let app = launch(fixture: "1", ["HERDR_DICTATION_TIMEOUT": "1"])
+        guard let mic = reachable(app, "composer-dictation") else {
+            return XCTFail("no dictation button: \(app.debugDescription)")
+        }
+        mic.tap()
+        let stop = app.buttons["Stop dictation"].firstMatch
+        XCTAssertTrue(stop.exists(within: 5), app.debugDescription)
+
+        // A disabled Listen control has a frame but no XCTest hit point. Tap its actual
+        // position to check that the dictation keeps the audio session and stop button.
+        let buttons = app.buttons.matching(identifier: "chat-listen")
+        var target: (button: XCUIElement, frame: CGRect)?
+        XCTAssertTrue(poll(5, every: 0.2) {
+            for button in buttons.allElementsBoundByIndex.reversed() {
+                if let frame = button.frameOnScreen {
+                    target = (button, frame)
+                    return true
+                }
+            }
+            return false
+        }, app.debugDescription)
+        guard let target else { return }
+        XCTAssertFalse(target.button.isEnabled, "Listen must be disabled while dictating")
+        let origin = app.frame.origin
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.frame.midX - origin.x, dy: target.frame.midY - origin.y)).tap()
+        let player = app.descendants(matching: .any)["listen-player"].firstMatch
+        XCTAssertFalse(player.exists(within: 3), "Listen must not start over a dictation")
+        // XCTest can report no hit point for the visible recording control.
+        // Tap its on-screen center and require the upload alert to prove Stop worked.
+        guard let stopFrame = stop.frameOnScreen else {
+            return XCTFail("Stop dictation must still be on screen: \(app.debugDescription)")
+        }
+        record(app, "Listen - off while dictating")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: stopFrame.midX - origin.x, dy: stopFrame.midY - origin.y)).tap()
+        // This dictation's upload fails, so its end shows as the alert.
+        let later = app.alerts["Dictation"].buttons["Later"]
+        XCTAssertTrue(later.exists(within: 5), app.debugDescription)
+        later.tap()
+
+        visibleListenButton(app).tap()
+        XCTAssertTrue(player.exists(within: 5), "Listen works again once the dictation is over")
+    }
+
     func testListenPlaysPausesStopsAndKeepsComposerDraft() {
         let app = launch(fixture: "1")
 

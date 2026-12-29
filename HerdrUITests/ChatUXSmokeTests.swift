@@ -585,6 +585,53 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "Keep this draft")
     }
 
+    /// Files and its focused search follow the panel between the phone sheet and dock.
+    /// Expanding and shrinking the dock must also keep the same open tool (#1315).
+    func testChatToolsKeepTheOpenToolWhenTurningThePhoneDocksThePanel() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone,
+                          "turning the phone moves the panel between covering and docked")
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
+        app.buttons["chat-tools-toggle"].tap()
+        openSidePanelTool("files", in: app)
+        let search = app.textFields["chat-tools-files-field"].firstMatch
+        XCTAssertTrue(search.exists(within: 5), app.debugDescription)
+        search.tap()
+        search.typeText("notes")
+        let focused = {
+            search.exists && search.value as? String == "notes" &&
+                search.value(forKey: "hasKeyboardFocus") as? Bool == true
+        }
+        XCTAssertTrue(focused(), app.debugDescription)
+        let divider = element(app, "chat-tools-resize")
+        XCTAssertFalse(divider.exists, "the portrait phone's panel covers the chat")
+
+        rotated = true
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(divider.exists(within: 10), "landscape docks the panel: \(app.debugDescription)")
+        XCTAssertTrue(poll(5, every: 0.1, focused), "docking lost Files search focus or its query")
+
+        let refresh = app.buttons["terminal-refresh"].firstMatch
+        XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
+        let expand = app.buttons["side-panel-fullsize"].firstMatch
+        expand.tap()
+        XCTAssertTrue(divider.gone(within: 5))
+        XCTAssertTrue(refresh.gone(within: 5), "the chat header covers the full-size tools: \(app.debugDescription)")
+        XCTAssertTrue(focused(), "expanding rebuilt the open tool")
+        XCTAssertTrue(expand.isHittableOnScreen, app.debugDescription)
+        expand.tap()
+        XCTAssertTrue(divider.exists(within: 5), "the panel did not shrink: \(app.debugDescription)")
+        XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(focused(), "shrinking rebuilt the open tool")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(divider.gone(within: 10), "portrait covers the chat again: \(app.debugDescription)")
+        XCTAssertTrue(poll(5, every: 0.1, focused), "returning to the sheet lost Files search focus or its query")
+        app.buttons["chat-tools-close"].firstMatch.tap()
+        XCTAssertTrue(element(app, "chat-tools-panel").gone(within: 5))
+    }
+
     func testChatToolsSearchFindsAnOlderPromptWithoutManualPaging() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
