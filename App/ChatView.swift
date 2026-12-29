@@ -1985,32 +1985,10 @@ struct ChatView: View {
             }
             formReveal.pending = false
             guard !finding else { return }
+            // Every hit Find showed switched the tail follow off (`updateSearch`): the scroll
+            // samples switch it on again if the chat is, or settles, at its bottom.
+            promptTops.jumpCoordinator.findClosed()
             if topVisible { showOlder(proxy) }
-            followTailAfterFind()
-        }
-    }
-
-    /// Find closed: every hit it showed switched the tail follow off (`updateSearch`), so a chat
-    /// that ends up at its bottom follows new rows again, as it does after the reader's own
-    /// scroll (#520). The bar and the keyboard still leave when Find closes and resize the chat,
-    /// so its place is read until that has settled.
-    private func followTailAfterFind() {
-        let navigation = promptTops.navigation
-        Task { @MainActor in
-            for _ in 0..<10 {
-                guard promptTops.navigation == navigation, findRequest == nil,
-                      !userScrolling, !followingLatest else { return }
-                if promptTops.jumpCoordinator.allowsDecelerationTailReengage(
-                    isAtBottom: scrollPosition.isAtBottom,
-                    finding: false,
-                    hasPendingJump: model.pendingPromptJumpTurnID != nil
-                ) {
-                    followingLatest = true
-                    atBottom = true
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 60_000_000)
-            }
         }
     }
 
@@ -2092,6 +2070,13 @@ struct ChatView: View {
                     // Observe bottom-clamped arrival on an issued jump during its glide/settle
                     // window so live output arriving before settle finishes still restores tail-follow.
                     promptTops.jumpCoordinator.noteJumpLandedAtBottom(generation: promptTops.navigation)
+                }
+                if promptTops.jumpCoordinator.resumesTailFollowAfterFind(
+                    isAtBottom: scrollPosition.isAtBottom,
+                    finding: findRequest != nil,
+                    hasPendingJump: model.pendingPromptJumpTurnID != nil
+                ) {
+                    followingLatest = true
                 }
                 if promptTops.jumpCoordinator.allowsAutoTailFollow(
                     loaded: model.loaded,
