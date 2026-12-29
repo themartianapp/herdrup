@@ -27,6 +27,7 @@ public enum ChatFileError: Error, LocalizedError, Equatable, CustomStringConvert
     case pythonUnavailable
     case timedOut
     case cancelled
+    case fileChanged
     case remoteReadFailed(String)
 
     public var description: String {
@@ -75,6 +76,8 @@ public enum ChatFileError: Error, LocalizedError, Equatable, CustomStringConvert
             return "Timed out reading the file from the remote host."
         case .cancelled:
             return "File preview was cancelled."
+        case .fileChanged:
+            return "The file changed while it was being read."
         case .remoteReadFailed(let detail):
             return detail.isEmpty ? "Could not read file from the remote host." : "Could not read file: \(detail)"
         }
@@ -450,7 +453,31 @@ out.flush()
     }
 
     static func isSecretFilename(_ base: String) -> Bool {
+        if isSecretFilenameLiteral(base) {
+            return true
+        }
+        if let decoded = base.removingPercentEncoding, decoded != base {
+            if isSecretFilenameLiteral(decoded) {
+                return true
+            }
+            if decoded.contains("/") || decoded.contains("\\") {
+                let normalized = decoded.replacingOccurrences(of: "\\", with: "/")
+                for part in normalized.split(separator: "/", omittingEmptySubsequences: true) {
+                    let s = String(part)
+                    if isSecretFilenameLiteral(s) || secretFolderNames.contains(s.lowercased()) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isSecretFilenameLiteral(_ base: String) -> Bool {
         let lower = base.lowercased()
+        if lower == ".env" || lower.hasPrefix(".env.") {
+            return true
+        }
         if secretExactNames.contains(lower) {
             return true
         }
@@ -470,6 +497,80 @@ out.flush()
             }
         }
         return false
+    }
+
+    /// Strips any trailing `#fragment` or `?query` from a path-like string.
+    static func stripQueryAndFragment(_ s: String) -> String {
+        var out = s
+        if let hash = out.firstIndex(of: "#") {
+            out = String(out[..<hash])
+        }
+        if let q = out.firstIndex(of: "?") {
+            out = String(out[..<q])
+        }
+        return out
+    }
+
+    /// Central client-side guard used by the start page, reply cards, remembered tabs,
+    /// `ChatFileViewer`, and `ChatFileReader` (including Save/Share) so secret or hidden
+    /// files are never listed, opened, or exported.
+    static func isBlockedChatFilePath(_ rawPath: String, cwd: String? = nil) -> Bool {
+        let trimmed = stripQueryAndFragment(rawPath.trimmingCharacters(in: .whitespacesAndNewlines))
+        if isBlockedPathCandidate(trimmed, cwd: cwd) {
+            return true
+        }
+        if let decoded = trimmed.removingPercentEncoding, decoded != trimmed {
+            if isBlockedPathCandidate(decoded, cwd: cwd) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isBlockedPathCandidate(_ trimmed: String, cwd: String?) -> Bool {
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= maxPathBytes,
+              !hasControlOrBidiChars(trimmed),
+              !trimmed.contains("\\"),
+              !isWindowsDrivePath(trimmed),
+              !trimmed.hasPrefix("~"),
+              !trimmed.hasSuffix("/"),
+              !hasDotDotSegment(trimmed)
+        else {
+            return true
+        }
+
+        let isRelative = !trimmed.hasPrefix("/")
+        let clean = cleanPOSIXPath(trimmed)
+        if clean == "." || clean == "/" || clean == ".." || clean.hasPrefix("../") {
+            return true
+        }
+
+        let segments = clean.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let base = segments.last else { return true }
+        if isSecretFilename(base) {
+            return true
+        }
+        for seg in segments {
+            let lowerSeg = seg.lowercased()
+            if secretFolderNames.contains(lowerSeg) || isSecretFilename(seg) {
+                return true
+            }
+        }
+
+        let cleanCwd: String
+        if let cwd, !cwd.isEmpty, cwd.hasPrefix("/"), !hasControlOrBidiChars(cwd), !cwd.contains("\\"), !hasDotDotSegment(cwd) {
+            cleanCwd = cleanPOSIXPath(cwd)
+        } else {
+            cleanCwd = ""
+        }
+
+        do {
+            try checkSafety(cleanPath: clean, cleanCwd: cleanCwd, isRelative: isRelative)
+            return false
+        } catch {
+            return true
+        }
     }
 
     private static func isSecretDataStem(_ stem: String) -> Bool {
@@ -733,7 +834,7 @@ out.flush()
     ]
 
     private static let secretExtensions: Set<String> = [
-        "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "secret", "secrets", "env",
+        "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "passwd", "secret", "secrets", "env",
     ]
 
     private static let secretDataExtensions: Set<String> = [
@@ -749,7 +850,19 @@ out.flush()
         "api-key", "api_key", "apikey", "api-keys", "api_keys", "apikeys",
     ]
 
+    private static let secretFolderNames: Set<String> = [
+        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker",
+    ]
+
     private static let secretExactNames: Set<String> = [
+        ".env",
+        ".envrc",
+        ".netrc",
+        ".pgpass",
+        ".htpasswd",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
         "authorized_keys",
         "known_hosts",
         "netrc",
@@ -761,6 +874,7 @@ out.flush()
         "passwd",
         "master.passwd",
         "sudoers",
+        "credentials",
         "credentials.json",
         "credentials.yaml",
         "credentials.yml",

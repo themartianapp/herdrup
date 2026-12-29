@@ -1236,8 +1236,10 @@ public enum AgentTranscriptError: Error, Equatable, Sendable {
     case agentNotFound
     /// Not an omp agent, or herdr knows no session file for it; the Terminal view stays.
     case unsupported
-    /// The session file is missing or unreadable right now.
+    /// The session file is unreadable right now, or not written yet.
     case unavailable
+    /// The server knew the conversation, but its file is nowhere on the machine any more.
+    case conversationMissing
     /// The cursor is unknown to the server; restart from the newest page.
     case cursorExpired
     /// `subagent` names no subagent conversation of this agent (or the reader is a guest).
