@@ -200,8 +200,9 @@ travel in.
   revision order. While `more` is true, send the answer's opaque `cursor` back
   (`?cursor=<cursor>`) for the next page. The last page's `rev` is the next `since`.
 - **Conflicts:** a change with `base_rev` is written only while the item is still at that
-  revision (`0` = create only). Otherwise it is listed in `conflicts[]` with the server's copy.
-  Background pushes leave `base_rev` out.
+  revision (`0` = create only). An identical value counts as applied; otherwise a mismatch is
+  listed in `conflicts[]` with the server's copy. Background sync on iOS sends `base_rev` for
+  prompt creates and edits, not prompt deletes.
 - **Deletes** leave a tombstone (`deleted: true`, `body: null`). The hourly cron prunes
   tombstones after 90 days, and a push keeps the newest 2,000 per account. A pull that may have
   missed a pruned delete, or whose cursor is newer than the account, gets `410 reset_required`.

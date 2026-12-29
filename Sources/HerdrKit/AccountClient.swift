@@ -234,7 +234,7 @@ public struct AccountClient: Sendable {
         let request = try request("POST", "v1/sync", query: [], bearer: accessToken,
                                   body: SyncPushRequest(changes: changes, notAfter: notAfter))
         do {
-            return try await decodedResponse(for: request)
+            return try decode(await rawData(for: request))
         } catch is NoConnection {
             throw AccountError.unreachable
         } catch {
@@ -271,6 +271,15 @@ public struct AccountClient: Sendable {
     private struct NoConnection: Error {}
 
     private func data(for request: URLRequest) async throws -> Data {
+        do {
+            return try await rawData(for: request)
+        } catch is NoConnection {
+            throw AccountError.unreachable
+        }
+    }
+
+    /// Only a sync push needs to distinguish an unsent request from a lost answer.
+    private func rawData(for request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
@@ -299,15 +308,11 @@ public struct AccountClient: Sendable {
 
     private func send<Answer: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [],
                                          bearer: String? = nil, body: (any Encodable)? = nil) async throws -> Answer {
-        do {
-            return try await decodedResponse(for: request(method, path, query: query, bearer: bearer, body: body))
-        } catch is NoConnection {
-            throw AccountError.unreachable
-        }
+        let request = try request(method, path, query: query, bearer: bearer, body: body)
+        return try decode(await data(for: request))
     }
 
-    private func decodedResponse<Answer: Decodable>(for request: URLRequest) async throws -> Answer {
-        let data = try await data(for: request)
+    private func decode<Answer: Decodable>(_ data: Data) throws -> Answer {
         do {
             return try JSONDecoder().decode(Answer.self, from: data)
         } catch {
@@ -317,11 +322,7 @@ public struct AccountClient: Sendable {
 
     private func sendNoContent(_ method: String, _ path: String, bearer: String,
                                body: (any Encodable)? = nil) async throws {
-        do {
-            _ = try await data(for: request(method, path, query: [], bearer: bearer, body: body))
-        } catch is NoConnection {
-            throw AccountError.unreachable
-        }
+        _ = try await data(for: request(method, path, query: [], bearer: bearer, body: body))
     }
 
     private struct Refusal: Decodable {
