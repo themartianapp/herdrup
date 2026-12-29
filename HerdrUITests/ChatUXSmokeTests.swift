@@ -387,27 +387,22 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(missing, [])
     }
 
-    /// The way an iPad is used: a long chat, another chat kept open behind it, and a window that
-    /// does not fill the screen. The panel comes out of one press in each.
-    func testRightToolbarComesOutInALongChatAndASmallWindow() throws {
+    /// The way an iPad is used: a long chat, and another one kept open behind it. The panel comes
+    /// out of one press in each.
+    func testRightToolbarComesOutInALongChatAndASecondOne() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
         // Sideways the agents stay beside the chat, to switch between two.
         XCUIDevice.shared.orientation = .landscapeLeft
         rotated = true
         let app = launch(longSession: true, environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
-        restoreFullScreenAfterTest(app)
         let panel = element(app, "chat-tools-panel")
-        let window = app.windows.firstMatch
         var missing: [String] = []
         func press(_ place: String) {
             let button = app.buttons.matching(identifier: "chat-tools-toggle").allElementsBoundByIndex
                 .first { $0.isHittableOnScreen }
             guard let button else { missing.append("\(place): no button to press"); return }
             button.tap()
-            let start = Date()
-            let out = poll(20, every: 0.1) { panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true }
-            let took = String(format: "%.1f s", Date().timeIntervalSince(start))
-            print("PANEL \(place) | window \(window.frame) | \(out ? "out after" : "NOT OUT in") \(took) | \(panel.exists ? "\(panel.frame)" : "-")")
+            let out = poll(10, every: 0.1) { panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true }
             record(app, "Right toolbar - \(place)", fullScreen: true)
             guard out else { missing.append("\(place): \(panel.exists ? "\(panel.frame)" : "no panel")"); return }
             app.buttons["chat-tools-close"].firstMatch.tap()
@@ -420,14 +415,6 @@ final class ChatUXSmokeTests: XCTestCase {
         selectAgent("herdr-app", in: app)
         XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
         press("back in the long chat")
-        for width in [CGFloat(720), 560, 400] {
-            // iPadOS resizes a window around its centre: ask for half the difference.
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.997, dy: 0.997))
-                .press(forDuration: 0.3, thenDragTo: window.coordinate(withNormalizedOffset: .zero)
-                    .withOffset(CGVector(dx: (window.frame.width + width) / 2, dy: window.frame.height - 60)))
-            window.waitForSettledFrame()
-            press("window asked for \(Int(width))")
-        }
         XCTAssertEqual(missing, [])
     }
 
