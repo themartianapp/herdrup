@@ -90,6 +90,17 @@ final class StatusMotionTests: XCTestCase {
         return CGRect(x: frame.minX, y: frame.minY, width: 12, height: frame.height)
     }
 
+    /// Scrolls the status board, which takes at most half the chat, until `row` is wholly in it.
+    private func reveal(_ row: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let board = app.descendants(matching: .any)["chat-status-board"].firstMatch
+        XCTAssertTrue(board.exists(within: 5), "the status board should be open", file: file, line: line)
+        for _ in 0..<6 where !board.frame.contains(row.frame) {
+            if row.frame.midY > board.frame.midY { board.swipeUp(velocity: .slow) } else { board.swipeDown(velocity: .slow) }
+            row.waitForSettledFrame()
+        }
+        XCTAssertTrue(board.frame.contains(row.frame), "\(row.frame) should be inside the board \(board.frame)", file: file, line: line)
+    }
+
     /// A chat card row by its identifier and the start of its accessibility label.
     private func chatRow(_ app: XCUIApplication, _ identifier: String, _ label: String) -> XCUIElement {
         app.descendants(matching: .any)
@@ -181,24 +192,29 @@ final class StatusMotionTests: XCTestCase {
 
         let running = chatRow(app, "chat-gitmoot-review-row", "PR #697 · herdr,")
         XCTAssertTrue(running.exists(within: 12), "the running review should list: \(app.debugDescription)")
+        reveal(running, in: app)
         XCTAssertGreaterThanOrEqual(changedPhotos(of: dotColumn(of: running), named: "running review dot",
                                                   expectingMotion: true), 2,
                                     "the running review's dot pulses on screen")
         let check = chatRow(app, "chat-ci-check-row", "PR #748")
         XCTAssertTrue(check.exists(within: 8), "the CI card should list the running check")
+        reveal(check, in: app)
         XCTAssertGreaterThanOrEqual(changedPhotos(of: dotColumn(of: check), named: "running CI check dot",
                                                   expectingMotion: true), 2,
                                     "the running CI check's dot pulses on screen")
 
         let finished = app.buttons["chat-gitmoot-reviews-finished"]
-        XCTAssertTrue(finished.waitForHittable(timeout: 8), "the finished review folds under its disclosure")
+        XCTAssertTrue(finished.exists(within: 8), "the finished review folds under its disclosure")
+        reveal(finished, in: app)
         finished.tap()
         let approved = chatRow(app, "chat-gitmoot-review-row", "PR #1112 · herdrup,")
         XCTAssertTrue(approved.exists(within: 6), "the approved review should unfold")
+        reveal(approved, in: app)
         XCTAssertEqual(changedPhotos(of: dotColumn(of: approved), named: "approved review dot",
                                      expectingMotion: false), 0,
                        "a finished review's dot holds still")
 
+        reveal(check, in: app)
         check.tap()
         XCTAssertTrue(app.descendants(matching: .any)["chat-ci-check-sheet"].firstMatch.exists(within: 8),
                       "the running check's runs should open")

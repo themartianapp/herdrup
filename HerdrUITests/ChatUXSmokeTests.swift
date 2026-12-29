@@ -50,7 +50,10 @@ final class ChatUXSmokeTests: XCTestCase {
     private func tailGap(_ app: XCUIApplication) -> CGFloat {
         let composer = app.descendants(matching: .any)["composer-card"].firstMatch
         XCTAssertTrue(composer.exists, app.debugDescription)
-        return composer.frame.minY - app.staticTexts["chat-model"].frame.maxY
+        // The status line, where the chat shows one, sits between the last line and the composer.
+        let statusLine = app.buttons["chat-status-line"]
+        let below = statusLine.exists ? statusLine : composer
+        return below.frame.minY - app.staticTexts["chat-model"].frame.maxY
     }
 
     private func assertTailGap(_ app: XCUIApplication, _ moment: String) {
@@ -717,12 +720,15 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(model.label.contains("fixture-model"))
         XCTAssertEqual(model.label, "Model: omp, fixture, fixture-model, effort high",
                        "the model line names the harness and effort (omp · fixture-model · high)")
+        openStatusBoard(in: app)
         XCTAssertTrue(app.staticTexts["Review the table"].exists)
-        XCTAssertTrue(app.staticTexts["Ship after review"].exists)
+        XCTAssertTrue(app.staticTexts["Ship after review"].exists(within: 5), app.debugDescription)
         // The pause icon marks a blocked item; the long "Blocked · <blocker>" line is gone.
         let blockedText = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Blocked ·", "Independent review")
         XCTAssertEqual(app.descendants(matching: .any).matching(blockedText).count, 0, app.debugDescription)
         record(app, "Native current model, expanded TODO and fixture recap")
+        app.buttons["chat-status-line"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-status-board"].firstMatch.gone(within: 5), "the board closes")
 
         app.buttons["terminal-actions"].tap()
         app.buttons["Reset"].tap()
