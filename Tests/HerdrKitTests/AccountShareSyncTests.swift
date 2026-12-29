@@ -366,6 +366,36 @@ final class AccountShareSyncTests: XCTestCase {
         XCTAssertEqual(service.body("prompts", id)?["text"] as? String, "remote")
     }
 
+    func testFailedShareUploadDoesNotConsumeTheLocalConflictNotice() async throws {
+        let engine = try engine()
+        let local = FakeLocalStore(machines: [])
+        let sync = AccountLocalSync(engine: engine, store: local)
+        let id = UUID()
+        let key = id.uuidString.lowercased()
+        service.write("prompts", key, body: ["text": "original"])
+        _ = try await sync.run()
+        local.setPrompts([LocalPrompt(id: id, title: "", text: "phone")])
+        service.write("prompts", key, body: ["text": "web"])
+        let store = FakeShareStore(shares: [])
+        let share = access(Self.enyoID)
+        store.add(share, account: Self.accountA)
+        let shares = AccountShareSync(engine: engine, store: store, account: Self.accountA)
+        do {
+            _ = try await sync.run {
+                self.service.pushRefusal = { _ in .error(503, "unavailable") }
+                return try await shares.run()
+            }
+            XCTFail("expected the share upload to fail")
+        } catch AccountError.refused(503, _, _, _, _) {}
+        service.pushRefusal = nil
+        XCTAssertEqual(local.prompts.first?.text, "web")
+        let retry = try await sync.run { try await shares.run() }
+        XCTAssertEqual(retry.conflicts, 1)
+        XCTAssertNotNil(service.body("shares", share.id))
+        let settled = try await sync.run { try await shares.run() }
+        XCTAssertNil(settled.problems)
+    }
+
     func testAShareLeftWhileTheRunWaitsIsDeletedByTheNextRun() async throws {
         let enyo = access(Self.enyoID)
         let store = FakeShareStore(shares: [])

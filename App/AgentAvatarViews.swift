@@ -188,6 +188,7 @@ struct AgentAvatarView: View {
     private enum Source {
         case agent(AgentInfo?)
         case gramSender(String)
+        case agentMessageSender(String)
     }
 
     private let source: Source
@@ -220,10 +221,21 @@ struct AgentAvatarView: View {
         accessibilityID = nil
     }
 
+    /// A chat agent message sender, by name: uses the roster agent's configured avatar
+    /// (photo or mascot) when known, else the deterministic mascot (`AgentMascot.forName`).
+    init(agentMessageSender: String, size: CGFloat) {
+        source = .agentMessageSender(agentMessageSender)
+        name = agentMessageSender
+        self.size = size
+        glyphSize = (size * 0.45).rounded()
+        accessibilityID = nil
+    }
+
     private var agent: AgentInfo? {
         switch source {
         case .agent(let info): return info
         case .gramSender(let from): return directory?.agent(forGramSender: from)
+        case .agentMessageSender(let from): return directory?.agent(forGramSender: from)
         }
     }
 
@@ -233,7 +245,18 @@ struct AgentAvatarView: View {
         #endif
         let agent = agent
         let descriptor = agent.flatMap { info in directory.map { $0.descriptor(for: info) } ?? info.avatar }
-        let appearance = AgentAvatarAppearance.resolve(descriptor)
+        let resolved = AgentAvatarAppearance.resolve(descriptor)
+        let appearance: AgentAvatarAppearance = {
+            if case .agentMessageSender(let senderName) = source {
+                switch resolved {
+                case .mascot, .image:
+                    return resolved
+                case .initial, .unknownMascot:
+                    return .mascot(AgentMascot.forName(senderName))
+                }
+            }
+            return resolved
+        }()
         let (face, identifier, label) = render(appearance)
         let drawn = face
             .frame(width: size, height: size)

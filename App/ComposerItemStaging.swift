@@ -80,30 +80,43 @@ enum PastedFile {
     /// same per-file size cap as the paperclip), read through `type` from
     /// `stagingType(of:)`.
     static func stage(_ provider: NSItemProvider, as type: UTType) async -> Staged {
+        await start(provider, as: type)()
+    }
+
+    /// Asks for one item's bytes NOW and returns what waits for the staged copy. An async
+    /// function would only ask once its task runs, which for a drop is after the handler
+    /// returned (`startStaging`).
+    private static func start(_ provider: NSItemProvider, as type: UTType) -> () async -> Staged {
+        let (results, result) = AsyncStream.makeStream(of: Staged.self)
+        load(provider, as: type) { staged in
+            result.yield(staged)
+            result.finish()
+        }
+        return {
+            for await staged in results { return staged }
+            return Staged()
+        }
+    }
+
+    private static func load(_ provider: NSItemProvider, as type: UTType,
+                             then done: @escaping @Sendable (Staged) -> Void) {
         // A file url is a REFERENCE, not bytes: loading it as a file representation
         // yields a temp file containing the path text. Resolve it to the real file and
         // copy from there, inside a security scope, because a document picked outside the
         // app's container is only readable while that scope is open.
         if type.conforms(to: .fileURL) {
-            let objectResult: Staged? = await withCheckedContinuation { continuation in
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    continuation.resume(returning: url.map(stageReferencedFile))
-                }
-            }
-            if let objectResult { return objectResult }
-            // A pasteboard item can advertise public.file-url bytes alongside its
-            // Finder icon without vending an NSURL object. Read that same reference,
-            // not the image representation or a temporary file containing URL text.
-            return await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url { return done(stageReferencedFile(url)) }
+                // A pasteboard item can advertise public.file-url bytes alongside its
+                // Finder icon without vending an NSURL object. Read that same reference,
+                // not the image representation or a temporary file containing URL text.
                 provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
                     let source = data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                    guard let source, source.isFileURL else {
-                        continuation.resume(returning: Staged())
-                        return
-                    }
-                    continuation.resume(returning: stageReferencedFile(source))
+                    guard let source, source.isFileURL else { return done(Staged()) }
+                    done(stageReferencedFile(source))
                 }
             }
+            return
         }
 
         let typeIdentifier = type.identifier
@@ -120,62 +133,80 @@ enum PastedFile {
         }()
         let mime = type.preferredMIMEType ?? (isImage ? "image/jpeg" : "application/octet-stream")
 
-        let fromFile: ComposerAttachment? = await withCheckedContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { source, _ in
-                // The url is only valid inside this handler, so the copy happens here.
-                let attachment = source.flatMap { url in
-                    ComposerStaging.copy(of: url, named: name).map {
-                        ComposerAttachment(name: name, mime: mime, isImage: isImage, staged: $0)
-                    }
+        provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { source, _ in
+            // The url is only valid inside this handler, so the copy happens here.
+            let fromFile = source.flatMap { url in
+                ComposerStaging.copy(of: url, named: name).map {
+                    ComposerAttachment(name: name, mime: mime, isImage: isImage, staged: $0)
                 }
-                continuation.resume(returning: attachment)
             }
-        }
-        if let fromFile { return Staged(attachment: fromFile) }
+            if let fromFile { return done(Staged(attachment: fromFile)) }
 
-        // In-memory pasteboards can vend encoded bytes but no file URL.
-        return await withCheckedContinuation { continuation in
+            // In-memory pasteboards can vend encoded bytes but no file URL.
             provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
                 let attachment = data.flatMap {
                     GramStaging.stageData($0, named: name, in: ComposerStaging.session,
                                           maxBytes: ComposerStaging.maxFileBytes)
                         .map { ComposerAttachment(name: name, mime: mime, isImage: isImage, staged: $0) }
                 }
-                continuation.resume(returning: Staged(attachment: attachment))
+                done(Staged(attachment: attachment))
             }
         }
     }
 
-    /// Stages a DROP of several items one after another, into the shape a paperclip pick
-    /// produces, so a composer that takes picks (the guest pane) takes a drop through the
-    /// very same callback. Items that are not files are skipped; at most `room` stage, and
-    /// the rest are named in the note in the attach picker's wording.
-    static func stageAll(_ providers: [NSItemProvider], room: Int) async -> ComposerPickOutcome {
-        var outcome = ComposerPickOutcome()
-        var refusals: [String] = []
-        var bad = 0
-        var capped = 0
+    /// Asks for the files of a DROP and returns what waits for each, in drag order. Items
+    /// that are not files are skipped.
+    ///
+    /// Call it from the drop handler itself, never from a task the handler starts: once the
+    /// handler returns, the drag session can end, and an item not asked for by then can no
+    /// longer be read (herdrup#722). The files past `room` are only copied when waited for,
+    /// which is when an earlier one failed and left its place.
+    static func startStaging(_ providers: [NSItemProvider], room: Int) -> [() async -> Staged] {
+        var loads: [() async -> Staged] = []
         for provider in providers {
             guard let type = stagingType(of: provider) else { continue }
-            guard outcome.files.count < room else {
-                capped += 1
-                continue
+            if loads.count < room {
+                loads.append(start(provider, as: type))
+            } else {
+                loads.append { await stage(provider, as: type) }
             }
-            let staged = await stage(provider, as: type)
-            guard let file = staged.attachment, let stagedFile = file.staged else {
-                if let refusal = staged.refusal { refusals.append(refusal) } else { bad += 1 }
-                continue
-            }
-            outcome.files.append(ComposerPickedFile(name: file.name, mime: file.mime,
-                                                    isImage: file.isImage, staged: stagedFile))
         }
-        var parts: [String] = []
-        if bad > 0 { parts.append(bad == 1 ? "1 item too large or unreadable" : "\(bad) items too large or unreadable") }
-        if capped > 0 { parts.append("\(capped) over the \(ComposerStaging.maxAttachments)-file limit") }
-        let skipped = parts.isEmpty ? nil : "Skipped: " + parts.joined(separator: "; ") + "."
-        let notes = refusals + (skipped.map { [$0] } ?? [])
-        outcome.note = notes.isEmpty ? nil : notes.joined(separator: " ")
-        return outcome
+        return loads
+    }
+
+    /// Stages a DROP of several items into the shape a paperclip pick produces, so a composer
+    /// that takes picks (the guest pane) takes a drop through the very same callback. Items
+    /// that are not files are skipped; at most `room` stage, and the rest are named in the
+    /// note in the attach picker's wording. Asks for the files before it returns
+    /// (`startStaging`); the outcome is waited for afterwards.
+    static func stageAll(_ providers: [NSItemProvider], room: Int) -> () async -> ComposerPickOutcome {
+        let loads = startStaging(providers, room: room)
+        return {
+            var outcome = ComposerPickOutcome()
+            var refusals: [String] = []
+            var bad = 0
+            var capped = 0
+            for load in loads {
+                guard outcome.files.count < room else {
+                    capped += 1
+                    continue
+                }
+                let staged = await load()
+                guard let file = staged.attachment, let stagedFile = file.staged else {
+                    if let refusal = staged.refusal { refusals.append(refusal) } else { bad += 1 }
+                    continue
+                }
+                outcome.files.append(ComposerPickedFile(name: file.name, mime: file.mime,
+                                                        isImage: file.isImage, staged: stagedFile))
+            }
+            var parts: [String] = []
+            if bad > 0 { parts.append(bad == 1 ? "1 item too large or unreadable" : "\(bad) items too large or unreadable") }
+            if capped > 0 { parts.append("\(capped) over the \(ComposerStaging.maxAttachments)-file limit") }
+            let skipped = parts.isEmpty ? nil : "Skipped: " + parts.joined(separator: "; ") + "."
+            let notes = refusals + (skipped.map { [$0] } ?? [])
+            outcome.note = notes.isEmpty ? nil : notes.joined(separator: " ")
+            return outcome
+        }
     }
 
     /// Stages the file a file url names, under the file's own name.

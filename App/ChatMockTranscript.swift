@@ -252,8 +252,9 @@ final class ChatMockConversation: @unchecked Sendable {
     /// full messages (including one `gitmoot_message_not_found` error); `unsupported` omits
     /// the capability to exercise the fallback sheet.
     static var gitmootMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_GITMOOT"] }
+    static var chatBoard: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_BOARD"] == "1" }
     static var gitmoot: Bool { gitmootMode == "1" || gitmootMode == "unsupported" }
-    static var gitmootCapability: String { gitmootMode == "1" ? #","gitmoot_message_show":true"# : "" }
+    static var gitmootCapability: String { (gitmootMode == "1" || chatBoard) ? #","gitmoot_message_show":true"# : "" }
     /// `HERDR_MOCK_CHAT_COMPACTING=<seconds>`: serves a transcript with `compacting` active
     /// for `<seconds>` seconds from the first transcript read, then clears `compacting` and
     /// appends a `summary` entry with token counts (`163k → 35k`).
@@ -477,7 +478,7 @@ final class ChatMockConversation: @unchecked Sendable {
     /// render finished, ordered as herdr sends them (running first, newest first). A guest
     /// gets no assignment and no transcript to open.
     private var subagents: [[String: Any]]? {
-        guard UITestConfig.environment["HERDR_CHAT_UX_SUBAGENTS"] == "1" else { return nil }
+        guard UITestConfig.environment["HERDR_CHAT_UX_SUBAGENTS"] == "1" || Self.chatBoard else { return nil }
         let owner = audience == .owner
         let now = Self.launchMs
         func subagent(_ id: String, agent: String, label: String, status: String, startedAgo: UInt64,
@@ -542,7 +543,7 @@ final class ChatMockConversation: @unchecked Sendable {
     /// sends them (pending first, newest first): one running in a remote Rust sandbox, one
     /// approved on this machine with no findings. A guest gets no summary and no transcript.
     private var reviews: [[String: Any]]? {
-        guard UITestConfig.environment["HERDR_CHAT_UX_REVIEWS"] == "1" else { return nil }
+        guard UITestConfig.environment["HERDR_CHAT_UX_REVIEWS"] == "1" || Self.chatBoard else { return nil }
         let owner = audience == .owner
         let now = Self.launchMs
         func review(_ runID: String, repo: String, pr: UInt64, reviewer: String, status: String,
@@ -617,7 +618,7 @@ final class ChatMockConversation: @unchecked Sendable {
     /// active first then finished: one running PR check with live jobs, one finished failed PR.
     private var ciChecks: [[String: Any]]? {
         guard audience == .owner,
-              UITestConfig.environment["HERDR_CHAT_UX_CI_CHECKS"] == "1" else { return nil }
+              UITestConfig.environment["HERDR_CHAT_UX_CI_CHECKS"] == "1" || Self.chatBoard else { return nil }
         let now = Self.launchMs
         func job(_ name: String, status: String, conclusion: String? = nil,
                  startedAgo: UInt64? = nil, completedAgo: UInt64? = nil,
@@ -1019,6 +1020,7 @@ final class ChatMockConversation: @unchecked Sendable {
         if Self.images { result.append(Self.imagesTurn(at: Self.today(15, 45), author: "owner", authorName: nil)) }
         if Self.attachments { result += Self.attachmentsTurns(at: Self.today(15, 50)) }
         if Self.gitmoot { result.append(Self.gitmootTurn(at: Self.today(16, 0))) }
+        if Self.chatBoard { result.append(Self.chatBoardTurn(at: Self.today(16, 5))) }
         result.append(second)
         return result
     }
@@ -1177,6 +1179,101 @@ final class ChatMockConversation: @unchecked Sendable {
                 "text": "Both hosts are rolled to `791967ab6da0` with zero restarts, and herdrup-ci isolated 20.2 min of iPhone launch overhead in `#702411`.",
             ]),
             Self.entry("gm1e", ts + 26_000, ["kind": "turn_end", "status": "done"]),
+        ]
+    }
+
+    /// `HERDR_MOCK_CHAT_BOARD=1`: invented agent messages, an inline answer, a standalone sent
+    /// message, three neighbouring quiet updates, and a finished and a failed background job for
+    /// simulator screenshots (designs A1 & S1).
+    private static func chatBoardTurn(at ts: UInt64) -> [[String: Any]] {
+        let incomingBody = """
+        gitmoot reply event for org-reply:herdr-app: New inbox activity; message 901001 [message] thread 901001 from isim; gitmoot message show 901001: Can we ship the updated chat board layout once the simulator pictures look clean and every check is green…. message 901002 [message] thread 901002 from jarvis; gitmoot message show 901002: Reminder: keep every card neutral with no status tint.
+        """
+        let quietOne = """
+        gitmoot reply event for org-reply:herdr-app: message 901010 [message, no answer needed] thread 901010 from herdrup-ci; gitmoot message show 901010: Build cache warmed for iOS simulator shard 2.
+        """
+        let quietTwo = """
+        gitmoot reply event for org-reply:herdr-app: message 901011 [notification] thread 901011 from @system; gitmoot message show 901011: Nightly token check passed.
+        """
+        let quietThree = """
+        gitmoot reply event for org-reply:herdr-app: message 901012 [message, no answer needed] thread 901012 from isim; gitmoot message show 901012: Notes synced to the shared board.
+        """
+        return [
+            Self.entry("cb1u", ts, [
+                "kind": "user", "author": "owner",
+                "text": "Coordinate with the team and check the board status.",
+            ]),
+            Self.entry("cb1n1", ts + 5_000, [
+                "kind": "note",
+                "source": "gitmoot",
+                "title": "gitmoot reply event for org-reply:herdr-app",
+                "body": incomingBody,
+                "message_ids": ["901001", "901002"],
+            ]),
+            Self.entry("cb1s1", ts + 12_000, [
+                "kind": "step",
+                "tool": "bash",
+                "intent": "Reply to isim and update herdrup-ci",
+                "status": "ok",
+                "messages_sent": [
+                    [
+                        "id": "901020",
+                        "to": "isim",
+                        "reply_to": "901001",
+                        "text": "Yes — the bubbles and status line are ready for screenshots.",
+                        "text_truncated": false,
+                    ],
+                    [
+                        "id": "901021",
+                        "to": "herdrup-ci",
+                        "text": "Queued the simulator pass after the current Mac job finishes.",
+                        "text_truncated": false,
+                    ],
+                ],
+            ]),
+            Self.entry("cb1q1", ts + 18_000, [
+                "kind": "note", "source": "gitmoot",
+                "title": "gitmoot reply event for org-reply:herdr-app",
+                "body": quietOne, "message_ids": ["901010"],
+            ]),
+            Self.entry("cb1q2", ts + 19_000, [
+                "kind": "note", "source": "gitmoot",
+                "title": "gitmoot reply event for org-reply:herdr-app",
+                "body": quietTwo, "message_ids": ["901011"],
+            ]),
+            Self.entry("cb1q3", ts + 20_000, [
+                "kind": "note", "source": "gitmoot",
+                "title": "gitmoot reply event for org-reply:herdr-app",
+                "body": quietThree, "message_ids": ["901012"],
+            ]),
+            Self.entry("cb1j1", ts + 21_000, [
+                "kind": "note", "source": "async_result",
+                "title": "Background job board-shots (make shots) has completed.",
+                "body": "Resume your work using the result below.\nexit 0\nSaved 4 pictures.\nOutput: proc://board-shots/streams/0",
+            ]),
+            Self.entry("cb1j2", ts + 21_500, [
+                "kind": "note", "source": "async_result",
+                "title": "Background job ios-tests (swift test) has completed.",
+                "body": "Resume your work using the result below.\nExecuted 21 tests, with 1 failure\n[took 41.2s]\n[exit code 1]",
+            ]),
+            Self.entry("cb1j3", ts + 21_700, [
+                "kind": "note", "source": "async_result",
+                "title": "Background job watch-build (make watch) has completed.",
+                "body": "Resume your work using the result below.\nThe build is up.\n[took 12.4s]",
+            ]),
+            Self.entry("cb1p", ts + 22_000, [
+                "kind": "plan",
+                "items": [
+                    ["text": "Port agent message bubbles and mascots", "done": true, "status": "completed"],
+                    ["text": "Move status cards behind the status line", "done": false, "status": "in_progress"],
+                    ["text": "Capture iPhone and iPad simulator screenshots", "done": false, "status": "pending"],
+                ],
+            ]),
+            Self.entry("cb1r", ts + 25_000, [
+                "kind": "reply", "final": true,
+                "text": "Replied to `isim`, notified `herdrup-ci`, and folded the three quiet updates below.",
+            ]),
+            Self.entry("cb1e", ts + 26_000, ["kind": "turn_end", "status": "done"]),
         ]
     }
 
@@ -1901,7 +1998,7 @@ enum ChatMockAttachments {
 /// tests cover both full rendering and per-message error fallback.
 enum ChatMockGitmootMessages {
     static func handle(id: String, params: [String: Any]) -> String {
-        guard ChatMockConversation.gitmootMode == "1" else {
+        guard ChatMockConversation.gitmootMode == "1" || ChatMockConversation.chatBoard else {
             return ChatMockConversation.error(
                 id: id,
                 code: "invalid_request",
@@ -1952,6 +2049,28 @@ enum ChatMockGitmootMessages {
                 code: "gitmoot_message_not_found",
                 message: "message 702424 not found"
             )
+        case "901001":
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gitmoot_message",
+                "id": "901001",
+                "thread_id": "901001",
+                "from": "isim",
+                "to": "herdr-app",
+                "message": "ISIM: Can we ship the updated chat board layout once the simulator pictures look clean and every check is green? Make sure both phone and iPad side-by-side widths keep the status panel under half the screen.",
+                "created_at": "2026-12-29T09:15:00Z",
+                "kind": "message",
+            ])
+        case "901002":
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gitmoot_message",
+                "id": "901002",
+                "thread_id": "901002",
+                "from": "jarvis",
+                "to": "herdr-app",
+                "message": "The owner would like to see the pictures first.",
+                "created_at": "2026-12-29T09:16:00Z",
+                "kind": "message",
+            ])
         default:
             return ChatMockConversation.error(
                 id: id,

@@ -18,6 +18,8 @@ import HerdrKit
 ///   (`update_manifest_unreachable`), so Try again has nothing to install.
 /// - `lostapply`: the status file holds yesterday's failed attempt for the same build, and
 ///   `update_apply` drops the connection without starting anything.
+/// - `settled`: herdr has a downloaded update waiting for its restart, and restarts into it on
+///   its own `settleSeconds` after the app first asked.
 ///
 /// Every update drops the connection while it switches over: two `update_status` polls fail.
 /// Everything else is the plain mock daemon.
@@ -25,7 +27,7 @@ enum ServerUpdateMock {
     enum Scenario: String {
         case available, updating, failed, rolledBack = "rolledback", needsAttention = "needsattention"
         case restart, old, guest
-        case failedCheck = "failedcheck", lostApply = "lostapply"
+        case failedCheck = "failedcheck", lostApply = "lostapply", settled
     }
 
     static let host = "mac-mini"
@@ -34,6 +36,9 @@ enum ServerUpdateMock {
         Scenario(rawValue: UITestConfig.environment["HERDR_MOCK_UPDATE"]?.lowercased() ?? "")
             ?? .available
     }
+
+    /// Every return to the app and to Settings asks again.
+    static let refreshInterval: Duration = .zero
 
     /// Fast polls, so a whole update takes a few seconds in the simulator.
     static let follower = ServerUpdateFollower(intervalNanoseconds: 400_000_000, maxSilentPolls: 20,
@@ -83,6 +88,9 @@ final class ServerUpdateMockServer: @unchecked Sendable {
     private var steps: [Step] = []
     private var attemptJSON: String?
     private var restartLater = false
+    /// `settled`: when herdr restarts.
+    private var settlesAt: Date?
+    private static let settleSeconds: TimeInterval = 5
 
     init(scenario: ServerUpdateMock.Scenario) {
         self.scenario = scenario
@@ -94,6 +102,10 @@ final class ServerUpdateMockServer: @unchecked Sendable {
     func answer(id: String, method: String, params: [String: Any]) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
+        if let settlesAt, !updated, Date() >= settlesAt {
+            updated = true
+            attemptJSON = settledAttempt(outcome: "updated")
+        }
         switch method {
         case "ping":
             return ok(id, ping)
@@ -114,6 +126,10 @@ final class ServerUpdateMockServer: @unchecked Sendable {
         case "server.update_status":
             if scenario == .old { return unknownMethod(id) }
             if scenario == .guest { return error(id, "guest_forbidden", "guests cannot update herdr") }
+            if scenario == .settled, settlesAt == nil {
+                settlesAt = Date().addingTimeInterval(Self.settleSeconds)
+                attemptJSON = settledAttempt(outcome: "downloaded_restart_required")
+            }
             return try status(id: id)
         default:
             return nil
@@ -140,8 +156,12 @@ final class ServerUpdateMockServer: @unchecked Sendable {
             : #"{"version":"0.9.3-preview.2026-10-06-4c1e9a2b5d10","commit":"4c1e9a2b5d10","build_id":"\#(Self.oldBuild)","protocol":22,"endpoint_generation":1,"commit_time":1791280000}"#
         let latest = #"{"version":"0.9.5-preview.2026-10-28-8a02b8349f3c","commit":"8a02b8349f3c0000000000000000000000000000","build_id":"\#(Self.newBuild)","built_at":"2026-10-28T08:00:00Z","commit_time":1793108998,"notes":"folders, stars, avatars, and answering agents from a notification.","size":\#(Self.totalMB * Self.mb),"protocol":22,"endpoint_generation":1}"#
         let available = !updated && !rolledBack
-        let mode = scenario == .restart ? #""mode":"restart_required","reason":"systemd_main_process""# : #""mode":"live""#
+        let mode = scenario == .restart || scenario == .settled ? #""mode":"restart_required","reason":"systemd_main_process""# : #""mode":"live""#
         return #"{"type":"update_check","running":\#(running),"latest":\#(latest),"update_available":\#(available),\#(mode)}"#
+    }
+
+    private func settledAttempt(outcome: String) -> String {
+        #"{"attempt_id":"upd-later","build_id":"\#(Self.newBuild)","from":"0.9.3-preview.2026-10-06-4c1e9a2b5d10 (4c1e9a2b)","to":"0.9.5-preview.2026-10-28-8a02b8349f3c (8a02b834)","phase":"installing","bytes_done":\#(Self.totalMB * Self.mb),"bytes_total":\#(Self.totalMB * Self.mb),"restart_later":true,"outcome":"\#(outcome)"}"#
     }
 
     private func apply(id: String, params: [String: Any]) -> String {
@@ -179,7 +199,7 @@ final class ServerUpdateMockServer: @unchecked Sendable {
         case .restart:
             return download + checks + [Step(phase: "installing", mb: Self.totalMB),
                                         Step(phase: "installing", mb: Self.totalMB, outcome: "downloaded_restart_required")]
-        case .available, .failed, .old, .guest, .lostApply:
+        case .available, .failed, .old, .guest, .lostApply, .settled:
             return download + checks + switching + [ending("updated")]
         }
     }

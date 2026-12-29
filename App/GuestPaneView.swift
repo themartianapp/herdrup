@@ -89,6 +89,7 @@ struct GuestPaneView: View {
     @State private var topicsCapable = false
     /// Device-wide preference: show every step, command and path in chat (default: simple view).
     @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
+    @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
     /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
     /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
     /// prompt history) for this granted agent.
@@ -183,7 +184,8 @@ struct GuestPaneView: View {
         Binding(
             get: { phoneToolsSheetPresented },
             set: { presented in
-                if !presented, tools.panel.isOpen {
+                // A resize also dismisses the sheet, but the dock now owns the panel.
+                if !presented, phoneToolsSheetPresented {
                     showTool(nil)
                 }
             }
@@ -193,9 +195,8 @@ struct GuestPaneView: View {
         Binding(
             get: { tools.panel.phoneDetent == .full ? .large : .medium },
             set: { detent in
-                let next: SidePanelSheetDetent = (detent == .large) ? .full : .half
-                tools.panel.phoneDetent = next
-                tools.panel.isFullSize = (next == .full)
+                guard phoneToolsSheetPresented else { return }
+                tools.panel.phoneDetent = detent == .large ? .full : .half
                 saveSidePanelMemory()
             }
         )
@@ -346,7 +347,9 @@ struct GuestPaneView: View {
                  eventsPaneID: nil, isActive: true, live: availability == .running,
                  agentStatus: matchedAgent?.agentStatus,
                  wakePhase: wakePhase, onWake: wakeSleepingAgent,
-                 agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
+                 agentKind: matchedAgent?.agent,
+                 agentName: matchedAgent?.name ?? displayAccess.agentName,
+                 ground: Palette.groundMachine,
                  onOpenTerminal: { tab = .terminal },
                  findRequest: findRequest,
                  onFindResult: { index, total, capped in findMatches = (index, total, capped) },
@@ -487,7 +490,13 @@ struct GuestPaneView: View {
         .padding(.trailing, dockedToolsTrailingInset)
         .overlay { toolsOverlay }
         .sheet(isPresented: phoneToolsSheetBinding) { phoneToolsSheet }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            let wasDockable = canDockTools
+            paneWidth = width
+            if wasDockable != canDockTools, toolsVisible {
+                tools.transferSearchFocus()
+            }
+        }
         .onChange(of: toolsCoverChat) { _, covered in
             if covered { replyFocused = false }
         }
@@ -759,9 +768,7 @@ struct GuestPaneView: View {
                 tools.panel.isFullSize.toggle()
             }
         } else {
-            let next: SidePanelSheetDetent = tools.panel.phoneDetent == .full ? .half : .full
-            tools.panel.phoneDetent = next
-            tools.panel.isFullSize = (next == .full)
+            tools.panel.phoneDetent = tools.panel.phoneDetent == .full ? .half : .full
         }
         saveSidePanelMemory()
     }
@@ -831,6 +838,7 @@ struct GuestPaneView: View {
         ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: matchedAgent,
                        paneID: displayAccess.agentTarget, hostID: "guest:\(displayAccess.id)",
                        isDocked: toolsWidth != nil,
+                       isFullSize: canDockTools ? tools.panel.isFullSize : tools.panel.phoneDetent == .full,
                        isPlaybackAllowed: toolsVisible && !dictating,
                        isGuest: true,
                        onToggleFullSize: togglePanelFullSize,
@@ -1086,6 +1094,13 @@ struct GuestPaneView: View {
                           systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
                 }
                 .accessibilityIdentifier("chat-toggle-details")
+                Button {
+                    foldAgentMessages.toggle()
+                } label: {
+                    Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
+                          systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
+                }
+                .accessibilityIdentifier("chat-toggle-fold-agent-messages")
             }
             if let action = guestPush.status(for: access).action {
                 Button { runPushAction(action) } label: {
@@ -1510,9 +1525,10 @@ struct GuestPaneView: View {
         let files = TerminalFileDrop.files(in: providers)
         guard canAttach, !files.isEmpty else { return false }
         let room = ComposerStaging.maxAttachments - attachments.count
+        let staging = PastedFile.stageAll(files, room: room)
         loadingAttachment = true
         Task { @MainActor in
-            let outcome = await PastedFile.stageAll(files, room: room)
+            let outcome = await staging()
             loadingAttachment = false
             addPicked(outcome)
         }

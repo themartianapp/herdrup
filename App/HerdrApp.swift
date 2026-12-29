@@ -4155,7 +4155,10 @@ struct TerminalHomeView: View {
         .environment(avatars)
         .environment(wakeStore)
         .environment(paneAgentStore)
-        .task { attachServerUpdate() }
+        // Also on every return to the app: herdr may have been updated or restarted meanwhile.
+        .task(id: scenePhase == .active) {
+            if serverUpdate == nil || scenePhase == .active { attachServerUpdate() }
+        }
         // An update landed: the new server may support what the old one didn't (folders,
         // avatars, …). Ask it again instead of keeping the old answer for this home's life.
         .onChange(of: serverUpdate?.completedUpdates ?? 0) { _, _ in
@@ -4179,6 +4182,7 @@ struct TerminalHomeView: View {
             let model = ServerUpdateModel.forHost(key, displayName: host)
             if mock == .serverUpdate {
                 model.follower = ServerUpdateMock.follower
+                model.refreshInterval = ServerUpdateMock.refreshInterval
             } else {
                 model.ordinaryHerdr = isOrdinaryHerdr
             }
@@ -5275,7 +5279,7 @@ struct TerminalHomeView: View {
     private var terminalsSection: AnyView {
         AnyView(VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
                     terminalsCollapsed.toggle()
                 }
             } label: {
@@ -5341,7 +5345,7 @@ struct TerminalHomeView: View {
         AnyView(VStack(alignment: .leading, spacing: 0) {
             // #352: a plain list row ("Archived  1 ›") at the end of the roster, not a header.
             disclosureRow("Archived", count: fullList.archived.count, open: !archivedCollapsed) {
-                withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
                     archivedCollapsed.toggle()
                 }
             }
@@ -5505,7 +5509,7 @@ struct TerminalHomeView: View {
                               backgroundWorkAgents: backgroundWorkSupported ? section.backgroundWorkAgentCount : 0,
                               open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
-                    withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                    withAnimation(AppMotion.smoothMove(reduceMotion: reduceMotion)) {
                         idleToggled = true
                         if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
                     }
@@ -7443,6 +7447,8 @@ struct TerminalPaneContent: View {
     @State private var mode: ChatPreference.Mode
     /// Device-wide preference: show every step, command and path in chat (default: simple view).
     @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
+    /// Device-wide preference: fold neighbouring agent messages into one line until opened (default: on).
+    @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
     /// The machine answers `agent.transcript` (ping `agent_transcript`), from the client's
     /// capabilities (learned once per connection by the home screen).
     @State private var transcriptCapable = false
@@ -7658,7 +7664,8 @@ struct TerminalPaneContent: View {
         Binding(
             get: { phoneToolsSheetPresented },
             set: { presented in
-                if !presented, tools.panel.isOpen {
+                // A resize also dismisses the sheet, but the dock now owns the panel.
+                if !presented, phoneToolsSheetPresented {
                     showTool(nil)
                 }
             }
@@ -7668,9 +7675,8 @@ struct TerminalPaneContent: View {
         Binding(
             get: { tools.panel.phoneDetent == .full ? .large : .medium },
             set: { detent in
-                let next: SidePanelSheetDetent = (detent == .large) ? .full : .half
-                tools.panel.phoneDetent = next
-                tools.panel.isFullSize = (next == .full)
+                guard phoneToolsSheetPresented else { return }
+                tools.panel.phoneDetent = detent == .large ? .full : .half
                 saveSidePanelMemory()
             }
         )
@@ -7757,9 +7763,7 @@ struct TerminalPaneContent: View {
                 tools.panel.isFullSize.toggle()
             }
         } else {
-            let next: SidePanelSheetDetent = tools.panel.phoneDetent == .full ? .half : .full
-            tools.panel.phoneDetent = next
-            tools.panel.isFullSize = (next == .full)
+            tools.panel.phoneDetent = tools.panel.phoneDetent == .full ? .half : .full
         }
         saveSidePanelMemory()
     }
@@ -8256,6 +8260,7 @@ struct TerminalPaneContent: View {
                                  isActive: isForeground, live: true, agentStatus: agent?.agentStatus,
                                  wakePhase: wakePhase, onWake: wakeSleepingAgent,
                                  agentKind: agent?.agent,
+                                 agentName: agent?.name,
                                  ground: Palette.groundMachine,
                                  onOpenTerminal: { setMode(.terminal) },
                                  findRequest: findRequest,
@@ -8278,6 +8283,7 @@ struct TerminalPaneContent: View {
                         .environment(\.openChatFile, openChatFileItem)
                         .environment(\.chatFileSourceProvider, chatFileSourceProvider)
                         .padding(.leading, topicsColumnInset)
+                        .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         .onAppear {
                             topicsModel.connect(inboxChat: chatModel)
                             // A started topic that ended before its first turn (`start_failed`,
@@ -8384,6 +8390,7 @@ struct TerminalPaneContent: View {
                         // gaps between the keycaps and around the card.
                         .background(Palette.groundMachine)
                         .padding(.leading, topicsColumnInset)
+                        .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         }
                     }
             }
@@ -8425,13 +8432,21 @@ struct TerminalPaneContent: View {
             // sibling layer above the content, as Gram's floating header (`GramFloatingHeader`).
             // When the tools panel is docked, the header stays inside the chat column so
             // page title, mode switch, and action buttons never overlap the floating panel.
-            if !topicFullScreen {
+            // At full width the panel has its own header. The chat buttons would
+            // otherwise sit above Exit full size and Close and take their taps.
+            if !topicFullScreen && !(canDockTools && toolsCoverChat) {
                 floatingHeader
                     .padding(.trailing, dockedToolsTrailingInset)
                     .zIndex(1)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            let wasDockable = canDockTools
+            paneWidth = width
+            if wasDockable != canDockTools, toolsVisible {
+                tools.transferSearchFocus()
+            }
+        }
         .onChange(of: toolsCoverChat) { _, covered in
             if covered { replyFocused = false }
         }
@@ -8718,6 +8733,7 @@ struct TerminalPaneContent: View {
         ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: agent,
                        paneID: paneID, hostID: toolsMachineScope,
                        isDocked: toolsWidth != nil,
+                       isFullSize: canDockTools ? tools.panel.isFullSize : tools.panel.phoneDetent == .full,
                        isPlaybackAllowed: toolsVisible && isForeground && !replyDictating,
                        onToggleFullSize: togglePanelFullSize,
                        onSaveMemory: saveSidePanelMemory,
@@ -9053,6 +9069,13 @@ struct TerminalPaneContent: View {
                           systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
                 }
                 .accessibilityIdentifier("chat-toggle-details")
+                Button {
+                    foldAgentMessages.toggle()
+                } label: {
+                    Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
+                          systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
+                }
+                .accessibilityIdentifier("chat-toggle-fold-agent-messages")
             }
             if promptHistoryAvailability.offersMenuFallback(
                 rightToolbarReachable: shownMode == .chat,
@@ -9638,36 +9661,37 @@ struct TerminalPaneContent: View {
         .padding(.bottom, 6)
         .transition(AppMotion.opacityTransition)
     }
-    /// Stages every DROPPED file, one after another.
-    ///
-    /// A drop hands over the whole selection at once, and staging is serialised by
-    /// `loadingReplyAttachment`: calling the paste handler for all of them in a loop
-    /// staged the first and dropped the rest on that guard — silently, because it is the
-    /// one bail-out with no note — while SwiftUI played the accept animation for the
-    /// whole drag. So each provider waits for the previous one to land.
+    /// Stages every DROPPED file. A drop hands over the whole selection at once and has to be
+    /// asked for all of it here (`PastedFile.startStaging`); the files then land one after
+    /// another, in drag order, with `loadingReplyAttachment` held until the last.
     ///
     /// Only the FILES in a drop are staged: a text item beside them (a Finder drag also
-    /// vends the path as text) is not an attachment, and handing it to the paste handler
-    /// declined it and stopped the loop before the files after it. The composer bar and
-    /// the terminal (#575) both drop through here.
+    /// vends the path as text) is not an attachment. The composer bar and the terminal
+    /// (#575) both drop through here.
     ///
     /// Returns true when at least one provider is worth staging, which is what tells
     /// SwiftUI the drop was accepted.
     private func acceptDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
         let files = TerminalFileDrop.files(in: providers)
         guard !files.isEmpty else { return false }
+        // A decline is either the cap or a pane that cannot take attachments; both have set
+        // their note, and both apply to every file.
+        guard !sending, replyTakesAttachment() else { return true }
+        let room = ComposerStaging.maxAttachments - replyAttachments.count
+        let loads = PastedFile.startStaging(files, room: room)
         Task { @MainActor in
-            for provider in files {
-                // Up to five seconds per file: a staged copy of a large document off a
-                // network volume is slow, and abandoning the rest of the drag is worse
-                // than waiting.
-                for _ in 0..<100 where loadingReplyAttachment {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                }
-                guard !loadingReplyAttachment else { break }
-                // A decline is either the cap or a pane that cannot take attachments;
-                // both have set their note, and both apply to every remaining file.
-                guard pasteReplyAttachment(provider) else { break }
+            // A paste or pick still loading lands first, unless it takes over five seconds.
+            for _ in 0..<100 where loadingReplyAttachment {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            for (index, load) in loads.enumerated() {
+                // The files past the room stage only in the place of one that failed.
+                guard index < room || replyTakesAttachment() else { break }
+                loadingReplyAttachment = true
+                ctrlArmed = false
+                let staged = await load()
+                finishReplyAttachmentPaste(staged.attachment)
+                if let refusal = staged.refusal { setActionNote(refusal) }
             }
         }
         return true
@@ -9726,10 +9750,8 @@ struct TerminalPaneContent: View {
             setActionNote("Couldn't add that attachment.")
             return
         }
-        // Belt and braces: `loadingReplyAttachment` already serialises pastes, so this
-        // cannot currently fire. It stays because it is the only place that knows the
-        // staged bytes exist, and a future concurrent paste path would otherwise append
-        // past the cap and leak the temp file.
+        // `loadingReplyAttachment` serialises pastes, but a drop counts its room before an
+        // earlier paste has landed. This is the only place that knows the staged bytes exist.
         guard replyAttachments.count < ComposerStaging.maxAttachments else {
             if let staged = attachment.staged {
                 try? FileManager.default.removeItem(at: staged.dir)
@@ -10914,7 +10936,10 @@ struct SettingsView: View {
         // Keep the notify section honest: the iOS permission and whether this machine can push,
         // on open and again when the app returns to the foreground (the user may have flipped
         // the permission in iOS Settings, or changed Herdr's push config meanwhile).
-        .onAppear { refreshNotifyAuth() }
+        .onAppear {
+            refreshNotifyAuth()
+            serverUpdate?.refreshIfStale()
+        }
         .task { await refreshPushAvailability() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -11071,6 +11096,7 @@ struct SettingsView: View {
                 federationFooter
             }
         }
+        .onAppear { serverUpdate?.refreshIfStale() }
         .refreshable { await pullMachines() }
     }
 
@@ -11531,6 +11557,8 @@ struct SettingsView: View {
                 }
                 glyphDivider
                 showDetailsRow
+                glyphDivider
+                foldAgentMessagesRow
                 glyphDivider
                 previewsRow
                 glyphDivider
@@ -12553,6 +12581,7 @@ struct SettingsView: View {
     @AppStorage(PredictiveEchoSetting.key) private var predictiveEcho = PredictiveEchoSetting.defaultValue
     @AppStorage(ChatPreference.key) private var ompOpensIn = ChatPreference.defaultValue
     @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
+    @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
 
     /// The terminal font size (points), the same app-wide pref the per-agent ⋯ menu
     /// and ⌘± drive. Writing it here live-updates any open terminal (LiveTerminalView
@@ -12581,6 +12610,19 @@ struct SettingsView: View {
         .buttonStyle(.plain)
         .accessibilityValue(Text(showDetails ? "on" : "off"))
         .accessibilityIdentifier("settings-show-details")
+    }
+
+    private var foldAgentMessagesRow: some View {
+        Button { foldAgentMessages.toggle() } label: {
+            glyphRow("Fold agent messages",
+                     systemImage: "text.bubble",
+                     subtitle: "Show messages between agents as one line until you open it.") {
+                SwitchTrack(isOn: foldAgentMessages)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(foldAgentMessages ? "on" : "off"))
+        .accessibilityIdentifier("settings-fold-agent-messages")
     }
 
     private var includeGuestPromptsRow: some View {

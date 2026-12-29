@@ -8,6 +8,8 @@ struct ChatFilePreview: View {
     let path: String
     let data: Data
     var isLoading: Bool = false
+    var onSave: (() -> Void)? = nil
+    var onShare: (() -> Void)? = nil
     var onReload: (() -> Void)? = nil
     @State private var raw = false
     @State private var phone = false
@@ -36,6 +38,42 @@ struct ChatFilePreview: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
+    private var scriptNoticeBanner: some View {
+        let savePhrase: String = {
+            switch (onSave != nil, onShare != nil) {
+            case (true, true): return "Save or share it to open it in your browser."
+            case (true, false): return "Save it to open it in your browser."
+            case (false, true): return "Share it to open it in your browser."
+            case (false, false): return "Save it to open it in your browser."
+            }
+        }()
+        return HStack(spacing: DesignTokens.Space.stackMedium) {
+            Text("This page has scripts, which are off here, so parts may be missing. \(savePhrase)")
+                .font(Typography.app(DesignTokens.Text.CardSubtitle.size))
+                .foregroundStyle(Palette.textDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            if let onSave {
+                Button("Save", action: onSave)
+                    .buttonStyle(.capsule(.plain, .compact))
+                    .accessibilityIdentifier("chat-preview-script-save")
+            }
+            if let onShare {
+                Button("Share", action: onShare)
+                    .buttonStyle(.capsule(.plain, .compact))
+                    .accessibilityIdentifier("chat-preview-script-share")
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.stackLarge)
+        .padding(.vertical, DesignTokens.Space.stackMedium)
+        .background(Palette.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Palette.hairlineQuiet).frame(height: DesignTokens.Size.hairline)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-preview-script-notice")
+    }
+
     @ViewBuilder private var stage: some View {
         if data.isEmpty {
             Text("Empty file")
@@ -51,9 +89,15 @@ struct ChatFilePreview: View {
             } else if kind == .html {
                 // Never inherit the Gram JavaScript opt-in for files mentioned in chat.
                 let usePhoneFrame = phone && kind.showsViewportToggle(isPhone: isPhone, canNarrow: canNarrow)
-                HtmlWebView(html: text, allowsJavaScript: false)
-                    .frame(width: usePhoneFrame ? DesignTokens.Size.sidebarMin : nil)
-                    .accessibilityIdentifier("chat-preview-page")
+                VStack(spacing: 0) {
+                    if WebViewPolicy.hasScriptTag(text) {
+                        scriptNoticeBanner
+                    }
+                    HtmlWebView(html: text, allowsJavaScript: false)
+                        .frame(width: usePhoneFrame ? DesignTokens.Size.sidebarMin : nil)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("chat-preview-page")
+                }
             } else {
                 ScrollView {
                     ChatMarkdownView(markdown: text, parseImages: false)

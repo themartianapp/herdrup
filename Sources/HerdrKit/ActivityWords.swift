@@ -140,9 +140,16 @@ public enum ActivityWords {
             tools: [
                 "task", "agent", "subagent", "taskoutput", "taskstop",
                 "invoke_subagent", "define_subagent", "manage_subagents",
-                "send_message", "spawn_agent", "send_input", "wait",
-                "wait_agent", "close_agent", "run_workflow", "swarm",
+                "send_message", "spawn_agent", "send_input",
+                "close_agent", "run_workflow", "swarm",
             ]
+        ),
+        Group(
+            id: "wait",
+            one: "waited",
+            many: "waited {n} times",
+            live: "Waiting",
+            tools: ["wait", "wait_agent"]
         ),
         Group(
             id: "plan",

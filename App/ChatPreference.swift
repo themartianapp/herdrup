@@ -22,6 +22,15 @@ enum ChatPreference {
         UserDefaults.standard.bool(forKey: showDetailsKey)
     }
 
+    /// Whether neighbouring agent messages fold into one line until opened (owner 2026-12-29).
+    /// Default is true, stored per device.
+    static let foldAgentMessagesKey = "chat.foldAgentMessages"
+    static let defaultFoldAgentMessages = true
+
+    static var foldAgentMessages: Bool {
+        UserDefaults.standard.object(forKey: foldAgentMessagesKey) as? Bool ?? defaultFoldAgentMessages
+    }
+
     /// The page's switch position.
     enum Mode: Equatable {
         case topics, chat, terminal
@@ -165,7 +174,7 @@ struct ChatTerminalSwitch: View {
         .padding(3)
         // Glass like the header's back button and capsule: it floats over the content with them.
         .gramGlass(Capsule(), interactive: false)
-        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: mode)
+        .animation(AppMotion.snappyMove(reduceMotion: reduceMotion), value: mode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-switch")
     }

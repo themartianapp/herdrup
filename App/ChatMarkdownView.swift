@@ -253,17 +253,18 @@ struct ChatDetailsBlock: View {
 /// drawn like a thought at the card's 14 pt, under the question it introduces.
 enum ChatMarkdownTone: Equatable {
     case reply
+    case bubble
     case thought
     case context
 
-    var dim: Bool { self != .reply }
+    var dim: Bool { self == .thought || self == .context }
     var ink: Color { dim ? Palette.textDim : Palette.text }
     /// List markers and checkboxes: one tier under the text.
     var marker: Color { dim ? Palette.textFaint : Palette.textDim }
     var scale: CGFloat {
         switch self {
         case .reply: 1
-        case .thought: 15.0 / 16.0
+        case .bubble, .thought: 15.0 / 16.0
         case .context: 14.0 / 16.0
         }
     }

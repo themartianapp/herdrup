@@ -210,6 +210,29 @@ final class ChatTools {
     var fileQuery = ""
     var filesViewMode: ChatFilesViewMode = .grid
     var promptQuery = ""
+
+    // A native sheet and a dock have different focus scopes. Only carry focus
+    // across a width change, never across an ordinary close or a tab change.
+    @ObservationIgnored private var focusedSearch: (owner: UUID, tool: ChatTool)?
+    @ObservationIgnored private var pendingSearch: ChatTool?
+
+    func setSearchFocus(_ focused: Bool, owner: UUID) {
+        if focused, let selection {
+            focusedSearch = (owner, selection)
+        } else if focusedSearch?.owner == owner {
+            focusedSearch = nil
+        }
+    }
+
+    func transferSearchFocus() {
+        pendingSearch = focusedSearch?.tool
+    }
+
+    func takeSearchFocus() -> Bool {
+        defer { pendingSearch = nil }
+        guard let pendingSearch else { return false }
+        return pendingSearch == selection
+    }
     private(set) var path: String?
     private(set) var attachment: (message: GramMessage, downloads: GramDownloadStore)?
     private(set) var failure: String?
@@ -545,6 +568,7 @@ struct ChatToolsPanel<Terminal: View>: View {
     let paneID: String
     let hostID: String
     let isDocked: Bool
+    let isFullSize: Bool
     let isPlaybackAllowed: Bool
     var isGuest: Bool = false
     var onToggleFullSize: (() -> Void)? = nil
@@ -557,6 +581,8 @@ struct ChatToolsPanel<Terminal: View>: View {
     let reuse: (String) -> Void
     @ViewBuilder let terminal: () -> Terminal
 
+    @State private var searchOwner = UUID()
+    @FocusState private var searchFocused: Bool
     @State private var saveTrigger = 0
     @State private var shareTrigger = 0
     @State private var showLegacyExporter = false
@@ -587,7 +613,6 @@ struct ChatToolsPanel<Terminal: View>: View {
     }
 
     var body: some View {
-        let panelShape = RoundedRectangle(cornerRadius: Radius.group, style: .continuous)
         VStack(spacing: 0) {
             topBar
             Rectangle()
@@ -598,7 +623,7 @@ struct ChatToolsPanel<Terminal: View>: View {
         }
         .foregroundStyle(Palette.text)
         .background(Palette.ground)
-        .modifier(ChatToolsPanelChrome(isDocked: isDocked, shape: panelShape))
+        .modifier(ChatToolsPanelChrome(isDocked: isDocked))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tools-panel")
         .environment(\.openChatFile) { file in
@@ -624,6 +649,13 @@ struct ChatToolsPanel<Terminal: View>: View {
             }
         }
         .background { keyboardShortcuts }
+        .onAppear {
+            if tools.takeSearchFocus() { searchFocused = true }
+        }
+        .onChange(of: searchFocused) { _, focused in
+            tools.setSearchFocus(focused, owner: searchOwner)
+        }
+        .onDisappear { tools.setSearchFocus(false, owner: searchOwner) }
         .task(id: paneID) {
             // Guest tools use the granted conversation and files, not host-wide discovery.
             guard !isGuest else { return }
@@ -745,7 +777,7 @@ struct ChatToolsPanel<Terminal: View>: View {
 
                 if let onToggleFullSize {
                     Button(action: onToggleFullSize) {
-                        Image(systemName: tools.panel.isFullSize
+                        Image(systemName: isFullSize
                               ? "arrow.down.right.and.arrow.up.left"
                               : "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: Size.icon - 2, weight: .medium))
@@ -753,9 +785,9 @@ struct ChatToolsPanel<Terminal: View>: View {
                             .frame(width: Size.control, height: Size.control)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel(tools.panel.isFullSize ? "Exit full size" : "Full size")
+                    .accessibilityLabel(isFullSize ? "Exit full size" : "Full size")
                     .accessibilityIdentifier("side-panel-fullsize")
-                    .help(tools.panel.isFullSize ? "Exit full size" : "Full size")
+                    .help(isFullSize ? "Exit full size" : "Full size")
                 }
 
                 Button { select(nil) } label: {
@@ -891,9 +923,10 @@ struct ChatToolsPanel<Terminal: View>: View {
             case .terminal:
                 terminal().background(Palette.groundMachine)
             case .prompts:
-                ChatToolHistory(tools: tools, model: model, client: client, jump: jump, reuse: reuse)
+                ChatToolHistory(tools: tools, model: model, client: client, jump: jump, reuse: reuse, focused: $searchFocused)
             case .files:
-                ChatToolFiles(client: client, agent: agent, isGuest: isGuest, query: $tools.fileQuery, viewMode: $tools.filesViewMode) { message in
+                ChatToolFiles(client: client, agent: agent, isGuest: isGuest, query: $tools.fileQuery,
+                              viewMode: $tools.filesViewMode, focused: $searchFocused) { message in
                     guard let file = message.file else { return }
                     if ChatMediaKind.classify(name: file.name, mime: file.mime) != nil {
                         tools.openMedia(message, agent: agent, client: client, downloads: downloads, isGuest: isGuest)
@@ -1001,7 +1034,7 @@ struct ChatToolsPanel<Terminal: View>: View {
             .keyboardShortcut("]", modifiers: [.command, .shift])
 
             Button("") {
-                if tools.panel.isFullSize, let onToggleFullSize {
+                if isFullSize, let onToggleFullSize {
                     onToggleFullSize()
                 } else if !isDocked {
                     select(nil)
@@ -1101,7 +1134,23 @@ struct ChatToolsPanel<Terminal: View>: View {
                             .font(Typography.app(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
                             .padding(.vertical, Space.stackTight)
                     }
-                    ChatFilePreview(path: path, data: version.data, isLoading: tools.loading) {
+                    let filename = (path as NSString).lastPathComponent
+                    ChatFilePreview(
+                        path: path,
+                        data: version.data,
+                        isLoading: tools.loading,
+                        onSave: {
+                            legacyExportData = version.data
+                            legacyExportFilename = filename
+                            showLegacyExporter = true
+                        },
+                        onShare: {
+                            if let url = try? ChatFileTempStore.writeTemp(data: version.data, filename: filename) {
+                                legacyShareURL = url
+                                showLegacyShareSheet = true
+                            }
+                        }
+                    ) {
                         tools.open(path, agent: agent, client: client, attachment: tools.attachment, isGuest: isGuest)
                     }
                     .id(version.id)
@@ -1152,7 +1201,7 @@ private struct ChatToolHistory: View {
     let client: HerdrClient
     let jump: (String) -> Void
     let reuse: (String) -> Void
-    @FocusState private var focused: Bool
+    let focused: FocusState<Bool>.Binding
     @State private var stalled = false
 
     private struct Prompt: Identifiable {
@@ -1188,7 +1237,7 @@ private struct ChatToolHistory: View {
         let matches = prompts
         let now = Date()
         VStack(spacing: 0) {
-            InlineSearchField(placeholder: "Search prompts…", text: $tools.promptQuery, focus: $focused,
+            InlineSearchField(placeholder: "Search prompts…", text: $tools.promptQuery, focus: focused,
                               identifierPrefix: "chat-tools-prompts")
                 .padding(.horizontal, Space.stackLarge)
                 .padding(.top, 4)
@@ -1282,22 +1331,21 @@ private struct ChatToolHistory: View {
     }
 }
 
+/// The docked panel's rounded edge; covering the chat, the panel is square. One view for both:
+/// an `if` here would rebuild the open tool when a rotation or a resize turns one into the other.
 private struct ChatToolsPanelChrome: ViewModifier {
     let isDocked: Bool
-    let shape: RoundedRectangle
 
     func body(content: Content) -> some View {
-        if isDocked {
-            content
-                .clipShape(shape)
-                .overlay {
-                    shape
-                        .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
-                        .allowsHitTesting(false)
-                }
-        } else {
-            content.clipped()
-        }
+        let shape = RoundedRectangle(cornerRadius: isDocked ? DesignTokens.Radius.group : 0, style: .continuous)
+        content
+            .clipShape(shape)
+            .overlay {
+                shape
+                    .strokeBorder(Palette.hairline, lineWidth: Size.hairline)
+                    .opacity(isDocked ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
     }
 }
 

@@ -450,16 +450,16 @@ final class ChatViewTests: XCTestCase {
     /// Its sheets were ChatView `@State` presented by ChatView, so a note open when the app went
     /// to the background was gone on return. The page keeps and presents them (`chatSheets`).
     func testOpenNoteSheetSurvivesABackgroundRoundTrip() {
-        let app = launch("chatview")
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_FOLD_AGENTS": "0"])
         openAgent("herdr-app", in: app)
         let chat = app.descendants(matching: .any)["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let note = app.buttons["chat-note"].firstMatch
+        let note = app.buttons["chat-agent-sender"].firstMatch
         XCTAssertTrue(note.exists(within: 8), app.debugDescription)
         for _ in 0..<8 where !note.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(note.isHittableOnScreen, "the newest turn's note card should come into view")
+        XCTAssertTrue(note.isHittableOnScreen, "the newest turn's agent message sender should come into view")
         note.tap()
         let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
         let done = app.buttons["chat-note-done"]
@@ -477,6 +477,104 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(sheet.gone(within: 5), app.debugDescription)
         XCTAssertTrue(chat.exists(within: 10), "the chat remounted under the sheet")
     }
+
+    /// `HERDR_MOCK_CHAT_BOARD=1` (owner design A1 and S1 and the fold, 2026-12-29): neighbouring
+    /// agent messages share one closed line that opens in place, a long message opens in place,
+    /// this agent's answer stands under the message it answers, a background job is one line that
+    /// says how it ended, and the status line opens and closes the board. Each state is attached
+    /// as a picture; the `chat-board` shard takes them on any device.
+    func testAgentMessagesFoldAndTheStatusLineOpensTheBoard() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_BOARD": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        func fold(_ words: String) -> XCUIElement {
+            app.buttons.matching(identifier: "chat-agent-group-toggle")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
+        }
+        let later = fold("4 messages with herdrup-ci, Gitmoot and isim")
+        XCTAssertTrue(later.exists(within: 8), app.debugDescription)
+        let earlier = fold("3 messages with isim and jarvis")
+        XCTAssertTrue(earlier.exists(within: 5), app.debugDescription)
+        for _ in 0..<8 where !earlier.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(earlier.label.hasSuffix("collapsed"), earlier.label)
+        XCTAssertFalse(app.descendants(matching: .any)["chat-agent-messages"].exists, "messages start folded")
+        attach(app, "chat-board-closed")
+
+        XCTAssertTrue(app.buttons.matching(identifier: "chat-job")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Background job finished'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(identifier: "chat-job")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Background job ended'")).firstMatch.exists)
+        let failedJob = app.buttons.matching(identifier: "chat-job")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Background job failed'")).firstMatch
+        XCTAssertTrue(failedJob.waitForHittable(timeout: 5), app.debugDescription)
+        failedJob.tap()
+        let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
+        XCTAssertTrue(sheet.exists(within: 5), app.debugDescription)
+        sheet.waitForSettledFrame()
+        attach(app, "chat-board-job-open")
+        app.buttons["chat-note-done"].tap()
+        XCTAssertTrue(sheet.gone(within: 5))
+
+        XCTAssertTrue(earlier.waitForHittable(timeout: 5), app.debugDescription)
+        let place = earlier.frame.minY
+        earlier.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { earlier.label.hasSuffix("expanded") }, "the messages open")
+        XCTAssertTrue(app.descendants(matching: .any)["chat-agent-messages"].firstMatch.exists(within: 5))
+        earlier.waitForSettledFrame()
+        XCTAssertEqual(earlier.frame.minY, place, accuracy: 2, "the line stays under the finger")
+        attach(app, "chat-board-group-open")
+
+        let more = app.buttons["chat-agent-more"].firstMatch
+        XCTAssertTrue(more.exists(within: 5), app.debugDescription)
+        for _ in 0..<8 where !more.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertEqual(more.value as? String, "Collapsed")
+        more.tap()
+        XCTAssertTrue(poll(8, every: 0.2) { more.value as? String == "Expanded" }, "the cut message is read whole")
+        let answer = app.descendants(matching: .any)["chat-agent-reply"].firstMatch
+        XCTAssertTrue(answer.exists(within: 5), app.debugDescription)
+        XCTAssertGreaterThan(answer.frame.minY, more.frame.minY, "the answer stands under its message")
+        attach(app, "chat-board-message-open")
+
+        for _ in 0..<8 where !earlier.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        earlier.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { earlier.label.hasSuffix("collapsed") }, "the messages close")
+        XCTAssertTrue(answer.gone(within: 5))
+
+        let status = app.buttons["chat-status-line"]
+        XCTAssertTrue(status.waitForHittable(timeout: 5), app.debugDescription)
+        status.tap()
+        let board = app.descendants(matching: .any)["chat-status-board"].firstMatch
+        XCTAssertTrue(board.exists(within: 5), app.debugDescription)
+        attach(app, "chat-board-status-open")
+        status.tap()
+        XCTAssertTrue(board.gone(within: 5), "the status line closes the board")
+    }
+    /// With "Fold agent messages" off, messages stand open and only updates that need no answer
+    /// share one closed line.
+    func testQuietUpdatesFoldWhenAgentMessagesDoNot() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_BOARD": "1", "HERDR_MOCK_CHAT_FOLD_AGENTS": "0"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let quiet = app.buttons["chat-quiet-toggle"].firstMatch
+        XCTAssertTrue(quiet.exists(within: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["chat-agent-group-toggle"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["chat-agent-messages"].firstMatch.exists(within: 5))
+        for _ in 0..<8 where !quiet.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(quiet.label.contains("3 quiet updates"), quiet.label)
+        XCTAssertEqual(quiet.value as? String, "Collapsed")
+        quiet.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { quiet.value as? String == "Expanded" }, "the quiet updates open")
+        attach(app, "chat-board-quiet-open")
+        quiet.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { quiet.value as? String == "Collapsed" }, "the quiet updates close")
+    }
+
 
     /// `HERDR_MOCK_CHAT_MATH=1`: a reply's TeX is typeset, not shown as source. The display
     /// formula is its own element read as its LaTeX; the owner's sentence (inline `$…$`) and
@@ -1362,7 +1460,9 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(option.exists(within: 8), "a guest answers with the owner's buttons")
         XCTAssertFalse(app.descendants(matching: .any)["chat-ask-waiting"].exists,
                        "an answerable question does not wait for the owner")
-        XCTAssertFalse(app.descendants(matching: .any)["chat-note"].exists, "guests see no note cards")
+        for id in ["chat-note", "chat-agent-group", "chat-agent-messages", "chat-quiet", "chat-job"] {
+            XCTAssertFalse(app.descendants(matching: .any)[id].exists, "guests see no \(id)")
+        }
         attach(app, "chat-guest")
 
         app.buttons["guest-tab-terminal"].tap()
@@ -1826,19 +1926,19 @@ final class ChatViewTests: XCTestCase {
     /// per-message error fallback when one message fails.
     func testGitmootNoteCardOpensSheetWithFullMessagesAndPerMessageErrorFallback() {
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-        let app = launch("chatview", ["HERDR_MOCK_CHAT_GITMOOT": "1"])
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_GITMOOT": "1", "HERDR_MOCK_CHAT_FOLD_AGENTS": "0"])
         openAgent("herdr-app", in: app)
         let chat = app.descendants(matching: .any)["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let countBadge = app.staticTexts["chat-note-count"].firstMatch
-        for _ in 0..<12 where !countBadge.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(countBadge.exists(within: 5), "multi-message Gitmoot note should show count badge")
-        countBadge.waitForSettledFrame()
+        let sender = app.buttons.matching(identifier: "chat-agent-sender").matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
+        for _ in 0..<12 where !sender.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(sender.exists(within: 5), "multi-message Gitmoot note should show sender header")
+        sender.waitForSettledFrame()
         attach(app, "chat-8b-card-\(device)")
 
-        countBadge.tap()
+        sender.tap()
         let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
         XCTAssertTrue(sheet.exists(within: 5), "tapping the Gitmoot note card should open the sheet")
         XCTAssertTrue(app.staticTexts["Gitmoot · 3 messages"].exists(within: 5),
@@ -1871,16 +1971,16 @@ final class ChatViewTests: XCTestCase {
     /// 8B capability off: when the server does not advertise `gitmoot_message_show`, the sheet
     /// does not call the RPC and renders the parsed excerpt plus a quiet fallback line.
     func testGitmootNoteSheetShowsFallbackWhenCapabilityOff() {
-        let app = launch("chatview", ["HERDR_MOCK_CHAT_GITMOOT": "unsupported"])
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_GITMOOT": "unsupported", "HERDR_MOCK_CHAT_FOLD_AGENTS": "0"])
         openAgent("herdr-app", in: app)
         let chat = app.descendants(matching: .any)["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let countBadge = app.staticTexts["chat-note-count"].firstMatch
-        for _ in 0..<12 where !countBadge.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(countBadge.exists(within: 5))
-        countBadge.tap()
+        let sender = app.buttons.matching(identifier: "chat-agent-sender").matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
+        for _ in 0..<12 where !sender.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(sender.exists(within: 5))
+        sender.tap()
 
         let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
         XCTAssertTrue(sheet.exists(within: 5))
