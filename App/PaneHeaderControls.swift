@@ -34,7 +34,7 @@ struct PaneHeaderBackButton: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Palette.text)
                 .frame(width: DesignTokens.Size.topBarRow, height: DesignTokens.Size.topBarRow)
-                .gramGlass(Circle(), interactive: false)
+                .gramGlass(Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(PaneHeaderCirclePressStyle())
@@ -73,7 +73,7 @@ struct PaneHeaderCapsule<Content: View>: View {
     var body: some View {
         HStack(spacing: 0) { content() }
             .padding(.horizontal, 2)
-            .gramGlass(Capsule(), interactive: false)
+            .gramGlass(Capsule())
     }
 }
 
