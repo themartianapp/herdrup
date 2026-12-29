@@ -253,6 +253,9 @@ final class ChatMockConversation: @unchecked Sendable {
     /// the capability to exercise the fallback sheet.
     static var gitmootMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_GITMOOT"] }
     static var chatBoard: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_BOARD"] == "1" }
+    /// `HERDR_MOCK_JOB_TIMELINE=1`: serves an invented conversation with an ended job timeline,
+    /// a 14-report folded timeline, and a live 4-report running timeline.
+    static var jobTimeline: Bool { UITestConfig.environment["HERDR_MOCK_JOB_TIMELINE"] == "1" }
     static var gitmoot: Bool { gitmootMode == "1" || gitmootMode == "unsupported" }
     static var gitmootCapability: String { (gitmootMode == "1" || chatBoard) ? #","gitmoot_message_show":true"# : "" }
     /// `HERDR_MOCK_CHAT_COMPACTING=<seconds>`: serves a transcript with `compacting` active
@@ -414,6 +417,12 @@ final class ChatMockConversation: @unchecked Sendable {
         ]
         if let compacting {
             result["compacting"] = compacting
+        } else if Self.jobTimeline {
+            result["working"] = [
+                "intent": "Waiting for the release build",
+                "tool": "wait",
+                "since_ms": Self.today(16, 42),
+            ]
         } else if Self.compactingSeconds != nil {
             result["compacting"] = NSNull()
         }
@@ -433,6 +442,12 @@ final class ChatMockConversation: @unchecked Sendable {
                 ]],
                 "answerable": true,
                 "dismissable": false,
+            ]
+        } else if Self.jobTimeline {
+            result["working"] = [
+                "intent": "Waiting for the release build",
+                "tool": "wait",
+                "since_ms": Self.today(16, 42),
             ]
         } else if Self.compactingSeconds != nil {
             // Compaction mock keeps `working` null so UI tests verify `chat-compacting`
@@ -1013,6 +1028,9 @@ final class ChatMockConversation: @unchecked Sendable {
         if Self.simpleView {
             return Self.simpleViewTurns()
         }
+        if Self.jobTimeline {
+            return Self.jobTimelineTurns()
+        }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
@@ -1275,6 +1293,117 @@ final class ChatMockConversation: @unchecked Sendable {
             ]),
             Self.entry("cb1e", ts + 26_000, ["kind": "turn_end", "status": "done"]),
         ]
+    }
+
+    /// Invented conversation for job timelines: an ended 3-report timeline, a 14-report folded
+    /// timeline, and a running 4-report timeline at the end (`HERDR_MOCK_JOB_TIMELINE=1`).
+    private static func jobTimelineTurns() -> [[[String: Any]]] {
+        let minMs: UInt64 = 60_000
+        let t1 = Self.today(16, 0)
+        let cmd1 = "/usr/local/bin/fleet-job auto -- cargo test parser-suite"
+        let turn1: [[String: Any]] = [
+            Self.entry("jt1u", t1, [
+                "kind": "user", "author": "owner",
+                "text": "Can you check the new parser and run the full suite?",
+            ]),
+            Self.entry("jt1s", t1 + 1 * minMs, [
+                "kind": "step", "tool": "bash",
+                "intent": "Running parser checks", "status": "ok",
+                "detail": "cd /work\n\(cmd1)\necho done",
+            ]),
+            Self.entry("jt1r1", t1 + 3 * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job parser-1 (( \(cmd1)…",
+                "body": "Compiled parser crate\nStarting 90 checks",
+            ]),
+            Self.entry("jt1w1", t1 + 5 * minMs, [
+                "kind": "step", "tool": "wait",
+                "intent": "Waiting for parser checks", "status": "ok",
+            ]),
+            Self.entry("jt1r2", t1 + 8 * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job parser-1 (( \(cmd1)…",
+                "body": "48 of 90 checks passed",
+            ]),
+            Self.entry("jt1r3", t1 + 12 * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job parser-1 (( \(cmd1)…",
+                "body": "90 of 90 checks passed",
+            ]),
+            Self.entry("jt1end", t1 + 15 * minMs, [
+                "kind": "note", "source": "async_result",
+                "title": "Background job parser-1 (( \(cmd1)…",
+                "body": "Resume your work using the result below.\nAll 90 parser checks passed.\n[exit code 0]",
+                "job_statuses": ["completed"],
+            ]),
+            Self.entry("jt1reply", t1 + 16 * minMs, [
+                "kind": "reply", "final": true,
+                "text": "All 90 parser checks passed. Running the full suite next.",
+            ]),
+            Self.entry("jt1e", t1 + 16 * minMs + 1_000, ["kind": "turn_end", "status": "done"]),
+        ]
+
+        let t2 = Self.today(16, 18)
+        let cmd2 = "/usr/local/bin/fleet-job auto -- swift test --parallel"
+        var turn2: [[String: Any]] = [
+            Self.entry("jt2s", t2, [
+                "kind": "step", "tool": "bash",
+                "intent": "Checking full test suite", "status": "ok",
+                "detail": "cd /work\n\(cmd2)\necho done",
+            ]),
+        ]
+        for i in 1...14 {
+            let passed = i * 20
+            let suffix = i == 14 ? " across all packages cleanly" : ""
+            turn2.append(Self.entry("jt2r\(i)", t2 + UInt64(i) * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job suite-14 (( \(cmd2)…",
+                "body": "Batch \(i) of 14\n\(passed) of 280 tests passed\(suffix)",
+            ]))
+        }
+        turn2.append(Self.entry("jt2end", t2 + 15 * minMs, [
+            "kind": "note", "source": "async_result",
+            "title": "Background job suite-14 (( \(cmd2)…",
+            "body": "Resume your work using the result below.\n280 of 280 tests passed.\n[exit code 0]",
+            "job_statuses": ["completed"],
+        ]))
+        turn2.append(Self.entry("jt2reply", t2 + 16 * minMs, [
+            "kind": "reply", "final": true,
+            "text": "The full suite is green. Starting the release archive build now.",
+        ]))
+        turn2.append(Self.entry("jt2e", t2 + 16 * minMs + 1_000, ["kind": "turn_end", "status": "done"]))
+
+        let t3 = Self.today(16, 36)
+        let cmd3 = "/usr/local/bin/fleet-job auto -- make release-archive"
+        let turn3: [[String: Any]] = [
+            Self.entry("jt3s", t3, [
+                "kind": "step", "tool": "bash",
+                "intent": "Building release archive", "status": "ok",
+                "detail": "cd /work\n\(cmd3)\necho done",
+            ]),
+            Self.entry("jt3r1", t3 + 2 * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job archive-4 (( \(cmd3)…",
+                "body": "Resolved package graph",
+            ]),
+            Self.entry("jt3r2", t3 + 3 * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job archive-4 (( \(cmd3)…",
+                "body": "Compiled 64 of 128 modules",
+            ]),
+            Self.entry("jt3r3", t3 + 4 * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job archive-4 (( \(cmd3)…",
+                "body": "Compiled 112 of 128 modules",
+            ]),
+            Self.entry("jt3r4", t3 + 6 * minMs, [
+                "kind": "note", "source": "other",
+                "title": "Background job archive-4 (( \(cmd3)…",
+                "body": "Linking archive binary for release bundle",
+            ]),
+        ]
+
+        return [turn1, turn2, turn3]
     }
 
     private static func calloutsTurn(at ts: UInt64) -> [[String: Any]] {
