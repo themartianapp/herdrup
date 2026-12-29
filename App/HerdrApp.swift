@@ -7468,6 +7468,8 @@ struct TerminalPaneContent: View {
     @State private var mode: ChatPreference.Mode
     /// Device-wide preference: show every step, command and path in chat (default: simple view).
     @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
+    /// Device-wide preference: fold neighbouring agent messages into one line until opened (default: on).
+    @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
     /// The machine answers `agent.transcript` (ping `agent_transcript`), from the client's
     /// capabilities (learned once per connection by the home screen).
     @State private var transcriptCapable = false
@@ -8281,6 +8283,7 @@ struct TerminalPaneContent: View {
                                  isActive: isForeground, live: true, agentStatus: agent?.agentStatus,
                                  wakePhase: wakePhase, onWake: wakeSleepingAgent,
                                  agentKind: agent?.agent,
+                                 agentName: agent?.name,
                                  ground: Palette.groundMachine,
                                  onOpenTerminal: { setMode(.terminal) },
                                  findRequest: findRequest,
@@ -9078,6 +9081,13 @@ struct TerminalPaneContent: View {
                           systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
                 }
                 .accessibilityIdentifier("chat-toggle-details")
+                Button {
+                    foldAgentMessages.toggle()
+                } label: {
+                    Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
+                          systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
+                }
+                .accessibilityIdentifier("chat-toggle-fold-agent-messages")
             }
             if promptHistoryAvailability.offersMenuFallback(
                 rightToolbarReachable: shownMode == .chat,
@@ -11548,6 +11558,8 @@ struct SettingsView: View {
                 glyphDivider
                 showDetailsRow
                 glyphDivider
+                foldAgentMessagesRow
+                glyphDivider
                 previewsRow
                 glyphDivider
                 includeGuestPromptsRow
@@ -12572,6 +12584,7 @@ struct SettingsView: View {
     @AppStorage(PredictiveEchoSetting.key) private var predictiveEcho = PredictiveEchoSetting.defaultValue
     @AppStorage(ChatPreference.key) private var ompOpensIn = ChatPreference.defaultValue
     @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
+    @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
 
     /// The terminal font size (points), the same app-wide pref the per-agent ⋯ menu
     /// and ⌘± drive. Writing it here live-updates any open terminal (LiveTerminalView
@@ -12600,6 +12613,19 @@ struct SettingsView: View {
         .buttonStyle(.plain)
         .accessibilityValue(Text(showDetails ? "on" : "off"))
         .accessibilityIdentifier("settings-show-details")
+    }
+
+    private var foldAgentMessagesRow: some View {
+        Button { foldAgentMessages.toggle() } label: {
+            glyphRow("Fold agent messages",
+                     systemImage: "text.bubble",
+                     subtitle: "Show messages between agents as one line until you open it.") {
+                SwitchTrack(isOn: foldAgentMessages)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(foldAgentMessages ? "on" : "off"))
+        .accessibilityIdentifier("settings-fold-agent-messages")
     }
 
     private var includeGuestPromptsRow: some View {

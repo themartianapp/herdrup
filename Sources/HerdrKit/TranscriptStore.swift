@@ -14,6 +14,26 @@ public struct TranscriptStepRow: Identifiable, Sendable, Equatable {
     public let intent: String
     public let status: TranscriptStepStatus
     public let detail: String?
+    public let tsMs: UInt64
+    public let messagesSent: [TranscriptSentMessage]
+
+    public init(
+        id: String,
+        tool: String,
+        intent: String,
+        status: TranscriptStepStatus,
+        detail: String? = nil,
+        tsMs: UInt64 = 0,
+        messagesSent: [TranscriptSentMessage] = []
+    ) {
+        self.id = id
+        self.tool = tool
+        self.intent = intent
+        self.status = status
+        self.detail = detail
+        self.tsMs = tsMs
+        self.messagesSent = messagesSent
+    }
 }
 
 /// A run of thinking and tool steps between two things worth showing (a reply, a note, a
@@ -157,7 +177,8 @@ public enum TranscriptGrouping {
                     if !trimmed.isEmpty { work.thoughts.append(trimmed) }
                 } else if case .step(let step) = entry.kind {
                     work.steps.append(TranscriptStepRow(id: entry.id, tool: step.tool, intent: step.intent,
-                                                        status: step.status, detail: step.detail))
+                                                        status: step.status, detail: step.detail,
+                                                        tsMs: entry.tsMs, messagesSent: step.messagesSent))
                 }
                 openWork = work
             case .reply(let text, let final):
@@ -260,6 +281,8 @@ public final class TranscriptStore {
     /// The topic whose conversation this store pages (`agent.transcript` with `topic`), or nil
     /// for the agent's own one (the Inbox). One store per (agent, topic).
     public let topic: String?
+    /// The agent's own name as reported on the transcript page.
+    public private(set) var agentName: String?
     public private(set) var entries: [TranscriptEntry] = []
     public private(set) var turns: [TranscriptTurn] = []
     /// The ids the work groups of `turns` are drawn under, for `TranscriptGrouping.turns(keepWorkIDs:)`.
@@ -516,6 +539,7 @@ public final class TranscriptStore {
     /// that page too (`prepareOutgoing` needs a real snapshot).
     public func showCached(_ page: AgentTranscriptPage) {
         guard !loaded, !hasSnapshot else { return }
+        if let agent = page.agent, !agent.isEmpty { agentName = agent }
         entries = Self.unique(page.entries)
         model = page.model
         plan = page.plan
@@ -656,6 +680,7 @@ public final class TranscriptStore {
         hasSnapshot = true
         recoveryBaselineExpired = false
         snapshotWithoutRelays = !page.askedForRelays
+        if let agent = page.agent, !agent.isEmpty { agentName = agent }
         model = page.model
         plan = page.plan
         subagents = page.subagents ?? []
@@ -746,6 +771,7 @@ public final class TranscriptStore {
         }
         if let after = page.after { afterCursor = after }
         if let session = page.sessionID { sessionID = session }
+        if let agent = page.agent, !agent.isEmpty { agentName = agent }
         let regroups = entriesChanged || page.pendingAsk != pendingAsk
             || (page.working == nil) != (working == nil)
         let notifies = regroups || page.working != working || page.compacting != compacting

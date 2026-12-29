@@ -96,6 +96,18 @@ public enum WebViewPolicy {
         defaults.bool(forKey: javaScriptDefaultsKey)
     }
 
+    /// True when an HTML document contains a `<script>` element (outside HTML comments).
+    /// Used by no-script HTML previews to show a one-line notice above the page without
+    /// guessing whether the document renders visible content on its own.
+    public static func hasScriptTag(_ html: String) -> Bool {
+        let withoutComments = html.replacingOccurrences(
+            of: #"<!--[\s\S]*?-->"#,
+            with: "",
+            options: [.regularExpression]
+        )
+        return withoutComments.range(of: #"<script\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     // MARK: - Interactive Agent Pages (Step 3, herdrup#1552)
 
     /// Per-token WebKit content-rule-list JSON for an interactive agent page loaded at

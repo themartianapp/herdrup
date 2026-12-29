@@ -50,7 +50,10 @@ final class ChatUXSmokeTests: XCTestCase {
     private func tailGap(_ app: XCUIApplication) -> CGFloat {
         let composer = app.descendants(matching: .any)["composer-card"].firstMatch
         XCTAssertTrue(composer.exists, app.debugDescription)
-        return composer.frame.minY - app.staticTexts["chat-model"].frame.maxY
+        // The status line, where the chat shows one, sits between the last line and the composer.
+        let statusLine = app.buttons["chat-status-line"]
+        let below = statusLine.exists ? statusLine : composer
+        return below.frame.minY - app.staticTexts["chat-model"].frame.maxY
     }
 
     private func assertTailGap(_ app: XCUIApplication, _ moment: String) {
@@ -717,12 +720,15 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(model.label.contains("fixture-model"))
         XCTAssertEqual(model.label, "Model: omp, fixture, fixture-model, effort high",
                        "the model line names the harness and effort (omp · fixture-model · high)")
+        openStatusBoard(in: app)
         XCTAssertTrue(app.staticTexts["Review the table"].exists)
-        XCTAssertTrue(app.staticTexts["Ship after review"].exists)
+        XCTAssertTrue(app.staticTexts["Ship after review"].exists(within: 5), app.debugDescription)
         // The pause icon marks a blocked item; the long "Blocked · <blocker>" line is gone.
         let blockedText = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Blocked ·", "Independent review")
         XCTAssertEqual(app.descendants(matching: .any).matching(blockedText).count, 0, app.debugDescription)
         record(app, "Native current model, expanded TODO and fixture recap")
+        app.buttons["chat-status-line"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["chat-status-board"].firstMatch.gone(within: 5), "the board closes")
 
         app.buttons["terminal-actions"].tap()
         app.buttons["Reset"].tap()
@@ -762,8 +768,15 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Three-column table wraps within the phone width")
     }
 
+    private func openStatusBoard(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let statusLine = app.buttons["chat-status-line"]
+        XCTAssertTrue(statusLine.waitForHittable(timeout: 12), "status line should be shown: \(app.debugDescription)", file: file, line: line)
+        statusLine.tap()
+    }
+
     func testPlanCardCollapsesToTheCurrentWork() {
         let app = launch(plan: "six")
+        openStatusBoard(in: app)
         let toggle = app.buttons["chat-plan-toggle"]
         XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
         XCTAssertEqual(toggle.label, "To-do, 2 of 6 done")
@@ -796,6 +809,7 @@ final class ChatUXSmokeTests: XCTestCase {
     /// subagent's own conversation, read-only.
     func testSubagentsCardShowsRunningRowsAndOpensASubagentTranscript() {
         let app = launch(subagents: true)
+        openStatusBoard(in: app)
         let toggle = app.buttons["chat-subagents-toggle"]
         XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
         XCTAssertEqual(toggle.label, "Subagents, 2 running")
@@ -840,6 +854,7 @@ final class ChatUXSmokeTests: XCTestCase {
     /// verdict; an owner's row opens that review's conversation, read-only.
     func testGitmootReviewCardShowsWhereReviewsRunAndOpensAReviewTranscript() {
         let app = launch(reviews: true)
+        openStatusBoard(in: app)
         let toggle = app.buttons["chat-gitmoot-reviews-toggle"]
         XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
         XCTAssertEqual(toggle.label, "Gitmoot review, 1 running")
@@ -875,6 +890,7 @@ final class ChatUXSmokeTests: XCTestCase {
     /// (herdrup-desktop #977 post-merge review; a single read left it unread).
     func testAFinishedReviewsSheetShowsAVerdictServedLater() {
         let app = launch(reviews: true, environment: ["HERDR_CHAT_UX_REVIEW_LATE_VERDICT": "1"])
+        openStatusBoard(in: app)
         let finished = app.buttons["chat-gitmoot-reviews-finished"]
         XCTAssertTrue(finished.exists(within: 12), app.debugDescription)
         finished.tap()
@@ -890,6 +906,7 @@ final class ChatUXSmokeTests: XCTestCase {
 
     func testFinishedPlanShowsOnlyItsHeader() {
         let app = launch(plan: "done")
+        openStatusBoard(in: app)
         let toggle = app.buttons["chat-plan-toggle"]
         XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
         XCTAssertEqual(toggle.label, "To-do, 3 of 3 done")
@@ -1371,6 +1388,7 @@ final class ChatUXSmokeTests: XCTestCase {
     func testTypingInTheComposerDoesNotReRenderTheTranscript() {
         let app = launch(longSession: true, subagents: true)
         XCTAssertTrue(app.staticTexts["A complete fixture response."].exists(within: 12), app.debugDescription)
+        openStatusBoard(in: app)
         XCTAssertTrue(app.buttons["chat-subagents-toggle"].exists(within: 5), app.debugDescription)
         let field = app.textViews["terminal-reply-input"]
         XCTAssertTrue(field.exists(within: 5))

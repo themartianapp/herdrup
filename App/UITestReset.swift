@@ -139,6 +139,14 @@ final class UITestReset: ObservableObject {
                 || UITestConfig.environment["HERDR_MOCK_CHAT_SHOW_DETAILS"] == "true"
             UserDefaults.standard.set(showDetails, forKey: ChatPreference.showDetailsKey)
         }
+        // Folding agent messages is the default; reset per test unless `HERDR_MOCK_CHAT_FOLD_AGENTS=keep`.
+        if UITestConfig.environment["HERDR_MOCK_CHAT_FOLD_AGENTS"] != "keep" {
+            if let raw = UITestConfig.environment["HERDR_MOCK_CHAT_FOLD_AGENTS"] {
+                UserDefaults.standard.set(raw == "1" || raw == "true", forKey: ChatPreference.foldAgentMessagesKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: ChatPreference.foldAgentMessagesKey)
+            }
+        }
         // Every UI test starts with the sidebar shown and unpinned: both are saved, and a
         // collapsed v3 sidebar is fully off screen, so one test that hid it would hide the roster
         // and the section buttons from every later test on the same simulator.
