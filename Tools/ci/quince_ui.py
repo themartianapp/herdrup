@@ -14,6 +14,7 @@ It exits zero for a complete run (even with failing tests), nonzero for an incom
 import argparse
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -187,6 +188,18 @@ def picked_file(artifact):
             return f.read(MAX_FILE)
 
 
+def submission_dir(name):
+    """Fleet creates the directory before starting the worker, then writes job.json."""
+    root = Path(os.environ.get("FLEETJOB_STATE") or Path.home() / ".local/state/fleet-job/jobs")
+    try:
+        matches = [p for p in root.iterdir() if p.name.startswith(f"isim-{name}-")]
+    except FileNotFoundError:
+        return None
+    if len(matches) > 1:
+        raise RuntimeError(f"multiple submissions for {name}")
+    return matches[0] if matches else None
+
+
 class Runner:
     def __init__(self, state, job, live):
         self.dir, self.job, self.live = state, job, live
@@ -221,12 +234,31 @@ class Runner:
             run("git", "archive", "--format=tar", "-o", str(work / "head.tar"), head)
             (work / "order.tsv").write_text(order(rows))
             run("git", "init", "-q", str(work))
-            done = run("fleet-job", "submit", "--role", "isim", "--name", "quince-ui-" + head[:8], "--cpu", "4", "--mem", "11",
-                       "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
-            return done.split()[-1], str(work)
-        except (OSError, subprocess.SubprocessError, IndexError):
+        except (OSError, subprocess.SubprocessError):
             shutil.rmtree(work)
             raise
+
+        # A detached worker can start before submit writes its receipt. Give this attempt
+        # a unique name and persist it before crossing that boundary.
+        name = "quince-ui-" + work.name.replace("_", "-")
+        item = self.heads[head]
+        item.update(submitting=name, work=str(work))
+        self.save()
+        try:
+            done = run("fleet-job", "submit", "--role", "isim", "--name", name, "--cpu", "4", "--mem", "11",
+                       "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Exit 2 is a refusal. Other failures, including 125 and timeout, can
+            # follow acceptance. Only check for absence after the client has exited.
+            if (isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 2) or not submission_dir(name):
+                del self.heads[head]
+                self.save()
+                shutil.rmtree(work)
+            raise
+        if not done.strip():
+            raise RuntimeError(f"no submission receipt for {name}")
+        del item["submitting"]
+        return done.strip(), str(work)
 
     def start(self, head, train, artifact):
         try:
@@ -263,7 +295,7 @@ class Runner:
         try:
             run("fleet-job", "cancel", job)
         except subprocess.CalledProcessError:
-            if json.loads(run("fleet-job", "status", "--json", job))["state"] == "running":
+            if json.loads(run("fleet-job", "status", "--json", job))["state"] != "exited":
                 raise
 
     def pass_once(self):
@@ -274,9 +306,27 @@ class Runner:
                 head = pr["headRefOid"]
                 train = pr["baseRefName"] == "main" and pr["headRefName"].startswith(PREFIX)
                 active[head] = active.get(head, False) or train
-        jobs = {j["id"]: j for j in (json.loads(run("fleet-job", "status", "--json")) or [])}
         for head, item in list(self.heads.items()):
-            job = jobs.get(item["job"], {"state": "lost"})
+            job = None
+            if "submitting" in item:
+                folder = submission_dir(item["submitting"])
+                if not folder:
+                    raise RuntimeError(f"unconfirmed submission: {item['submitting']}")
+                # A detached worker writes exit even if its parent failed to write job.json.
+                if (folder / "exit").is_file():
+                    job = {"state": "exited", "exit": int((folder / "exit").read_text())}
+                else:
+                    job = json.loads(run("fleet-job", "status", "--json", folder.name))
+                item["job"] = folder.name
+                del item["submitting"]
+                if job["state"] == "running":
+                    self.save()
+                    if head in active and self.live:
+                        self.post(head, "pending", f"{len(item['rows'])} tests")
+            elif item["job"]:
+                # The fleet-wide list omits old or unreadable records. Lookup errors
+                # for our one outstanding id must leave the archive intact.
+                job = json.loads(run("fleet-job", "status", "--json", item["job"]))
             if head not in active or (active[head] and not item["train"]):
                 if item["job"] and self.live:
                     if job["state"] == "running":
@@ -288,7 +338,7 @@ class Runner:
             else:
                 continue
             # The worker may still need the archive while waiting for a slot. Keep results for Mac comparisons.
-            if self.live and "work" in item:
+            if self.live and job and job["state"] != "lost" and "work" in item:
                 (Path(item.pop("work")) / "head.tar").unlink(missing_ok=True)
             self.save()
         if any(item["job"] for item in self.heads.values()):

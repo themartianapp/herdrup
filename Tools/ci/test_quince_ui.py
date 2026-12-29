@@ -123,8 +123,6 @@ class Pass(unittest.TestCase):
 
     def run_command(self, *args, **_):
         self.calls.append(args)
-        if args[:3] == ("gh", "pr", "list"):
-            return json.dumps(self.opened[:int(args[args.index("--limit") + 1])])
         if args[:2] == ("gh", "api") and "/statuses/" not in args[2]:
             if args[2] == "graphql":
                 pages = [{"data": {"repository": {"pullRequests": {"nodes": self.opened[i:i + 100]}}}}
@@ -134,7 +132,14 @@ class Pass(unittest.TestCase):
                          for n, h in enumerate(self.artifacts, 1)]
                 pages = [{"artifacts": items[i:i + 100]} for i in range(0, len(items), 100)]
             return json.dumps(pages if "--paginate" in args else pages[0])
-        return json.dumps(self.jobs) if args[:2] == ("fleet-job", "status") else ""
+        if args[:2] == ("fleet-job", "status"):
+            if len(args) == 3:
+                return json.dumps(self.jobs)
+            for job in self.jobs:
+                if job["id"] == args[3]:
+                    return json.dumps(job)
+            raise q.subprocess.CalledProcessError(1, args)
+        return ""
 
     def runner(self, live=True):
         r = q.Runner(self.dir, self.dir, live)
@@ -168,22 +173,90 @@ class Pass(unittest.TestCase):
         self.assertEqual(self.statuses(), [("a", "pending")])
         self.assertNotIn(("fleet-job", "cancel", "job-a"), self.calls)
 
-    def test_refused_submission_leaves_no_work_directory(self):
-        job = self.dir / "template"
-        job.mkdir()
-        runner = q.Runner(self.dir, job, True)
+    def submitting_runner(self, submit):
+        template = self.dir / "template"
+        template.mkdir()
+        jobs = self.dir / "jobs"
+        jobs.mkdir()
+        self.enterContext(unittest.mock.patch.dict("os.environ", FLEETJOB_STATE=str(jobs)))
+        self.opened = [self.pull(1, HEAD)]
 
-        def refuse(*args, **kwargs):
+        def command(*args, **kwargs):
             if args[:2] == ("git", "archive"):
                 Path(args[4]).write_bytes(b"source")
             if args[:2] == ("fleet-job", "submit"):
-                raise q.subprocess.CalledProcessError(3, args)
+                name = args[args.index("--name") + 1]
+                return submit(args, jobs / f"isim-{name}-20261229t120000-abcdef")
             return self.run_command(*args, **kwargs)
 
-        with unittest.mock.patch.object(q, "run", refuse):
-            with self.assertRaises(q.subprocess.CalledProcessError):
-                runner.submit(HEAD, ROWS)
-        self.assertEqual(list(self.dir.iterdir()), [job])
+        self.enterContext(unittest.mock.patch.object(q, "run", command))
+        runner = q.Runner(self.dir, template, True)
+        runner.rows_for = lambda *_: ROWS[:1]
+        return runner
+
+    def test_refused_submission_leaves_no_work_directory(self):
+        def refuse(args, folder):
+            raise q.subprocess.CalledProcessError(2, args)
+
+        runner = self.submitting_runner(refuse)
+        with self.assertRaises(q.subprocess.CalledProcessError):
+            runner.pass_once()
+        self.assertFalse(list(self.dir.glob("*/head.tar")))
+        self.assertNotIn(HEAD, self.runner().heads)
+
+    def test_timeout_after_acceptance_recovers_without_resubmitting(self):
+        def timeout(args, folder):
+            folder.mkdir()
+            self.jobs = [{"id": folder.name, "state": "running"}]
+            raise q.subprocess.TimeoutExpired(args, 300)
+
+        runner = self.submitting_runner(timeout)
+        with self.assertRaises(q.subprocess.TimeoutExpired):
+            runner.pass_once()
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        self.assertEqual(self.runner().heads[HEAD]["job"], self.jobs[0]["id"])
+        archive, = self.dir.glob("*/head.tar")
+        self.assertEqual(archive.read_bytes(), b"source")
+        self.jobs[0].update(state="exited", exit=1)
+        self.runner().pass_once()
+        self.assertFalse(archive.exists())
+        self.assertEqual(self.statuses()[-1], ("a", "error"))
+
+    def test_missing_receipt_recovers_completed_worker(self):
+        def no_receipt(args, folder):
+            folder.mkdir()
+            self.jobs = [{"id": folder.name, "state": "exited", "exit": 0}]
+            out = Path(args[args.index("--dir") + 1]) / "out"
+            out.mkdir()
+            (out / "summary.tsv").write_text("T000-r1\tPASS\n")
+            return ""
+
+        runner = self.submitting_runner(no_receipt)
+        with self.assertRaises((RuntimeError, IndexError)):
+            runner.pass_once()
+        self.runner().pass_once()
+        self.assertEqual(self.statuses(), [("a", "success")])
+        self.assertFalse(list(self.dir.glob("*/head.tar")))
+
+    def test_unrecorded_worker_blocks_replacement_until_exit(self):
+        def unrecorded(args, folder):
+            folder.mkdir()
+            raise q.subprocess.CalledProcessError(125, args)
+
+        runner = self.submitting_runner(unrecorded)
+        with self.assertRaises(q.subprocess.CalledProcessError):
+            runner.pass_once()
+        self.opened = [self.pull(2, "c" * 40)]
+        with self.assertRaises(q.subprocess.CalledProcessError):
+            self.runner().pass_once()
+        self.assertEqual(self.statuses(), [])
+        archive, = self.dir.glob("*/head.tar")
+        folder, = (self.dir / "jobs").iterdir()
+        (folder / "exit").write_text("1\n")
+        self.runner().pass_once()
+        self.assertFalse(archive.exists())
+        self.assertEqual(self.statuses(), [("a", "error"), ("c", "pending")])
 
     def test_completed_run_releases_source_but_keeps_results(self):
         self.opened = [self.pull(1, HEAD)]
@@ -265,18 +338,26 @@ class Pass(unittest.TestCase):
         self.runner().pass_once()
         self.assertEqual(self.statuses()[-1], ("a", "error"))
 
-    def test_a_lost_run_is_an_error_and_lets_the_next_one_start(self):
-        for jobs in ([{"id": "job-a", "state": "lost"}], []):
-            with self.subTest(jobs=jobs):
-                (self.dir / "state.json").unlink(missing_ok=True)
-                self.calls.clear()
-                self.jobs = []
-                self.opened = [self.pull(1, HEAD)]
-                self.runner().pass_once()
-                self.opened.append(self.pull(2, "b" * 40, "train/x"))
-                self.jobs = jobs
-                self.runner().pass_once()
-                self.assertEqual(self.statuses(), [("a", "pending"), ("a", "error"), ("b", "pending")])
+    def test_a_lost_run_is_an_error_but_keeps_its_archive(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        archive = self.dir / "head.tar"
+        archive.write_bytes(b"source")
+        self.jobs = [{"id": "job-a", "state": "lost"}]
+        self.runner().pass_once()
+        self.assertEqual(archive.read_bytes(), b"source")
+        self.assertEqual(self.statuses(), [("a", "pending"), ("a", "error")])
+
+    def test_unreadable_status_does_not_release_or_replace_worker(self):
+        self.opened = [self.pull(1, HEAD)]
+        self.runner().pass_once()
+        archive = self.dir / "head.tar"
+        archive.write_bytes(b"source")
+        self.opened = [self.pull(2, "c" * 40)]
+        with self.assertRaises(q.subprocess.CalledProcessError):
+            self.runner().pass_once()
+        self.assertEqual(archive.read_bytes(), b"source")
+        self.assertEqual(self.statuses(), [("a", "pending")])
 
     def test_shared_head_survives_one_pr_closing(self):
         self.opened = [self.pull(1, HEAD), self.pull(2, HEAD)]
