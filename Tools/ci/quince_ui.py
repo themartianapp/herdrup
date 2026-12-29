@@ -7,6 +7,7 @@ One pass over the open pull requests; a timer repeats it. Without --live it only
 would do. A pull request runs the classes CI picked for its head (the artifact `ui-tests-for-push`),
 a merge train every test of the full shards. A newer push cancels the older run. --job holds what
 runs on the build server: go.sh, which reads head.tar and order.tsv and writes out/summary.tsv.
+It exits zero for a complete run (even with failing tests), nonzero for an incomplete one.
 
 `quince/ui` is not required to merge. A run that did not happen is never shown as passed.
 """
@@ -21,11 +22,21 @@ import zipfile
 from pathlib import Path
 
 from changed_tests import IPHONE_SHARDS
+from train import PREFIX
 
 REPO = "themartianapp/herdrup"
 CONTEXT = "quince/ui"
 ARTIFACT = "ui-tests-for-push"
-TRAIN = "train/"
+OPEN_PULLS = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { headRefOid headRefName baseRefName isCrossRepository }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
 # The shards of a full run and the device each uses.
 FULL = {**dict.fromkeys(IPHONE_SHARDS, "iphone"), "ipad": "ipadpro13"}
 BUNDLE = "HerdrUITests/"
@@ -151,16 +162,22 @@ def run(*args, **kwargs):
     return subprocess.run(args, capture_output=True, check=True, timeout=300, **kwargs).stdout
 
 
-def gh_json(path):
-    return json.loads(run("gh", "api", f"repos/{REPO}/{path}"))
+def open_pulls():
+    owner, name = REPO.split("/")
+    pages = json.loads(run("gh", "api", "graphql", "--paginate", "--slurp", "-F", f"owner={owner}",
+                           "-F", f"name={name}", "-f", f"query={OPEN_PULLS}"))
+    for page in pages:
+        yield from page["data"]["repository"]["pullRequests"]["nodes"]
 
 
 def published():
     """{head: artifact id} of the picked-tests files, the newest per head."""
     found = {}
-    for item in gh_json(f"actions/artifacts?name={ARTIFACT}&per_page=100")["artifacts"]:
-        if not item["expired"] and item["size_in_bytes"] <= MAX_FILE:
-            found.setdefault(item["workflow_run"]["head_sha"], item["id"])
+    path = f"repos/{REPO}/actions/artifacts?name={ARTIFACT}&per_page=100"
+    for page in json.loads(run("gh", "api", path, "--paginate", "--slurp")):
+        for item in page["artifacts"]:
+            if not item["expired"] and item["size_in_bytes"] <= MAX_FILE:
+                found.setdefault(item["workflow_run"]["head_sha"], item["id"])
     return found
 
 
@@ -199,13 +216,51 @@ class Runner:
 
     def submit(self, head, rows):
         work = Path(tempfile.mkdtemp(prefix=head[:12] + "-", dir=self.dir))
-        shutil.copytree(self.job, work, dirs_exist_ok=True)
-        run("git", "archive", "--format=tar", "-o", str(work / "head.tar"), head)
-        (work / "order.tsv").write_text(order(rows))
-        run("git", "init", "-q", str(work))
-        done = run("fleet-job", "submit", "--role", "isim", "--name", "quince-ui-" + head[:8], "--cpu", "4", "--mem", "11",
-                   "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
-        return done.split()[-1], str(work)
+        try:
+            shutil.copytree(self.job, work, dirs_exist_ok=True)
+            run("git", "archive", "--format=tar", "-o", str(work / "head.tar"), head)
+            (work / "order.tsv").write_text(order(rows))
+            run("git", "init", "-q", str(work))
+        except (OSError, subprocess.SubprocessError):
+            shutil.rmtree(work)
+            raise
+
+        # Fleetup records the job before launching it, but the client can die before
+        # returning its id. Persist a unique lookup key before crossing that boundary.
+        name = "quince-ui-" + work.name.replace("_", "-")
+        item = self.heads[head]
+        item.update(submitting=name, work=str(work))
+        self.save()
+        try:
+            done = run("fleet-job", "submit", "--role", "isim", "--name", name, "--cpu", "4", "--mem", "11",
+                       "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
+            if not done.strip():
+                raise subprocess.SubprocessError(f"no submission receipt for {name}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Only a reaped submit client plus a successful empty lookup proves
+            # absence. Preserve that distinction if the lookup itself fails.
+            item["reaped"] = True
+            self.save()
+            if (isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 2) or self.by_name(name) is None:
+                self.discard_unstarted(head)
+            raise
+        del item["submitting"]
+        return done.strip(), str(work)
+
+    def discard_unstarted(self, head):
+        work = self.heads.pop(head)["work"]
+        self.save()
+        shutil.rmtree(work)
+
+    @staticmethod
+    def by_name(name):
+        jobs = json.loads(run("fleet-job", "status", "--json", "--name", name))
+        if jobs == []:
+            return None
+        job, = jobs
+        if job["role"] != "isim":
+            raise RuntimeError(f"unexpected owner for {name}")
+        return job
 
     def start(self, head, train, artifact):
         try:
@@ -242,30 +297,57 @@ class Runner:
         try:
             run("fleet-job", "cancel", job)
         except subprocess.CalledProcessError:
-            if json.loads(run("fleet-job", "status", "--json", job))["state"] == "running":
+            if json.loads(run("fleet-job", "status", "--json", job))["state"] != "exited":
                 raise
 
     def pass_once(self):
-        opened = json.loads(run("gh", "pr", "list", "-R", REPO, "--state", "open", "--limit", "100", "--json",
-                                "headRefOid,headRefName,baseRefName,isCrossRepository"))
         # Statuses belong to commits, not PRs. A train sharing a head takes precedence.
         active = {}
-        for pr in opened:
+        for pr in open_pulls():
             if not pr["isCrossRepository"]:
                 head = pr["headRefOid"]
-                train = pr["baseRefName"] == "main" and pr["headRefName"].startswith(TRAIN)
+                train = pr["baseRefName"] == "main" and pr["headRefName"].startswith(PREFIX)
                 active[head] = active.get(head, False) or train
-        jobs = {j["id"]: j for j in (json.loads(run("fleet-job", "status", "--json")) or [])}
         for head, item in list(self.heads.items()):
-            job = jobs.get(item["job"], {"state": "lost"})
-            if head not in active or (active[head] and not item["train"]):
-                if item["job"] and self.live:
-                    if job["state"] == "running":
-                        self.cancel(item["job"])
+            job = None
+            if "submitting" in item:
+                job = self.by_name(item["submitting"])
+                if job is None:
+                    if item.get("reaped") and self.live:
+                        self.discard_unstarted(head)
+                        continue
+                    # An interrupted pass may have left its submit client alive.
+                    raise RuntimeError(f"unconfirmed submission: {item['submitting']}")
+                item["job"] = job["id"]
+                del item["submitting"]
+                item.pop("reaped", None)
+                if job["state"] not in ("exited", "lost"):
+                    self.save()
+                    if head in active and self.live:
+                        self.post(head, "pending", f"{len(item['rows'])} tests")
+            elif item["job"]:
+                # The fleet-wide list omits old or unreadable records. Lookup errors
+                # for our one outstanding id must leave the archive intact.
+                job = json.loads(run("fleet-job", "status", "--json", item["job"]))
+            superseded = head not in active or (active[head] and not item["train"])
+            state = job["state"] if job else None
+            if job and state not in ("exited", "lost"):
+                # Only a running worker can be cancelled. A starting worker or a
+                # new Fleetup state still owns its slot and archive.
+                if not (superseded and self.live and state == "running"):
+                    continue
+                self.cancel(item["job"])
+                state = "exited"
+            if superseded:
+                if job and self.live:
                     self.post(head, "error", "cancelled: superseded or closed")
                 del self.heads[head]
-            elif item["job"] and job["state"] != "running":
+            elif job:
                 self.finish(head, item, job)
+            else:
+                continue
+            if self.live and state == "exited":
+                (Path(item.pop("work")) / "head.tar").unlink(missing_ok=True)
             self.save()
         if any(item["job"] for item in self.heads.values()):
             return
