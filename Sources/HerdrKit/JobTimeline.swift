@@ -7,6 +7,7 @@ import Foundation
 
 /// One report or ending note inside a job timeline.
 public struct JobTimelineReport: Sendable, Equatable, Identifiable {
+    /// The note's entry id; for a further job of a note about several, with its place behind it.
     public let id: String
     public let tsMs: UInt64
     public let note: TranscriptNote
@@ -27,6 +28,8 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
     public var reports: [JobTimelineReport]
     public var end: JobTimelineReport?
     public let startMs: UInt64
+    /// When the job ended, also where one note tells the end of several and stays a row of its own.
+    public var endMs: UInt64?
     public var running: Bool
 
     public init(
@@ -35,6 +38,7 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         reports: [JobTimelineReport],
         end: JobTimelineReport? = nil,
         startMs: UInt64 = 0,
+        endMs: UInt64? = nil,
         running: Bool = false
     ) {
         self.id = id
@@ -42,6 +46,7 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         self.reports = reports
         self.end = end
         self.startMs = startMs
+        self.endMs = endMs
         self.running = running
     }
 
@@ -128,12 +133,13 @@ public struct JobTimelineEndLine: Sendable, Equatable {
 
 /// Output of `JobTimeline.timelines(entries:working:startCache:)`.
 public struct JobTimelinesResult: Sendable, Equatable {
-    /// Each timeline keyed by its first report's entry id, whose place in the chat it takes.
-    public let rows: [String: JobTimelineRow]
+    /// The timelines keyed by the entry id of the note with their first report, whose place in the
+    /// chat they take.
+    public let rows: [String: [JobTimelineRow]]
     /// The entries without the later reports and single-job endings absorbed into a timeline.
     public let entries: [TranscriptEntry]
 
-    public init(rows: [String: JobTimelineRow], entries: [TranscriptEntry]) {
+    public init(rows: [String: [JobTimelineRow]], entries: [TranscriptEntry]) {
         self.rows = rows
         self.entries = entries
     }
@@ -141,9 +147,10 @@ public struct JobTimelinesResult: Sendable, Equatable {
 
 /// Classification of a chat row for hiding wait-only work under a timeline.
 public enum JobTimelineRowKind {
-    case job
+    case job(JobTimelineRow)
     case work(TranscriptWork)
-    case note
+    /// A row that does not end a timeline: a note or a plan.
+    case passing
     case other
 }
 
@@ -169,7 +176,25 @@ public enum JobTimeline {
         options: []
     )
     private static let supervisedProcessRegex = try! NSRegularExpression(
-        pattern: #"^Supervised process (\S+) (?:is still running|has since ended)\b"#,
+        pattern: #"^Supervised process (\S+) (is still running|has since ended)\b"#,
+        options: []
+    )
+    /// The first line of a further job in a note about several.
+    private static let partRegex = try! NSRegularExpression(
+        pattern: #"^(?:Background job \S+ \(.*\)|Supervised process \S+) (?:is still running|has since ended)\b.*$"#,
+        options: [.anchorsMatchLines]
+    )
+    private static let stateRegex = try! NSRegularExpression(
+        pattern: #"\) (?:is still running|has since ended)\b"#,
+        options: []
+    )
+    private static let isRunning = "is still running"
+    private static let hasEnded = "has since ended"
+    /// herdr's cut of a title (`NOTE_TITLE_MAX_CHARS`).
+    private static let titleMax = 120
+    /// omp's own last lines under what the job wrote.
+    private static let trailerRegex = try! NSRegularExpression(
+        pattern: #"^(?:… plus \d+ not shown\b|It matched too often: )"#,
         options: []
     )
     private static let singleEndedRegex = try! NSRegularExpression(
@@ -180,10 +205,6 @@ public enum JobTimeline {
         pattern: #"^── Job (\S+) \("#,
         options: [.anchorsMatchLines]
     )
-    private static let hasSinceEndedRegex = try! NSRegularExpression(
-        pattern: #" has since ended\b"#,
-        options: []
-    )
     private static let commandSplitRegex = try! NSRegularExpression(
         pattern: #"\\n|\n|…"#,
         options: []
@@ -192,30 +213,68 @@ public enum JobTimeline {
         pattern: #"^[\s(]+"#,
         options: []
     )
-    private static let trailingStatusRegex = try! NSRegularExpression(
-        pattern: #"\) (?:is still running|has since ended)\b.*$"#,
-        options: []
-    )
     private static let trailingParenSpaceRegex = try! NSRegularExpression(
         pattern: #"[\s)]+$"#,
         options: []
     )
 
-    /// omp's label of the job a report note is about, and its command as far as the title holds it.
-    public static func reported(note: TranscriptNote) -> (label: String, command: String)? {
-        guard note.source == .other else { return nil }
-        let title = note.title
-        let range = NSRange(title.startIndex..., in: title)
-        if let match = jobReportRegex.firstMatch(in: title, range: range),
-           let labelRange = Range(match.range(at: 1), in: title),
-           let commandRange = Range(match.range(at: 2), in: title) {
-            return (String(title[labelRange]), String(title[commandRange]))
+    /// What one job reported in a note: `note` is the whole one, or the job's part of a note about
+    /// several. `label` is omp's, `command` as far as a title holds it.
+    struct Report {
+        let label: String
+        let command: String
+        let ended: Bool
+        let note: TranscriptNote
+    }
+
+    /// What a report's first line says. A job's line changes behind its command as the job ends,
+    /// also where the title is cut within those words, so they are no part of the command.
+    private static func readHead(_ line: String) -> (label: String, command: String, ended: Bool)? {
+        if let match = supervisedProcessRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+           let label = Range(match.range(at: 1), in: line), let state = Range(match.range(at: 2), in: line) {
+            return (String(line[label]), "", line[state] == hasEnded)
         }
-        if let match = supervisedProcessRegex.firstMatch(in: title, range: range),
-           let labelRange = Range(match.range(at: 1), in: title) {
-            return (String(title[labelRange]), "")
+        let scalars = line.unicodeScalars
+        let title = scalars.count > titleMax ? String(scalars.prefix(titleMax - 1)) + "…" : line
+        guard let match = jobReportRegex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+              let label = Range(match.range(at: 1), in: title),
+              let rest = Range(match.range(at: 2), in: title) else { return nil }
+        var command = String(title[rest])
+        if let state = stateRegex.firstMatch(in: command, range: NSRange(command.startIndex..., in: command)),
+           let at = Range(state.range, in: command) {
+            command = String(command[..<at.lowerBound])
+        } else if command.hasSuffix("…"), let close = command.range(of: ") ", options: .backwards) {
+            let cut = String(command[close.upperBound...].dropLast())
+            if cut.isEmpty || isRunning.hasPrefix(cut) || hasEnded.hasPrefix(cut) {
+                command = String(command[..<close.lowerBound])
+            }
         }
-        return nil
+        return (String(title[label]), command, line.contains(") " + hasEnded))
+    }
+
+    /// The reports a note holds: omp puts those of several jobs into one, each under its own line.
+    static func reported(note: TranscriptNote) -> [Report] {
+        guard note.source == .other, let head = readHead(note.title) else { return [] }
+        let body = note.body
+        let lines = partRegex.matches(in: body, range: NSRange(body.startIndex..., in: body))
+            .compactMap { Range($0.range, in: body) }
+        guard !lines.isEmpty else {
+            return [Report(label: head.label, command: head.command, ended: head.ended, note: note)]
+        }
+        func part(_ title: String, _ text: Substring) -> TranscriptNote {
+            TranscriptNote(source: note.source, title: title, from: note.from,
+                           body: text.trimmingCharacters(in: .whitespacesAndNewlines), messageIDs: note.messageIDs)
+        }
+        var found = [Report(label: head.label, command: head.command, ended: head.ended,
+                            note: part(note.title, body[..<lines[0].lowerBound]))]
+        for (index, line) in lines.enumerated() {
+            let title = String(body[line])
+            guard let head = readHead(title) else { continue }
+            let end = index + 1 < lines.count ? lines[index + 1].lowerBound : body.endIndex
+            found.append(Report(label: head.label, command: head.command, ended: head.ended,
+                                note: part(title, body[line.upperBound..<end])))
+        }
+        return found
     }
 
     /// The labels of the jobs an `async_result` ending note is about.
@@ -245,7 +304,6 @@ public enum JobTimeline {
             firstLine = command
         }
         var line = replace(leadingParenSpaceRegex, in: firstLine, with: "")
-        line = replace(trailingStatusRegex, in: line, with: "")
         line = replace(trailingParenSpaceRegex, in: line, with: "")
         return line
     }
@@ -253,11 +311,11 @@ public enum JobTimeline {
     private static func startedBy(
         entries: [TranscriptEntry],
         at index: Int,
+        firstID: String,
         command: String,
         cache: JobTimelineStartCache
     ) -> (intent: String, tsMs: UInt64)? {
         guard let oldestID = entries.first?.id else { return nil }
-        let firstID = entries[index].id
         if let known = cache.starts[firstID],
            known.command == command,
            (known.intent != nil || known.oldestID == oldestID) {
@@ -286,11 +344,11 @@ public enum JobTimeline {
         return found
     }
 
-    /// True when `entry` closes open job timelines (a reply, a prompt, or any non-note, non-work,
-    /// non-quiet-turn-end row).
+    /// True when `entry` closes open job timelines (a reply, a prompt, or any other row that is no
+    /// note, work, plan or quiet turn end).
     private static func endsOpenTimelines(_ entry: TranscriptEntry) -> Bool {
         switch entry.kind {
-        case .thinking, .step, .note, .unknown:
+        case .thinking, .step, .note, .plan, .unknown:
             return false
         case .reply(let text, _):
             return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -298,60 +356,55 @@ public enum JobTimeline {
             return status != .done
         case .topicSuggestion(let suggestion):
             return suggestion.state != .unknown
-        case .user, .plan, .ask, .summary, .relay:
+        case .user, .ask, .summary, .relay:
             return true
         }
     }
 
     /// Groups background job reports and endings into timelines. A job's reports share one timeline
-    /// until the chat says something else: a report after that begins a new one below it. Work and
-    /// other notes in between do not end it.
+    /// until the chat says something else: a report after that begins a new one below it. Work, a
+    /// plan and other notes in between do not end it.
     public static func timelines(
         entries: [TranscriptEntry],
         working: Bool,
         startCache: JobTimelineStartCache = JobTimelineStartCache()
     ) -> JobTimelinesResult {
-        var rows: [String: JobTimelineRow] = [:]
-        var open: [String: (rowID: String, command: String)] = [:]
+        var rows: [JobTimelineRow] = []
+        // The rows each note begins, by their place in `rows`.
+        var begun: [String: [Int]] = [:]
+        var open: [String: (row: Int, command: String, ended: Bool)] = [:]
         var held = Set<String>()
 
         for (index, entry) in entries.enumerated() {
             if case .note(let note) = entry.kind {
-                if let report = reported(note: note) {
-                    if let last = open[report.label],
-                       var existing = rows[last.rowID],
-                       existing.end == nil,
-                       last.command == report.command {
-                        existing.reports.append(JobTimelineReport(id: entry.id, tsMs: entry.tsMs, note: note))
-                        rows[last.rowID] = existing
-                        held.insert(entry.id)
+                let reports = reported(note: note)
+                for (place, report) in reports.enumerated() {
+                    let line = JobTimelineReport(
+                        id: place == 0 ? entry.id : "\(entry.id)/\(place)", tsMs: entry.tsMs, note: report.note)
+                    if let job = open[report.label], job.command == report.command {
+                        rows[job.row].reports.append(line)
+                        open[report.label]?.ended = report.ended
                         continue
                     }
-                    let start = startedBy(entries: entries, at: index, command: report.command, cache: startCache)
-                    let name = start?.intent ?? report.label
-                    let row = JobTimelineRow(
-                        id: entry.id,
-                        name: name,
-                        reports: [JobTimelineReport(id: entry.id, tsMs: entry.tsMs, note: note)],
-                        end: nil,
-                        startMs: start?.tsMs ?? 0,
-                        running: false
-                    )
-                    rows[entry.id] = row
-                    open[report.label] = (rowID: entry.id, command: report.command)
+                    let start = startedBy(
+                        entries: entries, at: index, firstID: line.id, command: report.command, cache: startCache)
+                    begun[entry.id, default: []].append(rows.count)
+                    open[report.label] = (row: rows.count, command: report.command, ended: report.ended)
+                    rows.append(JobTimelineRow(
+                        id: line.id, name: start?.intent ?? report.label, reports: [line], startMs: start?.tsMs ?? 0))
+                }
+                if !reports.isEmpty {
+                    if begun[entry.id] == nil { held.insert(entry.id) }
                     continue
                 }
                 let ended = endedLabels(note: note)
-                if ended.count == 1,
-                   let openEntry = open[ended[0]],
-                   var row = rows[openEntry.rowID],
-                   row.end == nil {
-                    row.end = JobTimelineReport(id: entry.id, tsMs: entry.tsMs, note: note)
-                    rows[openEntry.rowID] = row
-                    held.insert(entry.id)
-                }
                 for label in ended {
-                    open.removeValue(forKey: label)
+                    guard let job = open.removeValue(forKey: label) else { continue }
+                    rows[job.row].endMs = entry.tsMs
+                    if ended.count == 1 {
+                        rows[job.row].end = JobTimelineReport(id: entry.id, tsMs: entry.tsMs, note: note)
+                        held.insert(entry.id)
+                    }
                 }
                 continue
             }
@@ -361,31 +414,27 @@ public enum JobTimeline {
         }
 
         if working {
-            for (_, openEntry) in open {
-                guard var row = rows[openEntry.rowID],
-                      let lastTitle = row.reports.last?.note.title else { continue }
-                let range = NSRange(lastTitle.startIndex..., in: lastTitle)
-                row.running = hasSinceEndedRegex.firstMatch(in: lastTitle, range: range) == nil
-                rows[openEntry.rowID] = row
-            }
+            for job in open.values { rows[job.row].running = !job.ended }
         }
 
         if !startCache.starts.isEmpty {
-            let liveIDs = Set(rows.keys)
+            let liveIDs = Set(rows.map(\.id))
             startCache.starts = startCache.starts.filter { liveIDs.contains($0.key) }
         }
 
         let remaining = held.isEmpty ? entries : entries.filter { !held.contains($0.id) }
-        return JobTimelinesResult(rows: rows, entries: remaining)
+        return JobTimelinesResult(rows: begun.mapValues { $0.map { rows[$0] } }, entries: remaining)
     }
 
-    /// True when a work row holds nothing but non-failed `wait` steps and is not live.
-    public static func isWaitOnlyWork(_ work: TranscriptWork) -> Bool {
-        !work.live && !work.steps.isEmpty && work.steps.allSatisfy { $0.tool == "wait" && $0.status != .error }
+    /// True when a work row holds nothing but `wait` steps that began by `until` and did not fail,
+    /// and is not live.
+    static func isWaitOnlyWork(_ work: TranscriptWork, until: UInt64) -> Bool {
+        !work.live && work.thoughts.isEmpty && !work.steps.isEmpty
+            && work.steps.allSatisfy { $0.tool == "wait" && $0.tsMs <= until && $0.status != .error }
     }
 
-    /// Removes wait-only work rows that stand under a job timeline (until the next row that ends
-    /// it), unless `showDetails` is on.
+    /// Removes work rows that only say the agent waited while the jobs above ran (until the next
+    /// row that ends their timelines), unless `showDetails` is on.
     public static func filteringWaitWork<Row>(
         _ rows: [Row],
         showDetails: Bool,
@@ -394,19 +443,19 @@ public enum JobTimeline {
         guard !showDetails else { return rows }
         var out: [Row] = []
         out.reserveCapacity(rows.count)
-        var below = false
+        var until: UInt64?
         for row in rows {
             switch classify(row) {
-            case .job:
-                below = true
+            case .job(let job):
+                until = max(until ?? 0, job.endMs ?? .max)
                 out.append(row)
             case .work(let work):
-                if below, isWaitOnlyWork(work) { continue }
+                if let until, isWaitOnlyWork(work, until: until) { continue }
                 out.append(row)
-            case .note:
+            case .passing:
                 out.append(row)
             case .other:
-                below = false
+                until = nil
                 out.append(row)
             }
         }
@@ -418,7 +467,7 @@ public enum JobTimeline {
         let last = note.body
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .last { !$0.isEmpty }
+            .last { !$0.isEmpty && trailerRegex.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) == nil }
         guard let last else { return "New output" }
         return String(last.prefix(300))
     }
@@ -454,15 +503,8 @@ public enum JobTimeline {
     /// Label and mark for the ending line in a timeline rail.
     public static func endLine(for note: TranscriptNote) -> JobTimelineEndLine {
         let words = AgentMessages.jobWords(for: note)
-        let prefix = "Background job "
-        let stripped = words.text.hasPrefix(prefix) ? String(words.text.dropFirst(prefix.count)) : words.text
-        let text: String
-        if let first = stripped.first {
-            text = first.uppercased() + stripped.dropFirst()
-        } else {
-            text = stripped
-        }
-        return JobTimelineEndLine(text: text, state: words.state, sheetTitle: words.text)
+        return JobTimelineEndLine(
+            text: words.ending.prefix(1).uppercased() + words.ending.dropFirst(), state: words.state, sheetTitle: words.text)
     }
 
     private static func replace(_ regex: NSRegularExpression, in text: String, with template: String) -> String {

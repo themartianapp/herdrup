@@ -189,8 +189,8 @@ public enum TranscriptGrouping {
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 append(.reply(id: entry.id, text: text, final: final), entry)
             case .note(let note):
-                if let job = jobResult.rows[entry.id] {
-                    append(.job(job), entry)
+                if let jobs = jobResult.rows[entry.id] {
+                    for job in jobs { append(.job(job), entry) }
                 } else {
                     append(.note(id: entry.id, tsMs: entry.tsMs, note), entry)
                 }

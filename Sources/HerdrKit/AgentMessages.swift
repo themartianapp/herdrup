@@ -311,12 +311,15 @@ public enum AgentJobState: Sendable, Equatable {
 /// How the background job (or jobs) of an `async_result` note ended.
 public struct AgentJobWords: Sendable, Equatable {
     public let text: String
+    /// The word in `text` for how it went: "finished", "failed", "stopped" or "ended".
+    public let ending: String
     public let state: AgentJobState
 
     public var failed: Bool { state == .failed }
 
-    public init(text: String, state: AgentJobState) {
+    public init(text: String, ending: String, state: AgentJobState) {
         self.text = text
+        self.ending = ending
         self.state = state
     }
 }
@@ -776,10 +779,11 @@ public enum AgentMessages {
         if many > 1 {
             let failures = failed > 0 ? ", \(failed) failed" : ""
             let stops = stopped > 0 ? ", \(stopped) stopped" : ""
-            return AgentJobWords(text: "\(many) background jobs \(verb)\(failures)\(stops)", state: state)
+            return AgentJobWords(
+                text: "\(many) background jobs \(verb)\(failures)\(stops)", ending: verb, state: state)
         }
-        return AgentJobWords(
-            text: "Background job \(failed > 0 ? "failed" : stopped > 0 ? "stopped" : verb)", state: state)
+        let ending = failed > 0 ? "failed" : stopped > 0 ? "stopped" : verb
+        return AgentJobWords(text: "Background job \(ending)", ending: ending, state: state)
     }
 
     public static func jobWords(for note: TranscriptNote) -> AgentJobWords {

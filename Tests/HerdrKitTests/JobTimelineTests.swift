@@ -91,9 +91,9 @@ final class JobTimelineTests: XCTestCase {
         let flat = turns.flatMap(\.items)
         return JobTimeline.filteringWaitWork(flat, showDetails: showDetails) { item in
             switch item {
-            case .job: return .job
+            case .job(let job): return .job(job)
             case .work(let work): return .work(work)
-            case .note: return .note
+            case .note, .plan: return .passing
             default: return .other
             }
         }
@@ -277,6 +277,71 @@ final class JobTimelineTests: XCTestCase {
         XCTAssertEqual(JobTimeline.reportLine(for: multi), "251 of 340 passed")
         let empty = TranscriptNote(source: .other, title: "Background job x (cmd…", body: "")
         XCTAssertEqual(JobTimeline.reportLine(for: empty), "New output")
+        let trailed = TranscriptNote(source: .other, title: "Background job x (cmd…", body: "251 of 340 passed\n… plus 12 not shown; read proc://x for the output.\nIt matched too often: `notify` is off for it.")
+        XCTAssertEqual(JobTimeline.reportLine(for: trailed), "251 of 340 passed")
+    }
+
+    private func raw(_ id: String, at minutes: UInt64, title: String, body: String) -> TranscriptEntry {
+        TranscriptEntry(id: id, tsMs: minutes * minMs, kind: .note(TranscriptNote(source: .other, title: title, body: body)))
+    }
+
+    func testJobStaysOneAsItsFirstLineChangesFromRunningToEndedWhereverTheTitleIsCut() {
+        // herdr's cut: 119 characters and "…".
+        func cut(_ text: String) -> String { text.count > 120 ? text.prefix(119) + "…" : text }
+        for length in 4..<120 {
+            let command = String(repeating: "x", count: length)
+            let states = ["is still running", "is still running", "has since ended"]
+            let entries = states.enumerated().map { index, state in
+                raw("r\(index)", at: UInt64(index + 1),
+                    title: cut("Background job sh-1 (\(command)) \(state). Its output matched /x/:"), body: "x")
+            }
+            let found = jobs(entries, working: true)
+            XCTAssertEqual(found.map(\.reports.count), [3], "command of \(length)")
+            if length < 80 { XCTAssertEqual(found.first?.running, false) }
+        }
+    }
+
+    func testNoteAboutSeveralJobsGivesEachItsOwnReport() {
+        func line(_ label: String) -> String {
+            "Background job \(label) (run \(label) with everything on) is still running. Its output matched /passed/:"
+        }
+        func note(_ id: String, at minutes: UInt64, _ labels: [String]) -> TranscriptEntry {
+            let parts = labels.enumerated().map { ($0 == 0 ? "" : line($1) + "\n") + "\($1) says \(id)" }
+            return raw(id, at: minutes, title: line(labels[0]), body: parts.joined(separator: "\n\n"))
+        }
+        func seen(_ entries: [TranscriptEntry]) -> [[String]] {
+            jobs(entries).map { job in [job.id, job.name] + job.reports.map { JobTimeline.reportLine(for: $0.note) } }
+        }
+        XCTAssertEqual(
+            seen([note("a", at: 1, ["one", "two"]), note("b", at: 2, ["two"]), note("c", at: 3, ["two", "one"])]),
+            [["a", "one", "one says a", "one says c"], ["a/1", "two", "two says a", "two says b", "two says c"]])
+        // One of them already has a timeline: only the other begins one here.
+        XCTAssertEqual(
+            seen([note("a", at: 1, ["one"]), step("x", at: 2), note("b", at: 3, ["one", "two"])]),
+            [["a", "one", "one says a", "one says b"], ["b/1", "two", "two says b"]])
+    }
+
+    func testOnlyAWaitForTheJobIsLeftOut() {
+        let thought = TranscriptEntry(id: "t", tsMs: 2 * minMs, kind: .thinking(text: "The second half is slower."))
+        XCTAssertEqual(
+            items([report("a", at: 1, body: "built"), thought, waitStep("w", at: 3), report("b", at: 4, body: "done")]).map(tag),
+            ["job:a", "work:t"])
+        XCTAssertEqual(
+            items([report("a", at: 1, body: "built"), waitStep("w1", at: 2), report("b", at: 3, body: "passed"),
+                   end("z", at: 4), waitStep("w2", at: 5)]).map(tag),
+            ["job:a", "work:w1"])
+    }
+
+    func testPlanDoesNotEndATimeline() {
+        let plan = TranscriptEntry(id: "p", tsMs: 2 * minMs, kind: .plan([]))
+        let found = jobs([report("a", at: 1, body: "built"), plan, waitStep("w", at: 3), report("b", at: 4, body: "passed")])
+        XCTAssertEqual(found.map(\.reports.count), [2])
+    }
+
+    func testTimelineAnOlderPageRekeyedKeepsEveryIDItHeld() {
+        let page = [report("b", at: 3, body: "120 passed"), report("c", at: 5, body: "251 passed"), end("z", at: 6)]
+        XCTAssertEqual(jobs(page).map(\.joinedIDs), [["b", "c", "z"]])
+        XCTAssertEqual(jobs([report("a", at: 2, body: "built")] + page).map(\.joinedIDs), [["a", "b", "c", "z"]])
     }
 
     func testSupervisedProcessNotesGroupByNameAndRespectHasSinceEnded() {

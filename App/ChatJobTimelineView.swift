@@ -174,7 +174,7 @@ struct ChatJobTimelineView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(Palette.textDim)
                                 .rotationEffect(.degrees(foldOpen ? 180 : 0))
-                                .animation(AppMotion.quick(reduceMotion: reduceMotion), value: foldOpen)
+                                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: foldOpen)
                                 .accessibilityHidden(true)
                         }
                         .padding(.vertical, DesignTokens.Space.stackSmall)

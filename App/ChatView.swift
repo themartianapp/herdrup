@@ -1251,9 +1251,9 @@ private enum ChatRow: Identifiable, Equatable {
         rows.append(contentsOf: outgoing.map(ChatRow.outgoing))
         let visibleRows = JobTimeline.filteringWaitWork(rows, showDetails: showDetails) { row in
             switch row {
-            case .item(.job): return .job
+            case .item(.job(let job)): return .job(job)
             case .item(.work(let work)): return .work(work)
-            case .item(.note): return .note
+            case .item(.note), .item(.plan): return .passing
             default: return .other
             }
         }
