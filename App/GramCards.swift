@@ -1,3 +1,4 @@
+import Combine
 import HerdrKit
 import ImageIO
 import SwiftUI
@@ -115,9 +116,10 @@ enum GramType {
 enum GramDates {
     static func clockNow() -> Date {
         #if DEBUG
-        if let pinned = MockClock.pinned { return pinned }
-        #endif
+        return (MockClock.pinned ?? Date()).addingTimeInterval(MockClock.ahead)
+        #else
         return Date()
+        #endif
     }
 
     /// "Today" / "Yesterday" / a weekday within the last week / a date, plus the time.
@@ -1274,17 +1276,36 @@ struct GramSavedBadge: View {
     }
 }
 
+/// Midnight, or a clock or time zone change. iOS holds the first back while the app is suspended
+/// and sends it on return; a Mac app gets only the second, on any thread.
+private let dayChanges = NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
+    .merge(with: NotificationCenter.default.publisher(for: .NSCalendarDayChanged))
+    .receive(on: DispatchQueue.main)
+
+/// Content that names a day relative to now ("Today"), made again when the day changes.
+struct RelativeDayView<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var changes = 0
+
+    var body: some View {
+        let _ = changes
+        content().onReceive(dayChanges) { _ in changes += 1 }
+    }
+}
+
 /// A centred time mark between messages: "**Today** 14:32".
 struct GramTimeSeparator: View {
     let date: Date
 
     var body: some View {
-        let parts = GramDates.separator(for: date)
-        (Text(parts.day).font(Typography.app(11, .semibold)) + Text(" \(parts.time)").font(Typography.app(11)))
-            .foregroundStyle(Palette.textFaint)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity)
-            .accessibilityAddTraits(.isHeader)
+        RelativeDayView {
+            let parts = GramDates.separator(for: date)
+            (Text(parts.day).font(Typography.app(11, .semibold)) + Text(" \(parts.time)").font(Typography.app(11)))
+                .foregroundStyle(Palette.textFaint)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+        }
     }
 }
 
