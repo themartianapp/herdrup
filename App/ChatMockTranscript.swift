@@ -2004,6 +2004,17 @@ enum ChatMockGitmootMessages {
                 "created_at": "2026-12-29T09:15:00Z",
                 "kind": "message",
             ])
+        case "901002":
+            return ChatMockConversation.encode(id: id, result: [
+                "type": "gitmoot_message",
+                "id": "901002",
+                "thread_id": "901002",
+                "from": "jarvis",
+                "to": "herdr-app",
+                "message": "The owner would like to see the pictures first.",
+                "created_at": "2026-12-29T09:16:00Z",
+                "kind": "message",
+            ])
         default:
             return ChatMockConversation.error(
                 id: id,

@@ -478,6 +478,50 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10), "the chat remounted under the sheet")
     }
 
+    /// `HERDR_MOCK_CHAT_BOARD=1` (owner design A1 and S1, 2026-12-29): updates that need no answer
+    /// share one closed line, a long message opens in place, this agent's answer stands under the
+    /// message it answers, and the status line opens and closes the board. Each state is attached
+    /// as a picture; the `chat-board` shard takes them on any device.
+    func testAgentMessagesFoldAndTheStatusLineOpensTheBoard() {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_BOARD": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let quiet = app.buttons["chat-quiet-toggle"].firstMatch
+        XCTAssertTrue(quiet.exists(within: 8), app.debugDescription)
+        for _ in 0..<8 where !quiet.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(quiet.label.contains("3 quiet updates"), quiet.label)
+        XCTAssertEqual(quiet.value as? String, "Collapsed")
+        attach(app, "chat-board-closed")
+        quiet.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { quiet.value as? String == "Expanded" }, "the quiet updates open")
+        attach(app, "chat-board-quiet-open")
+        quiet.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { quiet.value as? String == "Collapsed" }, "the quiet updates close")
+
+        let more = app.buttons["chat-agent-more"].firstMatch
+        XCTAssertTrue(more.exists(within: 5), app.debugDescription)
+        for _ in 0..<8 where !more.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertEqual(more.value as? String, "Collapsed")
+        more.tap()
+        XCTAssertTrue(poll(8, every: 0.2) { more.value as? String == "Expanded" }, "the cut message is read whole")
+        let answer = app.descendants(matching: .any)["chat-agent-reply"].firstMatch
+        XCTAssertTrue(answer.exists(within: 5), app.debugDescription)
+        XCTAssertGreaterThan(answer.frame.minY, more.frame.minY, "the answer stands under its message")
+        attach(app, "chat-board-message-open")
+
+        let status = app.buttons["chat-status-line"]
+        XCTAssertTrue(status.waitForHittable(timeout: 5), app.debugDescription)
+        status.tap()
+        let board = app.descendants(matching: .any)["chat-status-board"].firstMatch
+        XCTAssertTrue(board.exists(within: 5), app.debugDescription)
+        attach(app, "chat-board-status-open")
+        status.tap()
+        XCTAssertTrue(board.gone(within: 5), "the status line closes the board")
+    }
+
     /// `HERDR_MOCK_CHAT_MATH=1`: a reply's TeX is typeset, not shown as source. The display
     /// formula is its own element read as its LaTeX; the owner's sentence (inline `$…$`) and
     /// a table cell's formula are read with theirs; prices and `$HOME` stay prose. The labels
