@@ -514,6 +514,10 @@ public enum AgentMessages {
         pattern: #"^(\d+) background jobs\b"#,
         options: [.caseInsensitive]
     )
+    private static let jobStoppedShortRegex = try! NSRegularExpression(
+        pattern: #"^(timed out after [\d.]+ ?\w*|killed by [A-Z]+\d*)$"#,
+        options: []
+    )
     private static let jobSectionHeaderRegex = try! NSRegularExpression(
         pattern: #"^── Job [^\n]*"#,
         options: [.anchorsMatchLines]
@@ -720,10 +724,11 @@ public enum AgentMessages {
         return AgentGroupWords(faces: faces, count: countLabel, who: "\(preposition) \(list)")
     }
 
-    /// How one job ended (`completed` or `failed`) by its part of the note's text, for a server
-    /// that does not say (`job_statuses`). omp closes a job's text with lines in brackets, a failed
-    /// command's code or its timeout among them; a command left running says `exit <code>` on its
-    /// first line. Nil where no such line tells, which is not a success: most texts just end.
+    /// How one job ended (`completed`, `failed` or `cancelled`) by its part of the note's text, for a
+    /// server that does not say (`job_statuses`). omp closes a job's text with lines in brackets, a
+    /// failed command's code or its timeout among them; a command left running says it on its first
+    /// line (`exit 1`, `timed out after 6s`, `killed by TERM`, `cancelled`). Nil where no such line
+    /// tells, which is not a success: most texts just end.
     private static func jobEndInText(_ part: String) -> String? {
         let lines = replace(jobResumeLeadRegex, in: part, with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -745,7 +750,10 @@ public enum AgentMessages {
             if !line.isEmpty, !(line.hasPrefix("[") && line.hasSuffix("]")) { break }
         }
         guard let first = lines.first else { return nil }
-        return end(first, "exit ", "") ?? (timedOut(first) ? "failed" : nil)
+        if first == "cancelled" { return first }
+        let stoppedShort = timedOut(first) || jobStoppedShortRegex
+            .firstMatch(in: first, range: NSRange(first.startIndex..., in: first)) != nil
+        return end(first, "exit ", "") ?? (stoppedShort ? "failed" : nil)
     }
 
     /// How the background job (or jobs) of an `async_result` note ended. `.ended` when nothing says
@@ -770,8 +778,9 @@ public enum AgentMessages {
         let failed = ends.filter { $0 == "failed" }.count
         let stopped = ends.filter { $0 == "cancelled" }.count
         let known = ends.filter { $0 == "completed" }.count + failed + stopped == many
-        let state: AgentJobState = failed > 0 ? .failed : known && stopped == 0 ? .finished : .ended
-        let verb = known ? "finished" : "ended"
+        let done = known && stopped == 0
+        let state: AgentJobState = failed > 0 ? .failed : done ? .finished : .ended
+        let verb = done ? "finished" : "ended"
         if many > 1 {
             let failures = failed > 0 ? ", \(failed) failed" : ""
             let stops = stopped > 0 ? ", \(stopped) stopped" : ""

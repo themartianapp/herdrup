@@ -908,6 +908,10 @@ final class AgentMessagesTests: XCTestCase {
             ("x\n\n[exit code 1]\n\n\n[Some lines truncated to 768 bytes. Use local://1.log to read line 1 whole]", "failed", .failed),
             ("[timed out after 4s]\nnot done\n\n\n[took 4.00s]", "failed", .failed),
             ("not done\n[Command timed out after 60 seconds]", "failed", .failed),
+            ("timed out after 6s\nhalf\nOutput: local://1.log", "failed", .failed),
+            ("killed by TERM\nhalf\nOutput: local://1.log", "failed", .failed),
+            ("cancelled\nOutput: proc://a/streams/0", "stopped", .ended),
+            ("timed out after 3 tries, giving up", "ended", .ended),
             ("all [exit code 1] lines read\n\n[took 5.18s]", "ended", .ended),
             ("the last run ended with [exit code 1]", "ended", .ended),
             ("<task-result id=\"A\" agent=\"task\">\nno\n</task-result>", "ended", .ended),
@@ -932,7 +936,7 @@ final class AgentMessagesTests: XCTestCase {
             AgentMessages.jobWords(
                 title: "2 background jobs have completed.",
                 body: "── Job a (x)\nok\n\n── Job b (y)\nok", statuses: ["cancelled", "failed"]),
-            AgentJobWords(text: "2 background jobs finished, 1 failed, 1 stopped", state: .failed)
+            AgentJobWords(text: "2 background jobs ended, 1 failed, 1 stopped", state: .failed)
         )
         // A note cut at its end does not claim success; one cut in its middle still says it.
         let long = lead + String(repeating: "x", count: 5000)
