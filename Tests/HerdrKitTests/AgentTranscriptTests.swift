@@ -410,6 +410,7 @@ final class AgentTranscriptClientTests: XCTestCase {
             ("agent_not_found", "no agent", .agentNotFound),
             ("transcript_unsupported", "not omp", .unsupported),
             ("transcript_unavailable", "missing", .unavailable),
+            ("transcript_unavailable", "the agent's session file could not be found", .conversationMissing),
             ("cursor_expired", "gone", .cursorExpired),
             ("invalid_request", "unknown variant `agent.transcript`, expected one of", .unsupported),
         ]

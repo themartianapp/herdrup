@@ -5,7 +5,8 @@ import Foundation
 /// every accepted write takes the account's next revision; `base_rev` mismatches come back as
 /// conflicts with the stored copy; a write identical to the stored item keeps its revision;
 /// deleting an absent item reports rev 0; pulls page by revision with a
-/// `<position>.<base>` cursor; and `410 reset_required` follows the floor rule of DESIGN §5.5.
+/// `<position>.<base>` cursor; `410 reset_required` follows the floor rule of DESIGN §5.5; and
+/// a push past its `not_after` writes nothing. The clock moves only with `advanceClock`.
 /// The page size is small so paging shows in a test.
 final class FakeSyncService: @unchecked Sendable {
     struct Stored {
@@ -20,6 +21,7 @@ final class FakeSyncService: @unchecked Sendable {
     private var items: [String: (collection: String, id: String, stored: Stored)] = [:]
     private(set) var syncRev = 0
     private(set) var floor = 0
+    private var nowMs = 1_800_000_000_000
     var pageSize = 500
     /// When set, a push answers this instead (403 quota, 400 invalid_item, …).
     var pushRefusal: ((_ changes: [[String: Any]]) -> AccountServiceStub.Reply?)?
@@ -37,10 +39,16 @@ final class FakeSyncService: @unchecked Sendable {
         case ("POST", "/v1/sync"):
             let changes = request.json["changes"] as? [[String: Any]] ?? []
             if let refusal = pushRefusal?(changes) { return refusal }
+            if let notAfter = request.json["not_after"] as? Int, nowMs > notAfter { return .error(409, "expired") }
             return push(changes)
         default:
             return .error(404, "not_found")
         }
+    }
+
+    func advanceClock(byMs ms: Int) {
+        lock.lock(); defer { lock.unlock() }
+        nowMs += ms
     }
 
     // MARK: Another device's writes, and the cron
@@ -96,9 +104,9 @@ final class FakeSyncService: @unchecked Sendable {
         let rows = items.values.filter { $0.stored.rev > position }.sorted { $0.stored.rev < $1.stored.rev }
         let more = rows.count > pageSize
         let page = rows.prefix(pageSize).map(itemJSON)
-        if !more { return .json(200, ["rev": syncRev, "changes": page, "more": false]) }
+        if !more { return .json(200, ["rev": syncRev, "changes": page, "more": false, "now_ms": nowMs]) }
         let last = rows[pageSize - 1].stored.rev
-        return .json(200, ["rev": last, "changes": page, "more": true, "cursor": "\(last).\(base)"])
+        return .json(200, ["rev": last, "changes": page, "more": true, "cursor": "\(last).\(base)", "now_ms": nowMs])
     }
 
     private func push(_ changes: [[String: Any]]) -> AccountServiceStub.Reply {
@@ -116,7 +124,7 @@ final class FakeSyncService: @unchecked Sendable {
                 conflicts.append(["collection": collection, "id": id, "server": server])
             }
         }
-        return .json(200, ["rev": syncRev, "applied": applied, "conflicts": conflicts])
+        return .json(200, ["rev": syncRev, "applied": applied, "conflicts": conflicts, "now_ms": nowMs])
     }
 
     /// The stored revision after the write, or nil when `baseRev` no longer matches.
@@ -127,7 +135,7 @@ final class FakeSyncService: @unchecked Sendable {
         if deleted && existing == nil { return 0 }
         if let existing, existing.deleted == deleted, existing.body == body { return existing.rev }
         syncRev += 1
-        items[k] = (collection, id, Stored(rev: syncRev, updatedMs: 1_800_000_000_000 + syncRev, deleted: deleted,
+        items[k] = (collection, id, Stored(rev: syncRev, updatedMs: nowMs, deleted: deleted,
                                            body: deleted ? nil : body))
         return syncRev
     }

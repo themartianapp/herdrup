@@ -48,7 +48,9 @@ run cannot read them): `DIST_CERT_P12_BASE64`, `DIST_CERT_PASSWORD`,
 - Both targets use the main app's existing Keychain access group
   `$(AppIdentifierPrefix)com.jerryfane.herdr`, preserving existing credential items.
   Only connection metadata moves to App Group defaults when the updated app first opens.
-  All extension versions are stamped to match the app before archive/export.
+  The app and all three extensions take their version and build number from
+  `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`. Both release scripts check
+  the archived values before upload.
 
 ## Export compliance
 
@@ -94,7 +96,7 @@ uploads; a plain run is a signing dry-run.
 The bundle id, the shared distribution certificate, and the `Herdrup App Store` profile
 are created via the ASC API on Linux, not by hand.
 
-The app embeds two extensions, each signed with its own App Store profile in the
+The app embeds three extensions, each signed with its own App Store profile in the
 `Distribution` configuration (project.yml), and each needs an explicit entry in the
 export options' `provisioningProfiles` and the same `CFBundleVersion` as the app:
 
@@ -102,17 +104,11 @@ export options' `provisioningProfiles` and the same `CFBundleVersion` as the app
 |---|---|---|
 | `HerdrWidgets` (Live Activity) | `com.jerryfane.herdr.widgets` | `Herdrup Widgets App Store` |
 | `HerdrNotificationService` (question buttons, #483) | `com.jerryfane.herdr.notificationservice` | `Herdrup Notification Service App Store` |
+| `HerdrShareExtension` (share sheet) | `com.jerryfane.herdr.share` | `Herdrup Share Extension App Store` |
 
-Neither extension needs a capability: the notification service extension registers its
-categories through the shared notification center, with no App Group. testflight.yml
-handles both the same way (Option B, owner-approved; the notification service extension
-was added by the owner on 2026-10-23): `.github/scripts/ensure_extension_profile.py
-widgets notificationservice` creates each explicit App ID if missing (team FXQ5Z9HHY6,
-no capabilities), reuses or creates its App Store profile with the existing Apple
-Distribution certificate, and installs it; the generated `ExportOptions.plist` names
-both profiles; and the build-number step stamps `CFBundleVersion` into
-`HerdrWidgets/Info.plist` and `HerdrNotificationService/Info.plist`. If the ASC key
-cannot create an App ID or profile, that step fails loudly and the owner mints it.
+The widget and notification service need no App Group. The share extension needs
+the same App Group and keychain access group as the app. The profile helper
+checks these requirements before signing.
 
 ## Verification
 

@@ -596,6 +596,566 @@ final class AccountLocalSyncTests: XCTestCase {
         XCTAssertEqual(service.body("settings", SyncVoiceSettingKey.engine)?["value"] as? String, "on_device")
     }
 
+    /// Runs `sync` with its push failing: `landing` applies it to the account first, as when only
+    /// the answer is lost.
+    private func syncWithFailedPush(_ sync: AccountLocalSync, _ failure: URLError.Code, landing: Bool) async {
+        let service = self.service!
+        let answering = AccountServiceStub.handler
+        AccountServiceStub.handler = { request in
+            guard request.method == "POST", request.path == "/v1/sync" else { return service.handle(request) }
+            var reply = landing ? service.handle(request) : .noContent
+            reply.failure = failure
+            return reply
+        }
+        do {
+            _ = try await sync.run()
+            XCTFail("expected the push to fail")
+        } catch {
+            XCTAssertEqual(error as? AccountError, .unreachable)
+        }
+        AccountServiceStub.handler = answering
+    }
+
+    func testVoiceSettingSwitchedBackAfterAnUnansweredPushKeepsTheChoice() async throws {
+        let key = SyncVoiceSettingKey.engine
+        // What both sides agreed before the push: with this account, or with the one signed out of.
+        for signedOut in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+            var sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+            if signedOut {
+                store.simulateSignOut()
+                service.write("settings", key, body: nil)
+                service.pruneTombstones()
+                sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            }
+
+            store.setSetting(key, value: .string("openrouter"))
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: true)
+            XCTAssertEqual(service.body("settings", key)?["value"] as? String, "openrouter", "the push landed")
+
+            store.setSetting(key, value: .string("on_device"))
+            _ = try await sync.run()
+            XCTAssertEqual(store.settings[key], .string("on_device"), "signed out before: \(signedOut)")
+            XCTAssertEqual(service.body("settings", key)?["value"] as? String, "on_device", "signed out before: \(signedOut)")
+        }
+    }
+
+    func testVoiceSettingSwitchedBackAfterAPushThatWroteNothingTakesTheAccountsNewerValue() async throws {
+        let key = SyncVoiceSettingKey.dictionary
+        for refused in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [], settings: [key: .string("agreed")])
+            let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+
+            store.setSetting(key, value: .string("edited"))
+            if refused {
+                service.pushRefusal = { _ in .error(409, "expired") }
+                do {
+                    _ = try await sync.run()
+                    XCTFail("expected the push to be refused")
+                } catch AccountError.refused(409, _, _, _, _) {}
+                service.pushRefusal = nil
+            } else {
+                await syncWithFailedPush(sync, .notConnectedToInternet, landing: false)
+            }
+            XCTAssertEqual(store.syncedSettingsBaseline[key], .string("agreed"), "refused: \(refused)")
+            store.setSetting(key, value: .string("agreed"))
+            service.write("settings", key, body: ["value": "from-other-device"])
+            _ = try await sync.run()
+            assertBothHold("from-other-device", key, store, "refused: \(refused)")
+        }
+    }
+
+    /// A state store whose saves can fail, as on a full disk.
+    private final class FailingStateStore: SyncStateStore, @unchecked Sendable {
+        private struct Full: Error {}
+        private let kept = InMemorySyncStateStore()
+        private var refusedSends: [UUID] = []
+        var failing = false
+
+        func loadSyncState() throws -> SyncState? { try kept.loadSyncState() }
+        func saveSyncState(_ state: SyncState) throws {
+            if failing { throw Full() }
+            try kept.saveSyncState(state)
+        }
+        func deleteSyncState() throws { try kept.deleteSyncState() }
+        func loadRefusedSends() -> [UUID] { refusedSends }
+        func saveRefusedSends(_ ids: [UUID]) { refusedSends = ids }
+    }
+
+    func testARefusalThatCouldNotBeSavedStillRestoresTheAgreedValueAfterARestart() async throws {
+        let key = SyncVoiceSettingKey.dictionary
+        let states = FailingStateStore()
+        let store = FakeLocalStore(machines: [], settings: [key: .string("agreed")])
+        let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                        store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+
+        store.setSetting(key, value: .string("edited"))
+        service.pushRefusal = { _ in
+            states.failing = true
+            return .error(409, "expired")
+        }
+        do {
+            _ = try await sync.run()
+            XCTFail("expected the push to be refused")
+        } catch AccountError.refused(409, _, _, _, _) {}
+        service.pushRefusal = nil
+        states.failing = false
+
+        let relaunched = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                              store: store, syncedSettingKeys: [key])
+        store.setSetting(key, value: .string("agreed"))
+        service.write("settings", key, body: ["value": "from-other-device"])
+        _ = try await relaunched.run()
+        assertBothHold("from-other-device", key, store)
+    }
+
+    private func useNewAccount() {
+        service = FakeSyncService()
+        let service = self.service!
+        AccountServiceStub.handler = { service.handle($0) }
+    }
+
+    /// The last push sent, for a test to deliver later: a request held up on the way.
+    private func lastPush() throws -> AccountServiceStub.Request {
+        try XCTUnwrap(AccountServiceStub.requests.last { $0.method == "POST" && $0.path == "/v1/sync" })
+    }
+
+    private func assertBothHold(_ value: String, _ key: String, _ store: FakeLocalStore, _ message: String = "",
+                                file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(store.settings[key], .string(value), "here. \(message)", file: file, line: line)
+        XCTAssertEqual(service.body("settings", key)?["value"] as? String, value, "on the account. \(message)",
+                       file: file, line: line)
+    }
+
+    func testFailedFirstPushDoesNotTurnUnmergedAccountEditsIntoLocalChanges() async throws {
+        let key = SyncVoiceSettingKey.engine
+        let states = InMemorySyncStateStore()
+        let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
+        let promptID = UUID()
+        let id = promptID.uuidString.lowercased()
+        store.setPrompts([LocalPrompt(id: promptID, title: "", text: "old")])
+        func relaunched() throws -> AccountLocalSync {
+            try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                 store: store, syncedSettingKeys: [key])
+        }
+        _ = try await relaunched().run()
+        store.setSetting(key, value: .string("openrouter"))
+        accountHost(localID, host: "pi.local", nickname: "remote", authKind: "key")
+        service.write("prompts", id, body: ["text": "remote", "order": 0])
+
+        service.pushRefusal = { _ in .error(503, "unavailable") }
+        do {
+            _ = try await relaunched().run()
+            XCTFail("expected the push to fail")
+        } catch AccountError.refused(503, _, _, _, _) {}
+        service.pushRefusal = nil
+        _ = try await relaunched().run()
+
+        XCTAssertEqual(store.machines, [machine("remote")])
+        XCTAssertEqual(accountNickname, "remote")
+        XCTAssertEqual(store.prompts, [LocalPrompt(id: promptID, title: "", text: "remote")])
+        XCTAssertEqual(service.body("prompts", id)?["text"] as? String, "remote")
+        assertBothHold("openrouter", key, store)
+    }
+
+    func testOtherDeviceCanReturnToAConfirmedResendAfterAnInterveningChange() async throws {
+        let key = SyncVoiceSettingKey.engine
+        let states = InMemorySyncStateStore()
+        let store = FakeLocalStore(machines: [machine("pi")], keys: [localID], settings: [key: .string("on_device")])
+        let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                        store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+        store.setSetting(key, value: .string("openrouter"))
+        store.putMachine(machine("renamed"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: true)
+        _ = try await sync.run()
+        assertBothHold("openrouter", key, store)
+        XCTAssertEqual(accountNickname, "renamed")
+
+        service.write("settings", key, body: ["value": "on_device"])
+        accountHost(localID, host: "pi.local", nickname: "pi", authKind: "key")
+        _ = try await sync.run()
+        assertBothHold("on_device", key, store)
+        XCTAssertEqual(store.machines, [machine("pi")])
+
+        service.write("settings", key, body: ["value": "openrouter"])
+        accountHost(localID, host: "pi.local", nickname: "renamed", authKind: "key")
+        let relaunched = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                              store: store, syncedSettingKeys: [key])
+        _ = try await relaunched.run()
+        assertBothHold("openrouter", key, store)
+        XCTAssertEqual(store.machines, [machine("renamed")])
+        XCTAssertEqual(accountNickname, "renamed")
+    }
+
+    func testVoiceSettingSwitchedBackSurvivesAPushThatLandsAfterALaterSync() async throws {
+        let key = SyncVoiceSettingKey.engine
+        // Switched back at once, or after the same value was sent again and answered.
+        for resent in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+            let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+
+            store.setSetting(key, value: .string("openrouter"))
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            if resent {
+                _ = try await sync.run()
+                assertBothHold("openrouter", key, store)
+            }
+            store.setSetting(key, value: .string("on_device"))
+            _ = try await sync.run()
+            assertBothHold("on_device", key, store, "before the landing, resent: \(resent)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertEqual(service.body("settings", key)?["value"] as? String, "openrouter", "the held push landed")
+            _ = try await sync.run()
+            assertBothHold("on_device", key, store, "after the landing, resent: \(resent)")
+        }
+    }
+
+    func testVoiceSettingSwitchedBackSurvivesTheAppEndingMidPush() async throws {
+        final class Copy: @unchecked Sendable { var state: SyncState? }
+        let key = SyncVoiceSettingKey.engine
+        // The push lands before the next launch, or only after that launch has synced.
+        for late in [false, true] {
+            useNewAccount()
+            let service = self.service!
+            let states = InMemorySyncStateStore()
+            let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+            let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                            store: store, syncedSettingKeys: [key])
+            _ = try await sync.run()
+            let baseline = store.syncedSettingsBaseline
+
+            store.setSetting(key, value: .string("openrouter"))
+            // What is saved while the push is out is all the next launch has.
+            let copy = Copy()
+            AccountServiceStub.handler = { request in
+                if request.method == "POST", request.path == "/v1/sync" {
+                    copy.state = try? JSONDecoder().decode(
+                        SyncState.self, from: JSONEncoder().encode(states.loadSyncState()))
+                    if late { return AccountServiceStub.Reply(status: 204, body: "", failure: .networkConnectionLost) }
+                }
+                return service.handle(request)
+            }
+            _ = try? await sync.run()
+            let held = try lastPush()
+            AccountServiceStub.handler = { service.handle($0) }
+
+            let relaunched = FakeLocalStore(machines: [], settings: [key: .string("openrouter")])
+            relaunched.syncedSettingsBaseline = baseline
+            let saved = InMemorySyncStateStore(state: try XCTUnwrap(copy.state))
+            let next = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: saved),
+                                            store: relaunched, syncedSettingKeys: [key])
+            relaunched.setSetting(key, value: .string("on_device"))
+            _ = try await next.run()
+            assertBothHold("on_device", key, relaunched, "first sync, late: \(late)")
+            if late {
+                XCTAssertEqual(service.handle(held).status, 200)
+                XCTAssertEqual(service.body("settings", key)?["value"] as? String, "openrouter", "the push landed")
+                _ = try await next.run()
+                assertBothHold("on_device", key, relaunched, "after the landing")
+            }
+        }
+    }
+
+    func testAnotherDevicesNewerValueWinsWhileAPushMayStillLand() async throws {
+        let key = SyncVoiceSettingKey.dictionary
+        let store = FakeLocalStore(machines: [], settings: [key: .string("agreed")])
+        let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+        store.setSetting(key, value: .string("edited"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+        store.setSetting(key, value: .string("agreed"))
+        _ = try await sync.run()
+
+        service.write("settings", key, body: ["value": "from-other-device"])
+        _ = try await sync.run()
+        assertBothHold("from-other-device", key, store)
+    }
+
+    func testAPushPastItsDeadlineIsRefusedAndTheSameValueFromAnotherDeviceIsTaken() async throws {
+        let key = SyncVoiceSettingKey.engine
+        let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+        let sync = try AccountLocalSync(engine: engine(), store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+        store.setSetting(key, value: .string("openrouter"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+        let held = try lastPush()
+        store.setSetting(key, value: .string("on_device"))
+        _ = try await sync.run()
+
+        service.advanceClock(byMs: 10 * 60_000)
+        XCTAssertEqual(service.handle(held).status, 409)
+        service.write("settings", key, body: ["value": "openrouter"])
+        _ = try await sync.run()
+        assertBothHold("openrouter", key, store)
+    }
+
+    func testAPushLostOnOneAccountDoesNotCountOnTheNext() async throws {
+        let key = SyncVoiceSettingKey.engine
+        let store = FakeLocalStore(machines: [], settings: [key: .string("on_device")])
+        let eng = try engine()
+        let sync = AccountLocalSync(engine: eng, store: store, syncedSettingKeys: [key])
+        _ = try await sync.run()
+        store.setSetting(key, value: .string("openrouter"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+        store.setSetting(key, value: .string("on_device"))
+        _ = try await sync.run()
+
+        try await eng.clear()
+        store.simulateSignOut()
+        useNewAccount()
+        for value in ["a", "b", "c", "openrouter"] { service.write("settings", key, body: ["value": value]) }
+        _ = try await sync.run()
+        assertBothHold("openrouter", key, store)
+    }
+
+    private func machine(_ nickname: String) -> LocalMachine {
+        LocalMachine(id: localID, address: "pi.local", username: "jerry", nickname: nickname, authKind: .key)
+    }
+
+    private var accountNickname: String? {
+        service.body("hosts", localID.uuidString.lowercased())?["nickname"] as? String
+    }
+
+    func testMachineRenamedBackSurvivesAPushThatLandsAfterALaterSync() async throws {
+        let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
+        let sync = try AccountLocalSync(engine: engine(), store: store)
+        _ = try await sync.run()
+
+        store.putMachine(machine("renamed"))
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+        let held = try lastPush()
+        store.putMachine(machine("pi"))
+        _ = try await sync.run()
+        XCTAssertEqual(accountNickname, "pi")
+
+        XCTAssertEqual(service.handle(held).status, 200)
+        XCTAssertEqual(accountNickname, "renamed", "the held push landed")
+        _ = try await sync.run()
+        XCTAssertEqual(store.machines, [machine("pi")])
+        XCTAssertEqual(accountNickname, "pi")
+
+        // The landing is dealt with: another device's rename is taken as before.
+        accountHost(localID, host: "pi.local", nickname: "from the other phone", authKind: "key")
+        _ = try await sync.run()
+        XCTAssertEqual(store.machines, [machine("from the other phone")])
+    }
+
+    func testNewMachineAndPromptRemovedAfterAnUnansweredPushStayRemoved() async throws {
+        for landing in [false, true] {
+            useNewAccount()
+            let promptID = UUID()
+            let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
+            store.setPrompts([LocalPrompt(id: promptID, title: "", text: "status?")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: landing)
+
+            XCTAssertTrue(store.removeMachine(localID))
+            store.setPrompts([])
+            _ = try await sync.run()
+            XCTAssertEqual(store.machines, [], "landed: \(landing)")
+            XCTAssertEqual(store.prompts, [], "landed: \(landing)")
+            XCTAssertNil(accountNickname, "landed: \(landing)")
+            XCTAssertNil(service.body("prompts", promptID.uuidString.lowercased()), "landed: \(landing)")
+        }
+    }
+
+    func testRemovedMachineStaysRemovedWhenAnEarlierPushLandsAfterwards() async throws {
+        for onAccount in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            if onAccount {
+                _ = try await sync.run()
+                store.putMachine(machine("renamed"))
+            }
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            XCTAssertTrue(store.removeMachine(localID))
+            _ = try await sync.run()
+            XCTAssertNil(accountNickname, "on the account before: \(onAccount)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertNotNil(accountNickname, "the held push landed")
+            _ = try await sync.run()
+            XCTAssertEqual(store.machines, [], "on the account before: \(onAccount)")
+            XCTAssertNil(accountNickname, "on the account before: \(onAccount)")
+        }
+    }
+
+    private func prompt(_ text: String) -> LocalPrompt {
+        LocalPrompt(id: localID, title: "", text: text)
+    }
+
+    private var accountPrompt: [String: Any]? {
+        service.body("prompts", localID.uuidString.lowercased())
+    }
+
+    func testPromptEditedAfterAnUnansweredPushSurvivesItsLandingLater() async throws {
+        for (newer, onDesktop) in [("old", false), ("newer", false), ("newer", true)] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [])
+            store.setPrompts([prompt("old")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            _ = try await sync.run()
+
+            store.setPrompts([prompt("sent")])
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            if onDesktop {
+                _ = try await sync.run()
+                service.write("prompts", localID.uuidString.lowercased(), body: ["text": newer, "order": 0])
+            } else {
+                store.setPrompts([prompt(newer)])
+            }
+            _ = try await sync.run()
+            XCTAssertEqual(accountPrompt?["text"] as? String, newer)
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            // Changing back to the original text may leave the revision unchanged.
+            // A different text advances it and the delayed write must be refused.
+            if newer != "old" {
+                XCTAssertEqual(accountPrompt?["text"] as? String, newer)
+            }
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [prompt(newer)], "on the desktop: \(onDesktop)")
+            XCTAssertEqual(accountPrompt?["text"] as? String, newer, "on the desktop: \(onDesktop)")
+
+            // The landing is dealt with: another device's edit is taken as before.
+            service.write("prompts", localID.uuidString.lowercased(), body: ["text": "from the desktop", "order": 0])
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [prompt("from the desktop")])
+        }
+    }
+
+    func testOtherDeviceCanReturnToAResentPromptWithoutLosingItsEdit() async throws {
+        let store = FakeLocalStore(machines: [])
+        store.setPrompts([prompt("old")])
+        let sync = try AccountLocalSync(engine: engine(), store: store)
+        _ = try await sync.run()
+        store.setPrompts([prompt("sent")])
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: true)
+        let retry = try await sync.run()
+        XCTAssertEqual(retry.conflicts, 0)
+        for text in ["different", "sent"] {
+            service.write("prompts", localID.uuidString.lowercased(), body: ["text": text, "order": 0])
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [prompt(text)])
+            XCTAssertEqual(accountPrompt?["text"] as? String, text)
+        }
+    }
+
+    func testPromptChangedOnAnotherDeviceBeforeResendIsKept() async throws {
+        let store = FakeLocalStore(machines: [])
+        store.setPrompts([prompt("old")])
+        let sync = try AccountLocalSync(engine: engine(), store: store)
+        _ = try await sync.run()
+        store.setPrompts([prompt("sent")])
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: true)
+        service.write("prompts", localID.uuidString.lowercased(), body: ["text": "elsewhere", "order": 3])
+        let retry = try await sync.run()
+        XCTAssertEqual(retry.conflicts, 1)
+        XCTAssertEqual(store.prompts, [prompt("elsewhere")])
+        XCTAssertEqual(accountPrompt?["text"] as? String, "elsewhere")
+        XCTAssertEqual(accountPrompt?["order"] as? Double, 3)
+    }
+
+    func testNewerLocalPromptSurvivesAConflictWithAnUnansweredWrite() async throws {
+        let store = FakeLocalStore(machines: [])
+        store.setPrompts([prompt("old")])
+        let sync = try AccountLocalSync(engine: engine(), store: store)
+        _ = try await sync.run()
+        store.setPrompts([prompt("sent")])
+        await syncWithFailedPush(sync, .networkConnectionLost, landing: true)
+        store.setPrompts([prompt("more recent")])
+        let retry = try await sync.run()
+        XCTAssertEqual(retry.conflicts, 0)
+        XCTAssertEqual(store.prompts, [prompt("more recent")])
+        XCTAssertEqual(accountPrompt?["text"] as? String, "more recent")
+    }
+
+    func testRemovedPromptStaysRemovedWhenAnEarlierPushLandsAfterwards() async throws {
+        for onAccount in [false, true] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [])
+            store.setPrompts([prompt("old")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            if onAccount {
+                _ = try await sync.run()
+                store.setPrompts([prompt("sent")])
+            }
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            store.setPrompts([])
+            _ = try await sync.run()
+            XCTAssertNil(accountPrompt, "on the account before: \(onAccount)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            if onAccount {
+                XCTAssertNil(accountPrompt, "a tombstone supersedes the old revision")
+            } else {
+                XCTAssertNotNil(accountPrompt, "the delete found nothing; the delayed create landed")
+            }
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [], "on the account before: \(onAccount)")
+            XCTAssertNil(accountPrompt, "on the account before: \(onAccount)")
+        }
+    }
+
+    func testAPromptsNewOrderSurvivesAnEarlierPushThatLandsAfterwards() async throws {
+        for text in ["sent", "newer"] {
+            useNewAccount()
+            let store = FakeLocalStore(machines: [])
+            store.setPrompts([prompt("old")])
+            let sync = try AccountLocalSync(engine: engine(), store: store)
+            _ = try await sync.run()
+
+            store.setPrompts([prompt("sent")])
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            let held = try lastPush()
+            store.setPrompts([prompt(text)])
+            _ = try await sync.run()
+            service.write("prompts", localID.uuidString.lowercased(), body: ["text": text, "order": 5])
+            _ = try await sync.run()
+            XCTAssertEqual(accountPrompt?["order"] as? Double, 5, "another device's order is taken, now: \(text)")
+
+            XCTAssertEqual(service.handle(held).status, 200)
+            XCTAssertEqual(accountPrompt?["order"] as? Double, 5, "a delayed write cannot reset another device's order")
+            _ = try await sync.run()
+            XCTAssertEqual(store.prompts, [prompt(text)])
+            XCTAssertEqual(accountPrompt?["text"] as? String, text)
+            XCTAssertEqual(accountPrompt?["order"] as? Double, 5, "now: \(text)")
+
+            let pushes = AccountServiceStub.requests.count { $0.method == "POST" }
+            _ = try await sync.run()
+            XCTAssertEqual(AccountServiceStub.requests.count { $0.method == "POST" }, pushes, "nothing is sent again")
+        }
+    }
+
+    func testStateSavedByTheReleasedAppStillLoadsAndSyncs() async throws {
+        let key = SyncVoiceSettingKey.engine
+        service.write("settings", key, body: ["value": "on_device"])
+        let saved = """
+        {"since":1,"items":[{"collection":"settings","id":"\(key)","rev":1,"updated_ms":1800000000000,\
+        "deleted":false,"body":{"value":"on_device"}}],"pending":[]}
+        """
+        let states = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: Data(saved.utf8)))
+        let store = FakeLocalStore(machines: [], settings: [key: .string("openrouter")])
+        store.syncedSettingsBaseline = [key: .string("on_device")]
+        _ = try await AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                       store: store, syncedSettingKeys: [key]).run()
+        assertBothHold("openrouter", key, store)
+    }
+
     func testFreshEngineHoldsBackVoiceSettingWritesUntilOptIn() async throws {
         let eng = try engine()
         try await eng.stage(.upsert(.setting(SyncVoiceSettingKey.engine), .setting(.string("openrouter"))))

@@ -221,6 +221,7 @@ final class SharedMachinesStore: ObservableObject {
             GuestPushCenter.shared.leaving(access)
             AppContentCache.wipe(share: access)
             UserDefaults.standard.removeObject(forKey: GuestHomeView.folderOpenKey(access.id))
+            SidePanelMemory.removeGuestMachine(accessID: access.id)
         }
         let ids = Set(accesses.map(\.id))
         machines.removeAll { ids.contains($0.id) }
