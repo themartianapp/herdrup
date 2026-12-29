@@ -36,7 +36,7 @@ import tempfile
 import textwrap
 import unittest
 
-from changed_tests import IPHONE_SHARDS
+from changed_tests import IPHONE_SHARDS, UI_SELECTOR
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_SHARD = "smoke"
@@ -83,12 +83,13 @@ class MacserveShardTests(unittest.TestCase):
     def test_selectors_name_existing_classes_and_methods(self):
         for shard, selectors in self.ui.items():
             for selector in selectors:
-                target, name, *method = selector.split("/")
-                key = "%s/%s" % (target, name)
+                match = UI_SELECTOR.fullmatch(selector)
+                self.assertIsNotNone(match, "%s: invalid selector %s" % (shard, selector))
+                key, method = match.groups()
                 known = self.in_app if shard == IN_APP_SHARD else self.classes
                 self.assertIn(key, known, "%s: %s is no test class" % (shard, selector))
                 if method:
-                    self.assertIn(method[0].removesuffix("()"), known[key], "%s: %s" % (shard, selector))
+                    self.assertIn(method, known[key], "%s: %s" % (shard, selector))
 
     def test_every_class_runs_in_one_iphone_shard_or_on_ipad(self):
         whole = {shard: {s for s in selectors if s.count("/") == 1} for shard, selectors in self.ui.items()}
