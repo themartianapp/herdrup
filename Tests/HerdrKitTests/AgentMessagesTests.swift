@@ -899,7 +899,40 @@ final class AgentMessagesTests: XCTestCase {
                 title: "Background job retry-failed (rerun failed tests) has completed.",
                 body: "\(lead)all green, cleaning up…"
             ),
-            AgentJobWords(text: "Background job finished", state: .finished)
+            AgentJobWords(text: "Background job ended", state: .ended)
+        )
+        // The endings of real notes, and text that only talks about one.
+        let one = "Background job a (x) has completed."
+        let inText: [(body: String, text: String, state: AgentJobState)] = [
+            ("exit 0\nprinted by the command\n\n[exit code 1]", "failed", .failed),
+            ("x\n\n[exit code 1]\n\n\n[Some lines truncated to 768 bytes. Use local://1.log to read line 1 whole]", "failed", .failed),
+            ("[timed out after 4s]\nnot done\n\n\n[took 4.00s]", "failed", .failed),
+            ("not done\n[Command timed out after 60 seconds]", "failed", .failed),
+            ("all [exit code 1] lines read\n\n[took 5.18s]", "ended", .ended),
+            ("the last run ended with [exit code 1]", "ended", .ended),
+            ("<task-result id=\"A\" agent=\"task\">\nno\n</task-result>", "ended", .ended),
+            ("", "ended", .ended),
+        ]
+        for item in inText {
+            XCTAssertEqual(
+                AgentMessages.jobWords(title: one, body: lead + item.body),
+                AgentJobWords(text: "Background job \(item.text)", state: item.state), item.body)
+        }
+        // The server says how each job ended.
+        let told: [(status: String, text: String, state: AgentJobState)] = [
+            ("failed", "failed", .failed), ("completed", "finished", .finished),
+            ("cancelled", "stopped", .ended), ("paused", "ended", .ended),
+        ]
+        for item in told {
+            XCTAssertEqual(
+                AgentMessages.jobWords(title: one, body: "\(lead)done", statuses: [item.status]),
+                AgentJobWords(text: "Background job \(item.text)", state: item.state), item.status)
+        }
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "2 background jobs have completed.",
+                body: "── Job a (x)\nok\n\n── Job b (y)\nok", statuses: ["cancelled", "failed"]),
+            AgentJobWords(text: "2 background jobs finished, 1 failed, 1 stopped", state: .failed)
         )
         // A note cut at its end does not claim success; one cut in its middle still says it.
         let long = lead + String(repeating: "x", count: 5000)

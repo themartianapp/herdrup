@@ -518,8 +518,6 @@ public enum AgentMessages {
         pattern: #"^── Job [^\n]*"#,
         options: [.anchorsMatchLines]
     )
-    /// The server keeps this much of a note's text (herdr NOTE_BODY_MAX_CHARS).
-    private static let noteLimit = 4000
 
     /// Display name for a sender (`@system` -> `"Gitmoot"`, empty -> `"Another agent"`).
     public static func shownName(_ from: String) -> String {
@@ -722,28 +720,37 @@ public enum AgentMessages {
         return AgentGroupWords(faces: faces, count: countLabel, who: "\(preposition) \(list)")
     }
 
-    /// Whether one job went well, by its part of the note: a command left running says
-    /// `exit <code>` on its first own line, any other that failed `[exit code <code>]` on its last.
-    /// Nil where that end was cut off.
-    private static func jobSucceeded(_ part: String, cut: Bool) -> Bool? {
-        let text = replace(jobResumeLeadRegex, in: part, with: "")
+    /// How one job ended (`completed` or `failed`) by its part of the note's text, for a server
+    /// that does not say (`job_statuses`). omp closes a job's text with lines in brackets, a failed
+    /// command's code or its timeout among them; a command left running says `exit <code>` on its
+    /// first line. Nil where no such line tells, which is not a success: most texts just end.
+    private static func jobEndInText(_ part: String) -> String? {
+        let lines = replace(jobResumeLeadRegex, in: part, with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let first = text.prefix { !$0.isNewline }
-        if first.hasPrefix("exit "), let code = Int(first.dropFirst(5).trimmingCharacters(in: .whitespaces)) {
-            return code == 0
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        func end(_ line: String, _ prefix: String, _ suffix: String) -> String? {
+            guard line.hasPrefix(prefix), line.hasSuffix(suffix),
+                  let code = Int(line.dropFirst(prefix.count).dropLast(suffix.count)) else { return nil }
+            return code == 0 ? "completed" : "failed"
         }
-        let last = text.suffix(from: text.lastIndex(where: \.isNewline).map(text.index(after:)) ?? text.startIndex)
-        if last.hasPrefix("[exit code "), last.hasSuffix("]"),
-           let code = Int(last.dropFirst(11).dropLast()) {
-            return code == 0
+        func timedOut(_ line: String) -> Bool {
+            let line = line.lowercased()
+            return line.hasSuffix("]")
+                && (line.hasPrefix("[timed out after ") || line.hasPrefix("[command timed out after "))
         }
-        return cut ? nil : true
+        for line in lines.reversed() {
+            if let known = end(line, "[exit code ", "]") { return known }
+            if timedOut(line) { return "failed" }
+            if !line.isEmpty, !(line.hasPrefix("[") && line.hasSuffix("]")) { break }
+        }
+        guard let first = lines.first else { return nil }
+        return end(first, "exit ", "") ?? (timedOut(first) ? "failed" : nil)
     }
 
-    /// How the background job (or jobs) of an `async_result` note ended. `.ended` when the note was
-    /// cut before it says so for every job, unless one is known to have failed.
-    public static func jobWords(title: String, body: String) -> AgentJobWords {
-        let cut = body.hasSuffix("…") && body.count >= noteLimit
+    /// How the background job (or jobs) of an `async_result` note ended. `.ended` when nothing says
+    /// how one of them did, unless another is known to have failed.
+    public static func jobWords(title: String, body: String, statuses: [String] = []) -> AgentJobWords {
         let titleRange = NSRange(title.startIndex..., in: title)
         let many = jobCountRegex.firstMatch(in: title, range: titleRange)
             .flatMap { Range($0.range(at: 1), in: title) }
@@ -758,22 +765,24 @@ public enum AgentMessages {
                 String(body[header.upperBound..<(index + 1 < headers.count ? headers[index + 1].lowerBound : body.endIndex)])
             }
         }
-        let ends = parts.enumerated().map { index, part in
-            jobSucceeded(part, cut: cut && index == parts.count - 1)
-        }
-        let failures = ends.filter { $0 == false }.count
-        let known = parts.count >= many && !ends.contains(nil)
-        let state: AgentJobState = failures > 0 ? .failed : known ? .finished : .ended
+        let ends = statuses.count == many ? statuses
+            : parts.count <= many ? parts.compactMap(jobEndInText) : []
+        let failed = ends.filter { $0 == "failed" }.count
+        let stopped = ends.filter { $0 == "cancelled" }.count
+        let known = ends.filter { $0 == "completed" }.count + failed + stopped == many
+        let state: AgentJobState = failed > 0 ? .failed : known && stopped == 0 ? .finished : .ended
         let verb = known ? "finished" : "ended"
         if many > 1 {
-            let failed = failures > 0 ? ", \(failures) failed" : ""
-            return AgentJobWords(text: "\(many) background jobs \(verb)\(failed)", state: state)
+            let failures = failed > 0 ? ", \(failed) failed" : ""
+            let stops = stopped > 0 ? ", \(stopped) stopped" : ""
+            return AgentJobWords(text: "\(many) background jobs \(verb)\(failures)\(stops)", state: state)
         }
-        return AgentJobWords(text: "Background job \(failures > 0 ? "failed" : verb)", state: state)
+        return AgentJobWords(
+            text: "Background job \(failed > 0 ? "failed" : stopped > 0 ? "stopped" : verb)", state: state)
     }
 
     public static func jobWords(for note: TranscriptNote) -> AgentJobWords {
-        jobWords(title: note.title, body: note.body)
+        jobWords(title: note.title, body: note.body, statuses: note.jobStatuses)
     }
 
     private static func orderedPartKeys(in row: AgentMessagesRow) -> [String] {

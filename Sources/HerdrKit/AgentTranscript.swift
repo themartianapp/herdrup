@@ -348,19 +348,25 @@ public struct TranscriptNote: Sendable, Equatable {
     /// Referenced Gitmoot message IDs (`message_ids`, jerryfane/herdr #943).
     /// Empty when absent on older servers or non-Gitmoot notes.
     public let messageIDs: [String]
+    /// How each background job of an `async_result` note ended, in its order: `completed`,
+    /// `failed` or `cancelled` (`job_statuses`, jerryfane/herdr #1248). Empty on older servers
+    /// and when omp did not say.
+    public let jobStatuses: [String]
 
     public init(
         source: TranscriptNoteSource,
         title: String,
         from: String? = nil,
         body: String,
-        messageIDs: [String] = []
+        messageIDs: [String] = [],
+        jobStatuses: [String] = []
     ) {
         self.source = source
         self.title = title
         self.from = from
         self.body = body
         self.messageIDs = messageIDs
+        self.jobStatuses = jobStatuses
     }
 }
 
@@ -826,6 +832,7 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
         case formStatus = "form_status"
         case messageIDs = "message_ids"
         case messagesSent = "messages_sent"
+        case jobStatuses = "job_statuses"
         case messageCount = "message_count"
         case topicID = "topic_id"
         case tokensBefore = "tokens_before"
@@ -879,7 +886,8 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
                 title: try c.decodeIfPresent(String.self, forKey: .title) ?? "",
                 from: try c.decodeIfPresent(String.self, forKey: .from),
                 body: try c.decodeIfPresent(String.self, forKey: .body) ?? "",
-                messageIDs: rawIDs))
+                messageIDs: rawIDs,
+                jobStatuses: (try? c.decode([String].self, forKey: .jobStatuses)) ?? []))
         case "plan":
             kind = .plan(try c.decodeIfPresent([TranscriptPlanItem].self, forKey: .items) ?? [])
         case "ask":
