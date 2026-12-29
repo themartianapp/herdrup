@@ -432,7 +432,7 @@ final class ChatUXSmokeTests: XCTestCase {
     }
 
     /// A finger rarely meets the middle of the button, stays a moment and slips a little: the
-    /// whole button answers all of it. Taps at the exact middle passed while the owner's did not.
+    /// whole button answers all of it.
     func testRightToolbarButtonAnswersAFingerAnywhereOnIt() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])

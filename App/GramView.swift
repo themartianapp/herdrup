@@ -4524,9 +4524,8 @@ extension View {
     /// The spec's glass for floating chrome (nav capsules, the pill): Liquid Glass on
     /// iOS 26; before it, surfaceRaised at 72 % over a blur, with a hairline edge.
     /// Never `.interactive()`: on iOS 26 that glass has a gesture recognizer of its own, which
-    /// can swallow a button's taps or stick inflated over it (#1095, and the chat's right
-    /// toolbar button). Buttons answer a press with their own style (`.barIcon`,
-    /// `PaneHeaderCirclePressStyle`).
+    /// can swallow a button's taps or stick inflated over it (#1095). Buttons answer a press
+    /// with their own style (`.barIcon`, `PaneHeaderCirclePressStyle`).
     @ViewBuilder
     func gramGlass<S: InsettableShape>(_ shape: S) -> some View {
         if #available(iOS 26.0, *) {
