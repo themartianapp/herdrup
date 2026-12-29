@@ -301,6 +301,14 @@ about 10 minutes), and uploads the answer as the artifact `ui-tests-for-push`. m
 submitter can run that list when the Mac is free. It is a quick answer that misses failures: it
 is not required to merge and replaces none of the `mac-evidence/full/*` checks.
 
+**The same tests on Linux.** [`Tools/ci/quince_ui.py`](../Tools/ci/quince_ui.py) runs a push's UI
+tests on Quince, which runs iOS apps on Linux, and posts the result as the status `quince/ui`: the
+classes picked above for a pull request, every test of the full iPhone and iPad UI shards for a
+merge train targeting `main`. Pull requests sharing a commit share one result. A new push cancels
+the older run if no pull request still needs it. The status names the tests
+that failed. It is an error, never a success, when a test has no result. It is not required to
+merge and replaces none of the `mac-evidence/full/*` checks.
+
 **Merge trains.** [`Tools/ci/train.py`](../Tools/ci/train.py)
 puts up to four ready pull requests on one branch, so they share one full run. The members stay
 drafts (build and smoke only). `ready PR SHA` puts the `ci/batch` status on the reviewed commit,
