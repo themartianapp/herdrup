@@ -13788,7 +13788,8 @@ struct MockTransport: HerdrTransport {
                     : Self.markingAllRead(MockWireFixtures.gramList)
             }
             else { list = Self.gramNewer ? Self.gramListWithNewer : MockWireFixtures.gramList }
-            let answer = Self.applyingOwnerReads(reads, to: Self.gramAllRead ? Self.markingAllRead(list) : list)
+            let answer = Self.applyingOwnerReads(reads, to: Self.gramAllRead ? Self.markingAllRead(list) : list,
+                                                 request: requestLine)
             if Self.gramHoldsPollAcrossRead, Self.isGramHeadPoll(requestLine) {
                 await Self.gramOwnerReads.holdPastNextRead()
             }
@@ -14191,24 +14192,37 @@ struct MockTransport: HerdrTransport {
     static let gramListRefused =
         #"{"id":"mock","error":{"code":"internal","message":"The gram store is unreachable."}}"#
 
-    /// `list` with the messages in `reads` marked read and `unread_count`, when the answer
-    /// carries one, lowered to match. Untouched (byte for byte) while nothing was read.
-    private static func applyingOwnerReads(_ reads: Set<String>, to list: String) -> String {
-        guard !reads.isEmpty,
+    /// Count unread rows after applying marks but before limiting the sidebar's one-row probe.
+    private static func applyingOwnerReads(_ reads: Set<String>, to list: String, request: String) -> String {
+        let unreadOnly = request.contains("\"unread_only\":true")
+        guard unreadOnly || !reads.isEmpty,
               var object = (try? JSONSerialization.jsonObject(with: Data(list.utf8))) as? [String: Any],
               var result = object["result"] as? [String: Any],
               var messages = result["messages"] as? [[String: Any]]
         else { return list }
-        var newlyRead = 0
-        for index in messages.indices {
-            guard let id = messages[index]["id"] as? String, reads.contains(id),
-                  messages[index]["direction"] as? String == "agent_to_owner",
-                  messages[index]["read_by_owner"] as? Bool == false else { continue }
-            messages[index]["read_by_owner"] = true
-            newlyRead += 1
+        func unread(_ message: [String: Any]) -> Bool {
+            message["direction"] as? String == "agent_to_owner" && message["read_by_owner"] as? Bool == false
         }
-        result["messages"] = messages
-        if let count = result["unread_count"] as? Int { result["unread_count"] = max(0, count - newlyRead) }
+        var newlyRead = 0
+        if !reads.isEmpty {
+            for index in messages.indices {
+                guard let id = messages[index]["id"] as? String, reads.contains(id), unread(messages[index]) else { continue }
+                messages[index]["read_by_owner"] = true
+                newlyRead += 1
+            }
+        }
+        if unreadOnly {
+            let query = (try? JSONSerialization.jsonObject(with: Data(request.utf8))) as? [String: Any]
+            let params = query?["params"] as? [String: Any]
+            let rows = messages.filter(unread)
+            let limit = max(0, params?["limit"] as? Int ?? rows.count)
+            result["unread_count"] = rows.count
+            result["has_more"] = rows.count > limit
+            result["messages"] = Array(rows.prefix(limit))
+        } else {
+            result["messages"] = messages
+            if let count = result["unread_count"] as? Int { result["unread_count"] = max(0, count - newlyRead) }
+        }
         object["result"] = result
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return list }
         return String(decoding: data, as: UTF8.self)
