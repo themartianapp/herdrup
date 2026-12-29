@@ -7419,7 +7419,10 @@ struct TerminalPaneContent: View {
     /// Local fallback wake phase when `TerminalPaneContent` is hosted standalone.
     @State private var localWakePhase: AgentWakePhase
     @State private var editingAvatar = false
-    @State private var loadingReplyAttachment = false
+    /// Pastes, picks and drops still loading, in turn: a drop waits for a slow paste or
+    /// photo, and Send waits for them all.
+    @State private var replyLoads = ComposerLoadLine()
+    private var loadingReplyAttachment: Bool { replyLoads.isLoading }
     /// The paperclip's attach sheet (`composerAttachPicker`), the third way in beside
     /// paste and drag-and-drop.
     @State private var showReplyAttachSheet = false
@@ -9552,7 +9555,7 @@ struct TerminalPaneContent: View {
         // Picks land in the same chip strip and send through the same
         // `sendPromptWithAttachments` as a paste or a drop.
         .composerAttachPicker(
-            isPresented: $showReplyAttachSheet, loading: $loadingReplyAttachment,
+            isPresented: $showReplyAttachSheet, loads: replyLoads,
             room: { ComposerStaging.maxAttachments - replyAttachments.count }
         ) { outcome in
             let picked = outcome.files.map {
@@ -9663,7 +9666,7 @@ struct TerminalPaneContent: View {
     }
     /// Stages every DROPPED file. A drop hands over the whole selection at once and has to be
     /// asked for all of it here (`PastedFile.startStaging`); the files then land one after
-    /// another, in drag order, with `loadingReplyAttachment` held until the last.
+    /// another, in drag order, after any paste or pick still loading (`replyLoads`).
     ///
     /// Only the FILES in a drop are staged: a text item beside them (a Finder drag also
     /// vends the path as text) is not an attachment. The composer bar and the terminal
@@ -9679,16 +9682,11 @@ struct TerminalPaneContent: View {
         guard !sending, replyTakesAttachment() else { return true }
         let room = ComposerStaging.maxAttachments - replyAttachments.count
         let loads = PastedFile.startStaging(files, room: room)
-        Task { @MainActor in
-            // A paste or pick still loading lands first, unless it takes over five seconds.
-            for _ in 0..<100 where loadingReplyAttachment {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
+        ctrlArmed = false
+        replyLoads.add {
             for (index, load) in loads.enumerated() {
                 // The files past the room stage only in the place of one that failed.
                 guard index < room || replyTakesAttachment() else { break }
-                loadingReplyAttachment = true
-                ctrlArmed = false
                 let staged = await load()
                 finishReplyAttachmentPaste(staged.attachment)
                 if let refusal = staged.refusal { setActionNote(refusal) }
@@ -9712,9 +9710,8 @@ struct TerminalPaneContent: View {
         // Which representation to stage, and how, is `PastedFile`'s rule, shared with the
         // guest pane's terminal drop.
         guard let type = PastedFile.stagingType(of: provider) else { return false }
-        loadingReplyAttachment = true
         ctrlArmed = false
-        Task { @MainActor in
+        replyLoads.add {
             let staged = await PastedFile.stage(provider, as: type)
             finishReplyAttachmentPaste(staged.attachment)
             if let refusal = staged.refusal { setActionNote(refusal) }
@@ -9745,13 +9742,12 @@ struct TerminalPaneContent: View {
     }
 
     private func finishReplyAttachmentPaste(_ attachment: ComposerAttachment?) {
-        loadingReplyAttachment = false
         guard let attachment else {
             setActionNote("Couldn't add that attachment.")
             return
         }
-        // `loadingReplyAttachment` serialises pastes, but a drop counts its room before an
-        // earlier paste has landed. This is the only place that knows the staged bytes exist.
+        // `replyLoads` runs one load at a time, but a drop counts its room before an earlier
+        // paste or pick has landed. This is the only place that knows the staged bytes exist.
         guard replyAttachments.count < ComposerStaging.maxAttachments else {
             if let staged = attachment.staged {
                 try? FileManager.default.removeItem(at: staged.dir)

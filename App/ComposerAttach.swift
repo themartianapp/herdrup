@@ -193,14 +193,32 @@ extension View {
         room: @escaping () -> Int,
         onPick: @escaping (ComposerPickOutcome) -> Void
     ) -> some View {
-        modifier(ComposerAttachPicker(isPresented: isPresented, loading: loading,
+        modifier(ComposerAttachPicker(isPresented: isPresented, load: { stage in
+            loading.wrappedValue = true
+            Task { @MainActor in
+                await stage()
+                loading.wrappedValue = false
+            }
+        }, room: room, onPick: onPick))
+    }
+
+    /// The same picker for a composer that takes a drop while a pick is still loading: a
+    /// photo batch takes its turn in `loads`, and counts `room()` when that turn comes.
+    func composerAttachPicker(
+        isPresented: Binding<Bool>,
+        loads: ComposerLoadLine,
+        room: @escaping () -> Int,
+        onPick: @escaping (ComposerPickOutcome) -> Void
+    ) -> some View {
+        modifier(ComposerAttachPicker(isPresented: isPresented, load: { loads.add($0) },
                                       room: room, onPick: onPick))
     }
 }
 
 private struct ComposerAttachPicker: ViewModifier {
     @Binding var isPresented: Bool
-    @Binding var loading: Bool
+    /// Runs the staging of a photo batch, holding the composer's send until it returns.
+    let load: @MainActor (_ stage: @escaping @MainActor () async -> Void) -> Void
     let room: () -> Int
     let onPick: (ComposerPickOutcome) -> Void
 
@@ -226,7 +244,7 @@ private struct ComposerAttachPicker: ViewModifier {
             .onChange(of: photoItems) { _, items in
                 guard !items.isEmpty else { return }
                 photoItems = []  // reset now so re-picking the same items fires onChange again
-                Task { await stagePhotos(items) }
+                load { await stagePhotos(items) }
             }
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item],
                           allowsMultipleSelection: true) { stageFiles($0) }
@@ -334,8 +352,6 @@ private struct ComposerAttachPicker: ViewModifier {
     /// through `ComposerPickedMedia` so the size cap is enforced on the exported file
     /// before it is copied — the same invariant the document path holds.
     private func stagePhotos(_ items: [PhotosPickerItem]) async {
-        loading = true
-        defer { loading = false }
         var outcome = ComposerPickOutcome()
         var bad = 0
         var capped = 0
