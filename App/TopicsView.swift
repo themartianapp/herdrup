@@ -840,6 +840,7 @@ struct TopicsPane: View {
             }
             conversation(regular: regular)
         }
+        .movesAtOnce(value: model.columnHidden, reduceMotion: reduceMotion)
         .frame(maxHeight: .infinity, alignment: .top)
         .background { columnShortcut }
         .overlay(alignment: .topLeading) { subscribersProbe }
@@ -2095,9 +2096,10 @@ private struct TopicChat: View {
         let files = TerminalFileDrop.files(in: providers)
         guard canAttach, !files.isEmpty, takesAttachment() else { return false }
         let room = ComposerStaging.maxAttachments - draft.attachments.count
+        let staging = PastedFile.stageAll(files, room: room)
         draft.loadingAttachment = true
         Task { @MainActor in
-            let outcome = await PastedFile.stageAll(files, room: room)
+            let outcome = await staging()
             draft.loadingAttachment = false
             addPicked(outcome)
         }
