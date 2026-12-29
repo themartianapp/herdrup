@@ -583,12 +583,17 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(divider.exists(within: 10), "landscape docks the panel: \(app.debugDescription)")
         XCTAssertTrue(poll(5, every: 0.1, focused), "docking lost Files search focus or its query")
 
+        let refresh = app.buttons["terminal-refresh"].firstMatch
+        XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
         let expand = app.buttons["side-panel-fullsize"].firstMatch
         expand.tap()
         XCTAssertTrue(divider.gone(within: 5))
+        XCTAssertTrue(refresh.gone(within: 5), "the chat header covers the full-size tools: \(app.debugDescription)")
         XCTAssertTrue(focused(), "expanding rebuilt the open tool")
+        XCTAssertTrue(expand.isHittableOnScreen, app.debugDescription)
         expand.tap()
-        XCTAssertTrue(divider.exists(within: 5))
+        XCTAssertTrue(divider.exists(within: 5), "the panel did not shrink: \(app.debugDescription)")
+        XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
         XCTAssertTrue(focused(), "shrinking rebuilt the open tool")
 
         XCUIDevice.shared.orientation = .portrait

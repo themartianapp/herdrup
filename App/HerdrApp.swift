@@ -8441,7 +8441,9 @@ struct TerminalPaneContent: View {
             // sibling layer above the content, as Gram's floating header (`GramFloatingHeader`).
             // When the tools panel is docked, the header stays inside the chat column so
             // page title, mode switch, and action buttons never overlap the floating panel.
-            if !topicFullScreen {
+            // At full width the panel has its own header. The chat buttons would
+            // otherwise sit above Exit full size and Close and take their taps.
+            if !topicFullScreen && !(canDockTools && toolsCoverChat) {
                 floatingHeader
                     .padding(.trailing, dockedToolsTrailingInset)
                     .zIndex(1)
