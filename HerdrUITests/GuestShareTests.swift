@@ -269,7 +269,10 @@ final class GuestShareTests: XCTestCase {
     private func pullToRefresh(from top: XCUIElement, until shown: XCUIElement) {
         for _ in 0..<3 where !shown.exists {
             let start = top.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 450)))
+            // On a tall iPad the short pull can show the spinner without triggering refresh.
+            let distance = max(450, app.frame.height * 0.55)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .default, thenHoldForDuration: 0.3)
             _ = shown.exists(within: 5)
         }
     }
