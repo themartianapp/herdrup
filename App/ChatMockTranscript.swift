@@ -1220,7 +1220,7 @@ final class ChatMockConversation: @unchecked Sendable {
             Self.entry("cb1j1", ts + 21_000, [
                 "kind": "note", "source": "async_result",
                 "title": "Background job board-shots (make shots) has completed.",
-                "body": "Resume your work using the result below.\nexit 0\nSaved 4 pictures.",
+                "body": "Resume your work using the result below.\nexit 0\nSaved 4 pictures.\nOutput: proc://board-shots/streams/0",
             ]),
             Self.entry("cb1j2", ts + 21_500, [
                 "kind": "note", "source": "async_result",

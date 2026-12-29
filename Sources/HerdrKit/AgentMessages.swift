@@ -515,7 +515,7 @@ public enum AgentMessages {
         options: [.caseInsensitive]
     )
     private static let jobStoppedShortRegex = try! NSRegularExpression(
-        pattern: #"^(timed out after [\d.]+ ?\w*|killed by [A-Z]+\d*)$"#,
+        pattern: #"^(timed out after [\d.]+s|killed by [A-Z]+\d*)$"#,
         options: []
     )
     private static let jobSectionHeaderRegex = try! NSRegularExpression(
@@ -726,9 +726,10 @@ public enum AgentMessages {
 
     /// How one job ended (`completed`, `failed` or `cancelled`) by its part of the note's text, for a
     /// server that does not say (`job_statuses`). omp closes a job's text with lines in brackets, a
-    /// failed command's code or its timeout among them; a command left running says it on its first
-    /// line (`exit 1`, `timed out after 6s`, `killed by TERM`, `cancelled`). Nil where no such line
-    /// tells, which is not a success: most texts just end.
+    /// failed command's code or its timeout among them. A command left running says it on its first
+    /// line (`exit 1`, `timed out after 6s`, `killed by TERM`, `cancelled`) and closes with
+    /// `Output: <where it is>` if it wrote any; without that line, the first one is the command's
+    /// own. Nil where no such line tells, which is not a success: most texts just end.
     private static func jobEndInText(_ part: String) -> String? {
         let lines = replace(jobResumeLeadRegex, in: part, with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -749,9 +750,11 @@ public enum AgentMessages {
             if timedOut(line) { return "failed" }
             if !line.isEmpty, !(line.hasPrefix("[") && line.hasSuffix("]")) { break }
         }
-        guard let first = lines.first else { return nil }
+        guard let first = lines.first, let last = lines.last else { return nil }
+        if timedOut(first) { return "failed" }
+        guard lines.count == 1 || last.hasPrefix("Output: ") else { return nil }
         if first == "cancelled" { return first }
-        let stoppedShort = timedOut(first) || jobStoppedShortRegex
+        let stoppedShort = jobStoppedShortRegex
             .firstMatch(in: first, range: NSRange(first.startIndex..., in: first)) != nil
         return end(first, "exit ", "") ?? (stoppedShort ? "failed" : nil)
     }

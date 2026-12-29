@@ -1620,6 +1620,27 @@ extension EnvironmentValues {
     }
 }
 
+/// Tells how far a part of an open agent group moved what is being read, each time its place
+/// changes. SwiftUI hands over the place before as well only from iOS 18 on, so it is kept here,
+/// in a class: noting it must not draw the row again.
+private struct AgentFoldPlaceModifier: ViewModifier {
+    private final class Last {
+        var place: AgentFoldPlace?
+    }
+
+    let place: @Sendable (GeometryProxy) -> AgentFoldPlace
+    let moved: @MainActor (Double) -> Void
+    @State private var last = Last()
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: AgentFoldPlace.self, of: place) { now in
+            let before = last.place
+            last.place = now
+            if let before { moved(now.shift(since: before)) }
+        }
+    }
+}
+
 /// Something the app presents lies over the chat (a sheet, a popover, a full-screen cover, a
 /// system picker, a confirmation dialog), so its replies are not seen
 /// (`PromptLogChatVisibility`). Each presenter on the page or in the chat reports its own
@@ -5723,26 +5744,22 @@ private struct ChatRowView: View, Equatable {
                                 agentQuietLinesView(row)
                             }
                         }
-                        .onGeometryChange(for: AgentFoldPlace.self) { proxy in
+                        .modifier(AgentFoldPlaceModifier(place: { proxy in
                             let frame = proxy.frame(in: .named("chat-scroll"))
                             return .part(topInGroup: Double(proxy.frame(in: .named("agent-group")).minY),
                                          minY: Double(frame.minY), maxY: Double(frame.maxY),
                                          spacing: Double(spacing), readingTop: readingTop)
-                        } action: { before, now in
-                            holdReadText(now.shift(since: before))
-                        }
+                        }, moved: holdReadText))
                         .id("part:" + part.id)
                     }
                 }
                 .coordinateSpace(name: "agent-group")
                 .clipped()
                 .modifier(ChatBubbleFadeModifier(shownFull: isOpen))
-                .onGeometryChange(for: AgentFoldPlace.self) { proxy in
+                .modifier(AgentFoldPlaceModifier(place: { proxy in
                     .group(height: Double(proxy.size.height),
                            maxY: Double(proxy.frame(in: .named("chat-scroll")).maxY), readingTop: readingTop)
-                } action: { before, now in
-                    holdReadText(now.shift(since: before))
-                }
+                }, moved: holdReadText))
             }
         }
         .modifier(ChatArrivalModifier(order: arrivalOrder, kind: .message))

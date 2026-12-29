@@ -866,7 +866,7 @@ final class AgentMessagesTests: XCTestCase {
         XCTAssertEqual(
             AgentMessages.jobWords(
                 title: "Background job a (…) has completed.",
-                body: "\(lead)exit 0\nexit 1"
+                body: "\(lead)exit 0\nexit 1\nOutput: local://1.log"
             ),
             AgentJobWords(text: "Background job finished", state: .finished)
         )
@@ -874,7 +874,7 @@ final class AgentMessagesTests: XCTestCase {
         XCTAssertEqual(
             AgentMessages.jobWords(
                 title: "Background job a (…) has completed.",
-                body: "\(lead)exit 101\nerror"
+                body: "\(lead)exit 101\nerror\nOutput: proc://a/streams/0"
             ),
             AgentJobWords(text: "Background job failed", state: .failed)
         )
@@ -911,7 +911,12 @@ final class AgentMessagesTests: XCTestCase {
             ("timed out after 6s\nhalf\nOutput: local://1.log", "failed", .failed),
             ("killed by TERM\nhalf\nOutput: local://1.log", "failed", .failed),
             ("cancelled\nOutput: proc://a/streams/0", "stopped", .ended),
-            ("timed out after 3 tries, giving up", "ended", .ended),
+            ("timed out after 3 tries\nOutput: local://1.log", "ended", .ended),
+            ("exit 0", "finished", .finished),
+            // Without the last line, the first one is what the command itself wrote.
+            ("cancelled\nmore\n\n\n[took 72.10s]", "ended", .ended),
+            ("timed out after 3s\nmore\n\n\n[took 72.10s]", "ended", .ended),
+            ("exit 1\nmore\n\n\n[took 72.10s]", "ended", .ended),
             ("all [exit code 1] lines read\n\n[took 5.18s]", "ended", .ended),
             ("the last run ended with [exit code 1]", "ended", .ended),
             ("<task-result id=\"A\" agent=\"task\">\nno\n</task-result>", "ended", .ended),
@@ -958,7 +963,7 @@ final class AgentMessagesTests: XCTestCase {
         XCTAssertEqual(
             AgentMessages.jobWords(
                 title: "2 background jobs have completed.",
-                body: "── Job a (x)\nexit 0\nok\n── Job b (y)\nexit 2\nno"
+                body: "── Job a (x)\nexit 0\nok\nOutput: local://1.log\n── Job b (y)\nexit 2\nno\nOutput: local://2.log"
             ),
             AgentJobWords(text: "2 background jobs finished, 1 failed", state: .failed)
         )
@@ -982,7 +987,7 @@ final class AgentMessagesTests: XCTestCase {
         XCTAssertEqual(
             AgentMessages.jobWords(
                 title: "3 background jobs have completed.",
-                body: "── Job a (x)\nexit 0\n…\n── Job c (z)\nexit 1"
+                body: "── Job a (x)\nexit 0\n…\n── Job c (z)\nexit 1\nOutput: local://3.log"
             ),
             AgentJobWords(text: "3 background jobs ended, 1 failed", state: .failed)
         )
