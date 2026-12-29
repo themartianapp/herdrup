@@ -227,7 +227,8 @@ public struct AccountLocalSync {
 
         try await stageMachineEdits(machinesBefore, held: store.heldMachineIDs.union(await engine.landedMachines()),
                                     into: &summary)
-        try await stagePromptEdits(promptsBefore, into: &summary)
+        try await stagePromptEdits(promptsBefore, held: store.heldPromptIDs, landed: await engine.landedPrompts(),
+                                   into: &summary)
         var refusedSettings = try await stageSettingEdits(
             settingsBefore,
             baseline: settingsBaseline,
@@ -243,6 +244,9 @@ public struct AccountLocalSync {
         let landed = await engine.landedMachines()
         var staged = try await stageMachineEdits(store.machines.filter { landed.contains(Self.id($0.id)) },
                                                  held: landed, into: &summary)
+        let landedPrompts = await engine.landedPrompts()
+        if try await stagePromptEdits(store.prompts.filter { landedPrompts[Self.id($0.id)] != nil },
+                                      held: [], landed: landedPrompts, into: &summary) { staged = true }
 
         let hostMirror = await engine.items(in: .hosts)
         let promptMirror = await engine.items(in: .prompts)
@@ -429,18 +433,29 @@ public struct AccountLocalSync {
 
     // MARK: Prompts
 
-    private func stagePromptEdits(_ prompts: [LocalPrompt], into summary: inout AccountSyncSummary) async throws {
+    /// Stages the `prompts` that differ from the account's copy, and a delete of each one in `held`
+    /// or `landed` that is not among them. One in `landed` gets back the order it had on the
+    /// account. Returns whether anything was staged.
+    @discardableResult
+    private func stagePromptEdits(_ prompts: [LocalPrompt], held: Set<String>, landed: [String: LandedPrompt],
+                                  into summary: inout AccountSyncSummary) async throws -> Bool {
+        var staged = false
         let mirror = Dictionary(await engine.items(in: .prompts).map { ($0.key.id, $0) }) { first, _ in first }
         var local: Set<String> = []
         for prompt in prompts {
             let id = Self.id(prompt.id)
             local.insert(id)
-            guard case .prompt(let remote)? = mirror[id]?.body, !Self.sameFields(prompt, remote) else { continue }
-            try await stage(SyncKey(.prompts, id), .prompt(Self.syncBody(prompt, order: remote.order)), into: &summary)
+            guard case .prompt(let remote)? = mirror[id]?.body else { continue }
+            let order = if let landing = landed[id] { landing.order } else { remote.order }
+            guard !Self.sameFields(prompt, remote) || order != remote.order else { continue }
+            if try await stage(SyncKey(.prompts, id), .prompt(Self.syncBody(prompt, order: order)), into: &summary) {
+                staged = true
+            }
         }
-        for id in store.heldPromptIDs where !local.contains(id) && mirror[id] != nil {
-            try await stage(SyncKey(.prompts, id), nil, into: &summary)
+        for id in held.union(landed.keys) where !local.contains(id) && mirror[id] != nil {
+            if try await stage(SyncKey(.prompts, id), nil, into: &summary) { staged = true }
         }
+        return staged
     }
 
     private func mergePrompts(_ mirror: [SyncItem], known: Set<String>, dirty: Set<UUID>,
@@ -589,7 +604,10 @@ public struct AccountLocalSync {
     @discardableResult
     private func stage(_ key: SyncKey, _ body: SyncBody?, into summary: inout AccountSyncSummary) async throws -> Bool {
         do {
-            let change = try body.map { try SyncChange.upsert(key, $0) } ?? (try SyncChange.delete(key))
+            // A prompt edit can be delayed past a resend and a subsequent edit
+            // on another device. Only the service can still tell the two apart.
+            let base = key.collection == .prompts && body != nil ? await engine.serverRev(key) : nil
+            let change = try body.map { try SyncChange.upsert(key, $0, baseRev: base) } ?? (try SyncChange.delete(key))
             try await engine.stage(change)
             return true
         } catch let error as SyncError {
