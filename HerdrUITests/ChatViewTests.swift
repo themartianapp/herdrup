@@ -552,6 +552,50 @@ final class ChatViewTests: XCTestCase {
         status.tap()
         XCTAssertTrue(board.gone(within: 5), "the status line closes the board")
     }
+
+    /// `HERDR_MOCK_JOB_TIMELINE=1` (owner pick, 2026-12-29): a running job's reports share one
+    /// timeline rail, long runs fold middle reports behind "N more reports", and tapping a report
+    /// opens the note sheet with the command and full output. Attaches pictures on iPhone and iPad.
+    func testJobTimelineFoldsOpensSheetAndAttachesPictures() {
+        let app = launch("chatview", ["HERDR_MOCK_JOB_TIMELINE": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let timeline = app.descendants(matching: .any)["chat-timeline"].firstMatch
+        XCTAssertTrue(timeline.exists(within: 8), app.debugDescription)
+        attach(app, "job-timeline-closed")
+
+        let more = app.buttons["chat-timeline-more"].firstMatch
+        XCTAssertTrue(more.exists(within: 5), app.debugDescription)
+        for _ in 0..<8 where !more.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(more.waitForHittable(timeout: 5), app.debugDescription)
+        XCTAssertTrue(more.label.contains("12 more reports"), more.label)
+        XCTAssertTrue(more.label.hasSuffix("collapsed"), more.label)
+        more.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { more.label.hasSuffix("expanded") }, "folded reports should open")
+        more.waitForSettledFrame()
+        attach(app, "job-timeline-fold-open")
+
+        let report = app.buttons.matching(identifier: "chat-timeline-report")
+            .matching(NSPredicate(format: "label CONTAINS '120 of 280 tests passed'")).firstMatch
+        XCTAssertTrue(report.exists(within: 5), app.debugDescription)
+        for _ in 0..<8 where !report.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(report.waitForHittable(timeout: 5), app.debugDescription)
+        report.tap()
+        let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
+        XCTAssertTrue(sheet.exists(within: 5), app.debugDescription)
+        sheet.waitForSettledFrame()
+        attach(app, "job-timeline-report-sheet")
+        app.buttons["chat-note-done"].tap()
+        XCTAssertTrue(sheet.gone(within: 5))
+
+        for _ in 0..<8 where !more.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(more.waitForHittable(timeout: 5), app.debugDescription)
+        more.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { more.label.hasSuffix("collapsed") }, "folded reports should close")
+    }
     /// With "Fold agent messages" off, messages stand open and only updates that need no answer
     /// share one closed line.
     func testQuietUpdatesFoldWhenAgentMessagesDoNot() {

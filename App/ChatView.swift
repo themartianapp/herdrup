@@ -868,10 +868,18 @@ final class ChatModel {
 
     /// Whether neighbouring agent messages fold into one line (`ChatPreference.foldAgentMessagesKey`).
     @ObservationIgnored private var foldAgentMessages: Bool = ChatPreference.foldAgentMessages
+    /// Whether detailed work steps (including wait-only steps under a job timeline) are shown.
+    @ObservationIgnored private var showDetails: Bool = ChatPreference.showDetails
 
     func setFoldAgentMessages(_ folded: Bool) {
         guard foldAgentMessages != folded else { return }
         foldAgentMessages = folded
+        rebuildRows()
+    }
+
+    func setShowDetails(_ value: Bool) {
+        guard showDetails != value else { return }
+        showDetails = value
         rebuildRows()
     }
 
@@ -886,6 +894,7 @@ final class ChatModel {
             listed: listedSuggestions,
             settled: settledSuggestions,
             folded: foldAgentMessages,
+            showDetails: showDetails,
             reader: noteReader
         )
         let nextIndex = Dictionary(nextRows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1117,7 +1126,7 @@ final class ChatModel {
 @MainActor
 final class ChatPresentation: ObservableObject {
     enum Sheet: Identifiable {
-        case note(TranscriptNote, tsMs: UInt64)
+        case note(TranscriptNote, tsMs: UInt64, jobTitle: String? = nil)
         case question(id: String)
         case selectText(ChatSelectableText)
         case subagent(TranscriptSubagent)
@@ -1126,7 +1135,7 @@ final class ChatPresentation: ObservableObject {
 
         var id: String {
             switch self {
-            case .note(let note, _): "note:\(note.title)\n\(note.body)"
+            case .note(let note, _, let jobTitle): "note:\(jobTitle ?? "")\n\(note.title)\n\(note.body)"
             case .question(let id): "question:\(id)"
             case .selectText(let text): "text:\(text.id)"
             case .subagent(let subagent): "subagent:\(subagent.id)"
@@ -1188,6 +1197,7 @@ private enum ChatRow: Identifiable, Equatable {
         switch self {
         case .agentGroup(let group): return group.rows.flatMap(\.rowIDs).map { "item:" + $0 }
         case .agentQuiet(let group): return group.rowIDs.map { "item:" + $0 }
+        case .item(.job(let job)): return job.joinedIDs.map { "item:" + $0 }
         default: return []
         }
     }
@@ -1198,6 +1208,7 @@ private enum ChatRow: Identifiable, Equatable {
                      listed: [AgentTopicSuggestion] = [],
                      settled: [String: TranscriptTopicSuggestion] = [:],
                      folded: Bool = ChatPreference.defaultFoldAgentMessages,
+                     showDetails: Bool = ChatPreference.defaultShowDetails,
                      reader: AgentNoteReader = AgentNoteReader()) -> [ChatRow] {
         var inTranscript = Set<String>()
         var open: [(id: String, suggestion: TranscriptTopicSuggestion)] = []
@@ -1238,7 +1249,15 @@ private enum ChatRow: Identifiable, Equatable {
         rows += local.map { .item(.topicSuggestion(id: $0.key, $0.value)) }
         rows += pending.map { .item(.topicSuggestion(id: $0.id, $0.suggestion)) }
         rows.append(contentsOf: outgoing.map(ChatRow.outgoing))
-        let inputs: [AgentMessageInput<ChatRow>] = rows.map { row in
+        let visibleRows = JobTimeline.filteringWaitWork(rows, showDetails: showDetails) { row in
+            switch row {
+            case .item(.job(let job)): return .job(job)
+            case .item(.work(let work)): return .work(work)
+            case .item(.note), .item(.plan): return .passing
+            default: return .other
+            }
+        }
+        let inputs: [AgentMessageInput<ChatRow>] = visibleRows.map { row in
             switch row {
             case .item(.note(let id, let tsMs, let note)) where note.source == .gitmoot:
                 return .agentNote(id: id, tsMs: tsMs, note: note)
@@ -1308,6 +1327,7 @@ private enum ChatRow: Identifiable, Equatable {
             case .summary(_, let text, let tokensBefore, let tokensAfter):
                 return TranscriptTokens.summaryLabel(text: text, tokensBefore: tokensBefore, tokensAfter: tokensAfter)
             case .note(_, _, let note): return note.title + "\n" + note.body
+            case .job(let job): return job.searchText
             case .plan(_, let items):
                 return items.map { [$0.phase, $0.text].compactMap { $0 }.joined(separator: "\n") }.joined(separator: "\n")
             case .ask(_, let ask, _):
@@ -1766,8 +1786,9 @@ private struct ChatSearchKey: Equatable {
     let query: String
     let turns: [TranscriptTurn]
     let outgoing: [TranscriptOutgoingMessage]
+    let showDetails: Bool
 
-    static let none = ChatSearchKey(query: "", turns: [], outgoing: [])
+    static let none = ChatSearchKey(query: "", turns: [], outgoing: [], showDetails: false)
 }
 
 /// Which rows the chat draws (`ChatView.drawWindow`).
@@ -1928,7 +1949,7 @@ struct ChatView: View {
     /// refreshes while the find bar is closed start no search work.
     private var liveSearchKey: ChatSearchKey {
         let query = findRequest?.term ?? ""
-        return query.isEmpty ? .none : ChatSearchKey(query: query, turns: model.turns, outgoing: model.outgoing)
+        return query.isEmpty ? .none : ChatSearchKey(query: query, turns: model.turns, outgoing: model.outgoing, showDetails: showDetails)
     }
 
     /// The hits whose excerpts are drawn: the selected match, its neighbours, and the first
@@ -1990,6 +2011,10 @@ struct ChatView: View {
                 group.setOpen(true, in: &expanded)
             } else if case .agentQuiet(let group) = model.rows[position], !group.isOpen(in: expanded) {
                 group.toggleOpen(in: &expanded)
+            } else if case .item(.job(let job)) = model.rows[position],
+                      !job.isFoldOpen(in: expanded),
+                      job.foldedContainsMatch(query: key.query) {
+                job.setFoldOpen(true, in: &expanded)
             }
         }
         guard moved || step || reveal || widened else { return }
@@ -2089,8 +2114,12 @@ struct ChatView: View {
             if hidden, statusBoardOpen { statusBoardOpen = false }
         }
         .onAppear {
+            model.setShowDetails(showDetails)
             model.setFoldAgentMessages(foldAgentMessages)
             syncOpenGroups()
+        }
+        .onChange(of: showDetails) { _, value in
+            model.setShowDetails(value)
         }
         .onChange(of: foldAgentMessages) { _, folded in
             model.setFoldAgentMessages(folded)
@@ -2789,6 +2818,10 @@ struct ChatView: View {
             for key in group.openKeys where expanded.contains(key) {
                 keys.insert(key)
             }
+        } else if case .item(.job(let job)) = row {
+            if expanded.contains(job.foldKey) {
+                keys.insert(job.foldKey)
+            }
         }
         for id in rowAgentMessageIDs where !id.isEmpty {
             let msgKey = "msg:\(id)"
@@ -2886,12 +2919,20 @@ struct ChatView: View {
                     group.toggleOpen(in: &expanded)
                 }
             },
+            toggleJobFold: { job in
+                let opening = !job.isFoldOpen(in: expanded)
+                holdChatForBubbleResize(opening: opening, settle: true)
+                withAnimation(ChatBubbleMotion.height(opening: opening, reduceMotion: reduceMotion)) {
+                    job.toggleFold(in: &expanded)
+                }
+            },
             readingTop: topInset,
             readTextMoved: { shift in
                 guard !followingLatest, !userScrolling else { return }
                 scrollPosition.adjustOffset(by: CGFloat(shift))
             },
             openNote: { note, tsMs in model.presentation.sheet = .note(note, tsMs: tsMs) },
+            openJobNote: { note, tsMs, title in model.presentation.sheet = .note(note, tsMs: tsMs, jobTitle: title) },
             loadGitmootMessage: { id, automatic in
                 Task { await model.loadGitmootMessage(id: id, client: client, isGuest: viewer.isGuest, automatic: automatic) }
             },
@@ -4736,8 +4777,8 @@ private struct ChatSheets: ViewModifier {
     @ViewBuilder
     private func sheetContent(_ sheet: ChatPresentation.Sheet) -> some View {
         switch sheet {
-        case .note(let note, let tsMs):
-            ChatNoteSheet(note: note, tsMs: tsMs, client: client, viewer: viewer)
+        case .note(let note, let tsMs, let jobTitle):
+            ChatNoteSheet(note: note, tsMs: tsMs, jobTitle: jobTitle, client: client, viewer: viewer)
         case .question(let id):
             ChatQuestionSheet(client: client, model: model, viewer: viewer, questionID: id) {
                 presentation.sheet = nil
@@ -4917,11 +4958,13 @@ private struct ChatRowActions {
     let toggleAgentMessage: (_ key: String, _ opening: Bool, _ loadID: String?) -> Void
     let toggleQuiet: (AgentQuietRow) -> Void
     let toggleAgentGroup: (AgentGroupRow) -> Void
+    let toggleJobFold: (JobTimelineRow) -> Void
     /// The chat's own y under its floating header, where the text being read begins.
     let readingTop: CGFloat
     /// Something joined an open group above the text being read and moved it by this much.
     let readTextMoved: (_ shift: Double) -> Void
     let openNote: (TranscriptNote, UInt64) -> Void
+    let openJobNote: (TranscriptNote, UInt64, String) -> Void
     let loadGitmootMessage: (_ id: String, _ automatic: Bool) -> Void
     let openQuestion: (String) -> Void
     let answer: (_ askID: String, _ option: String) -> Void
@@ -5124,6 +5167,13 @@ private struct ChatRowView: View, Equatable {
             .accessibilityIdentifier("chat-reply")
         case .note(_, let tsMs, let note):
             noteCard(note, tsMs: tsMs)
+        case .job(let job):
+            ChatJobTimelineView(
+                row: job,
+                foldOpen: job.isFoldOpen(in: expanded),
+                onToggleFold: { actions.toggleJobFold(job) },
+                onOpenReport: { note, tsMs, title in actions.openJobNote(note, tsMs, title) }
+            )
         case .plan:
             EmptyView() // The current snapshot stays visible once at the conversation's end.
         case .ask(let id, let ask, let pending):
@@ -6542,17 +6592,19 @@ enum GitmootMessagesForUITest {
 private struct ChatNoteSheet: View {
     let note: TranscriptNote
     let tsMs: UInt64
+    let jobTitle: String?
     let client: HerdrClient
     let viewer: ChatViewer
     @Environment(\.chatTextScale) private var textScale
     @State private var contextExpanded: Bool
 
-    init(note: TranscriptNote, tsMs: UInt64, client: HerdrClient, viewer: ChatViewer) {
+    init(note: TranscriptNote, tsMs: UInt64, jobTitle: String? = nil, client: HerdrClient, viewer: ChatViewer) {
         self.note = note
         self.tsMs = tsMs
+        self.jobTitle = jobTitle
         self.client = client
         self.viewer = viewer
-        _contextExpanded = State(initialValue: note.source == .asyncResult)
+        _contextExpanded = State(initialValue: note.source == .asyncResult || jobTitle != nil)
     }
 
     var body: some View {
@@ -6560,14 +6612,23 @@ private struct ChatNoteSheet: View {
             if note.source == .gitmoot {
                 GitmootNoteSheetBody(note: note, tsMs: tsMs, client: client, viewer: viewer)
             } else {
-                let isJob = note.source == .asyncResult
-                let heading = isJob ? AgentMessages.jobWords(for: note).text : ChatNoteStyle.title(note)
+                let isJob = note.source == .asyncResult || jobTitle != nil
+                let heading = jobTitle ?? (note.source == .asyncResult ? AgentMessages.jobWords(for: note).text : ChatNoteStyle.title(note))
+                let kicker: String = {
+                    guard jobTitle != nil, note.source != .asyncResult else {
+                        return ChatNoteStyle.kicker(note, tsMs: tsMs)
+                    }
+                    guard tsMs > 0 else { return "BACKGROUND JOB" }
+                    let time = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)
+                        .formatted(date: .omitted, time: .shortened)
+                    return "BACKGROUND JOB · \(time.uppercased())"
+                }()
                 VStack(alignment: .leading, spacing: 10) {
                     Text(heading)
                         .font(Typography.app(18 * textScale, .semibold))
                         .foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
+                    Text(kicker)
                         .font(Typography.machine(10.5 * textScale, .semibold))
                         .foregroundStyle(Palette.textFaint)
                     DisclosureGroup("Show context", isExpanded: $contextExpanded) {
