@@ -26,6 +26,7 @@ from train import PREFIX
 
 REPO = "themartianapp/herdrup"
 CONTEXT = "quince/ui"
+JOB_NAME = "quince-ui"
 ARTIFACT = "ui-tests-for-push"
 OPEN_PULLS = """
 query($owner: String!, $name: String!, $endCursor: String) {
@@ -227,21 +228,25 @@ class Runner:
 
         # Fleetup records the job before launching it, but the client can die before
         # returning its id. Persist a unique lookup key before crossing that boundary.
-        name = "quince-ui-" + work.name.replace("_", "-")
+        # Fleetup groups resource measurements by name. Identify this submission
+        # by its command instead: status records the caller's cwd, not --dir.
+        receipt = work.name
         item = self.heads[head]
-        item.update(submitting=name, work=str(work))
+        item.update(submitting=receipt, work=str(work))
         self.save()
         try:
-            done = run("fleet-job", "submit", "--role", "isim", "--name", name, "--cpu", "4", "--mem", "11",
-                       "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
+            done = run("fleet-job", "submit", "--role", "isim", "--name", JOB_NAME,
+                       "--host", "hetzner2", "--cpu", "4", "--mem", "5", "--needs", "docker",
+                       "--wait-max", "8h", "--dir", str(work), "--out", "out",
+                       "--", "bash", "./go.sh", receipt, text=True)
             if not done.strip():
-                raise subprocess.SubprocessError(f"no submission receipt for {name}")
+                raise subprocess.SubprocessError(f"no submission receipt for {receipt}")
         except (OSError, subprocess.SubprocessError) as exc:
             # Only a reaped submit client plus a successful empty lookup proves
             # absence. Preserve that distinction if the lookup itself fails.
             item["reaped"] = True
             self.save()
-            if (isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 2) or self.by_name(name) is None:
+            if (isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 2) or self.by_receipt(receipt) is None:
                 self.discard_unstarted(head)
             raise
         del item["submitting"]
@@ -253,13 +258,16 @@ class Runner:
         shutil.rmtree(work)
 
     @staticmethod
-    def by_name(name):
-        jobs = json.loads(run("fleet-job", "status", "--json", "--name", name))
-        if jobs == []:
+    def by_receipt(receipt):
+        jobs = json.loads(run("fleet-job", "status", "--json", "--name", JOB_NAME))
+        if not isinstance(jobs, list) or any(not isinstance(job["cmd"], list) for job in jobs):
+            raise ValueError("invalid Fleetup job list")
+        matches = [job for job in jobs if job["cmd"] == ["bash", "./go.sh", receipt]]
+        if not matches:
             return None
-        job, = jobs
+        job, = matches
         if job["role"] != "isim":
-            raise RuntimeError(f"unexpected owner for {name}")
+            raise RuntimeError(f"unexpected owner for {receipt}")
         return job
 
     def start(self, head, train, artifact):
@@ -311,7 +319,7 @@ class Runner:
         for head, item in list(self.heads.items()):
             job = None
             if "submitting" in item:
-                job = self.by_name(item["submitting"])
+                job = self.by_receipt(item["submitting"])
                 if job is None:
                     if item.get("reaped") and self.live:
                         self.discard_unstarted(head)
