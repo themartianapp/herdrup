@@ -155,11 +155,19 @@
         "send_message",
         "spawn_agent",
         "send_input",
-        "wait",
-        "wait_agent",
         "close_agent",
         "run_workflow",
         "swarm"
+      ]
+    },
+    {
+      "id": "wait",
+      "one": "waited",
+      "many": "waited {n} times",
+      "live": "Waiting",
+      "tools": [
+        "wait",
+        "wait_agent"
       ]
     },
     {
@@ -237,6 +245,15 @@
         { "tool": "bash", "intent": "Run unit tests" }
       ],
       "expect": "Searched files 2 times, wrote a file, ran a command"
+    },
+    {
+      "name": "waiting for a job is not asking a helper",
+      "steps": [
+        { "tool": "bash", "intent": "Start the app" },
+        { "tool": "wait" },
+        { "tool": "wait" }
+      ],
+      "expect": "Ran a command, waited 2 times"
     },
     {
       "name": "shell commands never overclaim",

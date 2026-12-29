@@ -175,6 +175,10 @@ final class StatusMotionTests: XCTestCase {
         agent.tap()
         XCTAssertTrue(app.descendants(matching: .any)["chat-view"].firstMatch.exists(within: 12))
 
+        let statusLine = app.buttons["chat-status-line"]
+        XCTAssertTrue(statusLine.waitForHittable(timeout: 12), "the status line should appear: \(app.debugDescription)")
+        statusLine.tap()
+
         let running = chatRow(app, "chat-gitmoot-review-row", "PR #697 · herdr,")
         XCTAssertTrue(running.exists(within: 12), "the running review should list: \(app.debugDescription)")
         XCTAssertGreaterThanOrEqual(changedPhotos(of: dotColumn(of: running), named: "running review dot",

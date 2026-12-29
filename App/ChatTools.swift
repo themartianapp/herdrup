@@ -1101,7 +1101,23 @@ struct ChatToolsPanel<Terminal: View>: View {
                             .font(Typography.app(TypeStyle.PillDetail.size)).foregroundStyle(Palette.textDim)
                             .padding(.vertical, Space.stackTight)
                     }
-                    ChatFilePreview(path: path, data: version.data, isLoading: tools.loading) {
+                    let filename = (path as NSString).lastPathComponent
+                    ChatFilePreview(
+                        path: path,
+                        data: version.data,
+                        isLoading: tools.loading,
+                        onSave: {
+                            legacyExportData = version.data
+                            legacyExportFilename = filename
+                            showLegacyExporter = true
+                        },
+                        onShare: {
+                            if let url = try? ChatFileTempStore.writeTemp(data: version.data, filename: filename) {
+                                legacyShareURL = url
+                                showLegacyShareSheet = true
+                            }
+                        }
+                    ) {
                         tools.open(path, agent: agent, client: client, attachment: tools.attachment, isGuest: isGuest)
                     }
                     .id(version.id)

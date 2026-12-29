@@ -57,6 +57,8 @@ final class ChatModel {
     /// Outgoing message IDs positively matched against real user entries in the transcript.
     private(set) var matchedOutgoingIDs: Set<String> = []
     private(set) var sessionModel: TranscriptModel?
+    private(set) var agentName: String?
+    private(set) var hasPendingAsk = false
     private(set) var currentPlan: [TranscriptPlanItem] = []
     /// omp's `task` subagents: running, and finished since the newest prompt.
     private(set) var subagents: [TranscriptSubagent] = []
@@ -168,6 +170,13 @@ final class ChatModel {
     private(set) var formsSupported: Bool?
     /// The server serves inline reply images (`transcript_images`); nil until its ping answered.
     private(set) var imagesSupported: Bool?
+    /// The server serves `gitmoot.message.show` (owner only); nil until checked.
+    private(set) var gitmootMessageShowSupported: Bool?
+    /// Full Gitmoot messages loaded on demand for inline agent message bubbles, by message id.
+    private(set) var loadedGitmootMessages: [String: GitmootMessage] = [:]
+    private(set) var loadingGitmootMessageIDs: Set<String> = []
+    private(set) var gitmootMessageErrors: [String: String] = [:]
+    @ObservationIgnored private var attemptedAutoGitmootIDs: Set<String> = []
     /// The pending forms' answers in progress, by ask id: in memory, for as long as the ask is
     /// pending, so scrolling and reloading the view keep them. Not tracked: the chat's body
     /// fills it (`formDraft`).
@@ -246,6 +255,32 @@ final class ChatModel {
     /// A send was staged moments ago: the tail follow glides with its bubble
     /// (`ChatSendMotion.scrollGlideWindow`).
     var sendIsLanding: Bool { CACurrentMediaTime() - stagedAt < ChatSendMotion.scrollGlideWindow }
+
+    /// Whether the chat is currently open, landed and visible, so newly arriving rows at the
+    /// tail should animate in and glide the scroll position.
+    @ObservationIgnored private var arrivalTrackingActive = false
+    /// Stagger order for rows that arrived in the latest `rebuildRows()` while open.
+    @ObservationIgnored private var arrivedOrderByID: [String: Int] = [:]
+    /// Stagger order for newly arrived parts (bubbles/answers) inside rows that already stood.
+    @ObservationIgnored private var arrivedPartOrderByRowID: [String: [String: Int]] = [:]
+    /// When the latest arriving rows landed (`CACurrentMediaTime`).
+    @ObservationIgnored private var arrivalAt = -CFTimeInterval.infinity
+    /// Arriving rows landed moments ago: the tail follow glides with them.
+    var arrivalIsLanding: Bool { CACurrentMediaTime() - arrivalAt < ChatSendMotion.scrollGlideWindow }
+
+    func setArrivalTracking(_ active: Bool) {
+        arrivalTrackingActive = active
+        arrivedOrderByID.removeAll()
+        arrivedPartOrderByRowID.removeAll()
+    }
+
+    func arrivalOrder(for rowID: String) -> Int? {
+        arrivedOrderByID[rowID]
+    }
+
+    func arrivedPartOrders(for rowID: String) -> [String: Int] {
+        arrivedPartOrderByRowID[rowID] ?? [:]
+    }
 
     var initialLoadFailed: Bool { store.initialLoadFailed }
 
@@ -457,6 +492,82 @@ final class ChatModel {
     func probeImageSupport(client: HerdrClient) async {
         let supported = await client.advertisesTranscriptImages()
         if imagesSupported != supported { imagesSupported = supported }
+    }
+
+    func probeGitmootMessageShowSupport(client: HerdrClient, isGuest: Bool) async {
+        if isGuest {
+            if gitmootMessageShowSupported != false { gitmootMessageShowSupported = false }
+            return
+        }
+        let supported = await client.advertisesGitmootMessageShow()
+        if gitmootMessageShowSupported != supported { gitmootMessageShowSupported = supported }
+    }
+
+    func gitmootMessage(for id: String) -> GitmootMessage? {
+        guard !id.isEmpty else { return nil }
+        return loadedGitmootMessages[id] ?? GitmootMessageCache.shared.message(for: id)
+    }
+
+    /// Loads one full Gitmoot message on demand (owner only, once per automatic load).
+    /// Returns true when the message is loaded (from cache or server), false otherwise.
+    @discardableResult
+    func loadGitmootMessage(
+        id: String,
+        client: HerdrClient,
+        isGuest: Bool,
+        automatic: Bool,
+        animation: Animation? = nil
+    ) async -> Bool {
+        guard !isGuest, !id.isEmpty else { return false }
+        if let cached = GitmootMessageCache.shared.message(for: id) {
+            if loadedGitmootMessages[id] != cached {
+                if let animation {
+                    withAnimation(animation) { loadedGitmootMessages[id] = cached }
+                } else {
+                    loadedGitmootMessages[id] = cached
+                }
+            }
+            gitmootMessageErrors[id] = nil
+            return true
+        }
+        if automatic, !attemptedAutoGitmootIDs.insert(id).inserted { return false }
+        guard !loadingGitmootMessageIDs.contains(id) else { return false }
+        let supported: Bool
+        if let known = gitmootMessageShowSupported {
+            supported = known
+        } else {
+            supported = await client.advertisesGitmootMessageShow()
+            gitmootMessageShowSupported = supported
+        }
+        guard supported else {
+            gitmootMessageErrors[id] = GitmootMessageError.unsupported.plainReason
+            return false
+        }
+        loadingGitmootMessageIDs.insert(id)
+        gitmootMessageErrors[id] = nil
+        let epoch = GramView.Downloads.currentEpoch
+        defer { loadingGitmootMessageIDs.remove(id) }
+        do {
+            let msg = try await client.gitmootMessageShow(id: id)
+            GitmootMessageCache.shared.store(msg, epoch: epoch)
+            if let animation {
+                withAnimation(animation) { loadedGitmootMessages[id] = msg }
+            } else {
+                loadedGitmootMessages[id] = msg
+            }
+            return true
+        } catch is CancellationError {
+            return false
+        } catch let error as GitmootMessageError {
+            gitmootMessageErrors[id] = error.plainReason
+            return false
+        } catch let error as APIError {
+            gitmootMessageErrors[id] = GitmootMessageError.from(error).plainReason
+            return false
+        } catch {
+            gitmootMessageErrors[id] = error.localizedDescription
+            return false
+        }
     }
 
     /// Answers omp's pending form with the fields the person changed (`agent.answer_form`).
@@ -755,9 +866,79 @@ final class ChatModel {
         if changed { rebuildRows() }
     }
 
+    /// Whether neighbouring agent messages fold into one line (`ChatPreference.foldAgentMessagesKey`).
+    @ObservationIgnored private var foldAgentMessages: Bool = ChatPreference.foldAgentMessages
+
+    func setFoldAgentMessages(_ folded: Bool) {
+        guard foldAgentMessages != folded else { return }
+        foldAgentMessages = folded
+        rebuildRows()
+    }
+
     private func rebuildRows() {
-        rows = ChatRow.rows(turns: turns, outgoing: outgoing, listed: listedSuggestions, settled: settledSuggestions)
-        rowIndex = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let previousRowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let previousIDs = Set(previousRowsByID.keys)
+        let nextRows = ChatRow.rows(
+            turns: turns,
+            outgoing: outgoing,
+            listed: listedSuggestions,
+            settled: settledSuggestions,
+            folded: foldAgentMessages
+        )
+        let nextIndex = Dictionary(nextRows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if arrivalTrackingActive, loaded, !previousIDs.isEmpty {
+            let arrivedIDs = AgentMessages.arrivedRowIDs(before: previousIDs, current: nextRows.map(\.id))
+            var nextArrived: [String: Int] = [:]
+            var nextArrivedParts: [String: [String: Int]] = [:]
+            var order = 0
+            for row in nextRows {
+                guard let prev = previousRowsByID[row.id] else { continue }
+                let newParts: [String]
+                switch (prev, row) {
+                case (.agentMessages(let oldGroup), .agentMessages(let newGroup)):
+                    newParts = AgentMessages.arrivedPartKeys(before: oldGroup, after: newGroup)
+                case (.agentSent(let oldSent), .agentSent(let newSent)):
+                    newParts = AgentMessages.arrivedPartKeys(before: oldSent, after: newSent)
+                case (.agentGroup(let oldGroup), .agentGroup(let newGroup)):
+                    newParts = AgentMessages.arrivedPartKeys(before: oldGroup, after: newGroup)
+                default:
+                    newParts = []
+                }
+                if !newParts.isEmpty {
+                    var partOrders: [String: Int] = [:]
+                    for key in newParts {
+                        partOrders[key] = order
+                        order += 1
+                    }
+                    nextArrivedParts[row.id] = partOrders
+                }
+            }
+            for id in arrivedIDs {
+                guard let idx = nextIndex[id] else { continue }
+                switch nextRows[idx] {
+                case .agentMessages, .agentSent, .agentQuiet, .agentGroup, .item(.reply):
+                    nextArrived[id] = order
+                    order += 1
+                default:
+                    break
+                }
+            }
+            arrivedOrderByID = nextArrived
+            arrivedPartOrderByRowID = nextArrivedParts
+            if !nextArrived.isEmpty || !nextArrivedParts.isEmpty {
+                arrivalAt = CACurrentMediaTime()
+            }
+        } else {
+            arrivedOrderByID.removeAll()
+            arrivedPartOrderByRowID.removeAll()
+        }
+        rows = nextRows
+        rowIndex = nextIndex
+        // Messages loaded above a group or a quiet row join it and give it their id; its rows
+        // are still found under the ids they had.
+        for (index, row) in nextRows.enumerated() {
+            for id in row.joinedIDs where rowIndex[id] == nil { rowIndex[id] = index }
+        }
         var finals = Set<String>()
         for turn in turns {
             if let lastReply = turn.items.last(where: { if case .reply = $0 { return true }; return false }) {
@@ -817,6 +998,8 @@ final class ChatModel {
             followSend()
         }
         assign(\.sessionModel, store.model)
+        assign(\.agentName, store.agentName)
+        assign(\.hasPendingAsk, store.pendingAsk != nil)
         assign(\.currentPlan, store.currentPlan)
         assign(\.subagents, store.subagents)
         assign(\.reviews, store.reviews)
@@ -970,6 +1153,10 @@ private enum ChatRow: Identifiable, Equatable {
     case day(id: String, ms: UInt64)
     case prompt(ChatPrompt)
     case item(TranscriptItem)
+    case agentMessages(AgentMessagesRow)
+    case agentSent(AgentSentRow)
+    case agentQuiet(AgentQuietRow)
+    case agentGroup(AgentGroupRow)
     case outgoing(TranscriptOutgoingMessage)
     /// Where an open topic suggestion's subject began: a quiet line before its first message.
     case mark(suggestionID: String, title: String)
@@ -984,8 +1171,21 @@ private enum ChatRow: Identifiable, Equatable {
         case .day(let id, _): return "day:" + id
         case .prompt(let prompt): return "prompt:" + prompt.id
         case .item(let item): return "item:" + item.id
+        case .agentMessages(let group): return "item:" + group.id
+        case .agentSent(let group): return "item:" + group.id
+        case .agentQuiet(let group): return "item:" + group.id
+        case .agentGroup(let group): return "item:" + group.id
         case .outgoing(let message): return "outgoing:" + message.id
         case .mark(let suggestionID, _): return "mark:" + suggestionID
+        }
+    }
+
+    /// Ids of the rows that joined this one, whose first one names it.
+    var joinedIDs: [String] {
+        switch self {
+        case .agentGroup(let group): return group.rows.flatMap(\.rowIDs).map { "item:" + $0 }
+        case .agentQuiet(let group): return group.rowIDs.map { "item:" + $0 }
+        default: return []
         }
     }
 
@@ -993,7 +1193,8 @@ private enum ChatRow: Identifiable, Equatable {
     /// their transcript entry (same id) arrives and takes over.
     static func rows(turns: [TranscriptTurn], outgoing: [TranscriptOutgoingMessage],
                      listed: [AgentTopicSuggestion] = [],
-                     settled: [String: TranscriptTopicSuggestion] = [:]) -> [ChatRow] {
+                     settled: [String: TranscriptTopicSuggestion] = [:],
+                     folded: Bool = ChatPreference.defaultFoldAgentMessages) -> [ChatRow] {
         var inTranscript = Set<String>()
         var open: [(id: String, suggestion: TranscriptTopicSuggestion)] = []
         for turn in turns {
@@ -1033,7 +1234,25 @@ private enum ChatRow: Identifiable, Equatable {
         rows += local.map { .item(.topicSuggestion(id: $0.key, $0.value)) }
         rows += pending.map { .item(.topicSuggestion(id: $0.id, $0.suggestion)) }
         rows.append(contentsOf: outgoing.map(ChatRow.outgoing))
-        return rows
+        let inputs: [AgentMessageInput<ChatRow>] = rows.map { row in
+            switch row {
+            case .item(.note(let id, let tsMs, let note)) where note.source == .gitmoot:
+                return .agentNote(id: id, tsMs: tsMs, note: note)
+            case .item(.work(let work)):
+                return .work(steps: work.steps, payload: row)
+            default:
+                return .other(row)
+            }
+        }
+        return AgentMessages.rows(inputs, folded: folded).map { output in
+            switch output {
+            case .messages(let group): return .agentMessages(group)
+            case .sent(let group): return .agentSent(group)
+            case .quiet(let group): return .agentQuiet(group)
+            case .group(let group): return .agentGroup(group)
+            case .other(let row): return row
+            }
+        }
     }
 
     var askID: String? {
@@ -1064,6 +1283,26 @@ private enum ChatRow: Identifiable, Equatable {
             return prompt.text
         case .outgoing(let message):
             return ([message.text] + message.files.map(\.name)).joined(separator: "\n")
+        case .agentMessages(let group):
+            var parts = group.exchanges.flatMap { exchange in
+                [exchange.from]
+                    + exchange.messages.compactMap(\.text)
+                    + exchange.answers.compactMap(\.text)
+            }
+            if !group.note.body.isEmpty { parts.append(group.note.body) }
+            return parts.joined(separator: "\n")
+        case .agentSent(let group):
+            return group.items.flatMap { [$0.to, $0.text ?? ""] }.joined(separator: "\n")
+        case .agentQuiet(let group):
+            return group.items.flatMap { [$0.message.from, $0.message.text ?? ""] }.joined(separator: "\n")
+        case .agentGroup(let group):
+            return group.rows.map { part -> String in
+                switch part {
+                case .messages(let row): return ChatRow.agentMessages(row).searchSource
+                case .sent(let row): return ChatRow.agentSent(row).searchSource
+                case .quiet(let row): return ChatRow.agentQuiet(row).searchSource
+                }
+            }.joined(separator: "\n")
         case .item(let item):
             switch item {
             case .work(let work):
@@ -1381,6 +1620,27 @@ extension EnvironmentValues {
     }
 }
 
+/// Tells how far a part of an open agent group moved what is being read, each time its place
+/// changes. SwiftUI hands over the place before as well only from iOS 18 on, so it is kept here,
+/// in a class: noting it must not draw the row again.
+private struct AgentFoldPlaceModifier: ViewModifier {
+    private final class Last {
+        var place: AgentFoldPlace?
+    }
+
+    let place: @Sendable (GeometryProxy) -> AgentFoldPlace
+    let moved: @MainActor (Double) -> Void
+    @State private var last = Last()
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: AgentFoldPlace.self, of: place) { now in
+            let before = last.place
+            last.place = now
+            if let before { moved(now.shift(since: before)) }
+        }
+    }
+}
+
 /// Something the app presents lies over the chat (a sheet, a popover, a full-screen cover, a
 /// system picker, a confirmation dialog), so its replies are not seen
 /// (`PromptLogChatVisibility`). Each presenter on the page or in the chat reports its own
@@ -1534,12 +1794,13 @@ extension ScenePhase {
 }
 
 private struct ChatTailClearance: ViewModifier {
+    var extraBottom: CGFloat = 0
     @Environment(\.chatComposerCover) private var cover
 
     func body(content: Content) -> some View {
         // Extra scroll range, not a smaller viewport: keep the current reader's anchor
         // and let the existing tail follower lift the last line above a growing draft.
-        content.padding(.bottom, cover)
+        content.padding(.bottom, cover + extraBottom)
     }
 }
 
@@ -1567,6 +1828,8 @@ struct ChatView: View {
     /// The pane's agent harness (`"omp"`, `"agy"`, etc.), used as a fallback prefix for the
     /// model footer when an older herdr does not yet include `model.harness`.
     var agentKind: String? = nil
+    /// This agent's own name (used for `<agent> replied` / `<agent> to <role>` headers).
+    var agentName: String? = nil
     /// The page's ground, for the top fade.
     let ground: Color
     let onOpenTerminal: () -> Void
@@ -1590,10 +1853,15 @@ struct ChatView: View {
     var guestTools: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatComposerCover) private var composerCover
     @AppStorage(ChatTextSize.storageKey) private var chatFontSize = ChatTextSize.defaultPoints
     @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
+    @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
     private var textScale: CGFloat { CGFloat(chatFontSize / ChatTextSize.defaultPoints) }
     @State private var expanded: Set<String> = []
+    @State private var statusBoardOpen = false
+    @State private var chatHeight: CGFloat = 0
+    @State private var statusLineHeight: CGFloat = 44
     @State private var atBottom = true
     @State private var followingLatest = true
     @State private var userScrolling = false
@@ -1627,6 +1895,10 @@ struct ChatView: View {
     /// Row briefly ringed in `Palette.brand` on jump arrival (up-arrow jump or search hit).
     @State private var highlightedRowID: String?
     @State private var highlightClearTask: Task<Void, Never>?
+    /// Coordinates holding the chat still while an agent message bubble or fold opens or closes.
+    @State private var bubbleResizeGeneration: UInt64 = 0
+    @State private var bubbleResizeSettleTask: Task<Void, Never>?
+    @State private var foldScrollHold = AgentFoldScrollHold()
 
     /// Which rows are drawn (`drawnStart`): the newest `renderWindow` until the chat lands,
     /// then from a fixed row down, so rows arriving at the tail never push out the top of
@@ -1717,6 +1989,10 @@ struct ChatView: View {
                 expanded.insert("t:" + work.id)
                 expanded.insert("s:" + work.id)
                 for item in work.steps { expanded.insert("d:" + item.id) }
+            } else if case .agentGroup(let group) = model.rows[position], !group.isOpen(in: expanded) {
+                group.setOpen(true, in: &expanded)
+            } else if case .agentQuiet(let group) = model.rows[position], !group.isOpen(in: expanded) {
+                group.toggleOpen(in: &expanded)
             }
         }
         guard moved || step || reveal || widened else { return }
@@ -1809,16 +2085,49 @@ struct ChatView: View {
             guard isActive else { return }
             await model.probeFormSupport(client: client)
             await model.probeImageSupport(client: client)
+            await model.probeGitmootMessageShowSupport(client: client, isGuest: viewer.isGuest)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
+        .onChange(of: statusLine == nil) { _, hidden in
+            if hidden, statusBoardOpen { statusBoardOpen = false }
+        }
+        .onAppear {
+            model.setFoldAgentMessages(foldAgentMessages)
+            syncOpenGroups()
+        }
+        .onChange(of: foldAgentMessages) { _, folded in
+            model.setFoldAgentMessages(folded)
+        }
+        .onChange(of: model.rowsRevision) { _, _ in
+            syncOpenGroups()
         }
         .environment(\.chatTextScale, textScale)
         .environment(\.chatSearchQuery, findRequest?.term ?? "")
         .environment(\.chatSearchReveal, searchReveal)
     }
 
+    private var resolvedAgentName: String {
+        let trimmed = (agentName ?? model.agentName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Agent" : trimmed
+    }
+
+    private var statusLine: ChatStatusLine? {
+        ChatStatusLine.make(ChatStatusFacts(
+            working: live && (agentStatus == "working" || model.working != nil),
+            asking: model.hasPendingAsk,
+            plan: model.currentPlan,
+            agents: model.subagents,
+            reviews: model.reviews,
+            checks: model.ciChecks
+        ))
+    }
+
     private func transcriptScroll(_ proxy: ScrollViewProxy, hits: [TranscriptSearchHit]) -> some View {
-        ScrollView {
+        let activeStatus = statusLine
+        let statusLift: CGFloat = activeStatus != nil ? statusLineHeight : 0
+        return ScrollView {
             transcriptColumn(proxy, hits: hits)
-                .modifier(ChatTailClearance())
+                .modifier(ChatTailClearance(extraBottom: statusLift))
         }
         .coordinateSpace(name: Self.scrollSpace)
         .scrollDismissesKeyboard(.interactively)
@@ -1854,7 +2163,7 @@ struct ChatView: View {
             .animation(AppMotion.fade(reduceMotion: reduceMotion), value: atBottom)
         }
         .overlay(alignment: .bottom) {
-            let showsJumpLatest = landed && findRequest == nil && !atBottom
+            let showsJumpLatest = landed && findRequest == nil && !atBottom && !statusBoardOpen
             ZStack {
                 if showsJumpLatest {
                     JumpToLatestButton(label: "Jump to latest message", identifier: "chat-jump-latest") {
@@ -1863,7 +2172,7 @@ struct ChatView: View {
                         scrollPosition.animateToLatest()
                         followingLatest = true
                     }
-                    .padding(.bottom, 16)
+                    .padding(.bottom, 16 + statusLift)
                     .transition(AppMotion.floatingPillTransition(reduceMotion: reduceMotion))
                 }
             }
@@ -1900,7 +2209,7 @@ struct ChatView: View {
         // on the arrow jumps rather than starting a resize (review 18e5a606c8b8d005 F1).
         .overlay(alignment: .bottom) {
             ChatPromptNavigationOverlay(
-                visible: landed && findRequest == nil && offersPreviousMine,
+                visible: landed && findRequest == nil && offersPreviousMine && !statusBoardOpen,
                 turns: model.turns,
                 hasOlder: model.hasOlder,
                 honoursOrigin: honoursTurnOrigin,
@@ -1912,6 +2221,13 @@ struct ChatView: View {
                 onNext: { jumpToNextMine(proxy) },
                 onPrevious: { jumpToPreviousMine(proxy) }
             )
+            .padding(.bottom, statusLift)
+        }
+        .overlay(alignment: .bottom) {
+            if let activeStatus {
+                statusOverlay(activeStatus)
+                    .padding(.bottom, composerCover)
+            }
         }
         // Land once loaded and Find is shut. Keyed on both: a ChatView remounted after
         // `.background` (`ScenePhase.mountsChat`) with Find still open starts unlanded, and
@@ -1971,6 +2287,18 @@ struct ChatView: View {
         }
         .onAppear {
             promptTops.finding = findRequest != nil
+            model.setArrivalTracking(landed && isActive)
+        }
+        .onDisappear {
+            model.setArrivalTracking(false)
+            bubbleResizeSettleTask?.cancel()
+            bubbleResizeSettleTask = nil
+        }
+        .onChange(of: landed) { _, _ in
+            model.setArrivalTracking(landed && isActive)
+        }
+        .onChange(of: isActive) { _, _ in
+            model.setArrivalTracking(landed && isActive)
         }
         // Search moves the chat on its own: retire any in-flight jump or paging anchor first,
         // then (when Find closes with the top sentinel still visible) reveal any history loaded
@@ -2032,9 +2360,17 @@ struct ChatView: View {
         #if DEBUG
         SnapshotStress.noteDrawn(model, rows: model.rows.count - start)
         #endif
+        let drawnRows: [ChatRow] = {
+            guard start < model.rows.count else { return [] }
+            var slice = Array(model.rows[start...])
+            if case .agentMessages(let first) = slice.first, first.goesOn {
+                slice[0] = .agentMessages(first.namingSender())
+            }
+            return slice
+        }()
         return VStack(alignment: .leading, spacing: 10) {
             topSentinel(proxy)
-            ForEach(model.rows[start...]) { row in
+            ForEach(drawnRows) { row in
                 chatRow(row, hits: hitsByRow[row.id] ?? [], actions: actions)
                     .equatable()
                     .modifier(ChatPromptTopProbe(turnID: probesPrompts ? row.promptTurnID : nil,
@@ -2100,8 +2436,8 @@ struct ChatView: View {
                     userInteracting: view.isTracking || view.isDragging || view.isDecelerating,
                     hasPendingJump: model.pendingPromptJumpTurnID != nil
                 ) {
-                    // Just after a send the tail springs with the new bubble; otherwise it jumps.
-                    if model.sendIsLanding, ChatSendMotion.scrollGlides(reduceMotion: reduceMotion) {
+                    // Just after a send or arrival the tail springs with the new row; otherwise it jumps.
+                    if (model.sendIsLanding || model.arrivalIsLanding), ChatSendMotion.scrollGlides(reduceMotion: reduceMotion) {
                         scrollPosition.glideToLatest()
                     } else {
                         scrollPosition.jumpToLatest()
@@ -2111,8 +2447,14 @@ struct ChatView: View {
                 if atBottom != bottom { atBottom = bottom }
             }, onScrollInput: {
                 // A Mac wheel or trackpad: none of the flags above (see `onScrollInput`).
+                if followingLatest { followingLatest = false }
                 handleReaderScrollInput()
             }, onScrollInputEnded: {
+                followingLatest = promptTops.jumpCoordinator.allowsDecelerationTailReengage(
+                    isAtBottom: scrollPosition.isAtBottom,
+                    finding: findRequest != nil,
+                    hasPendingJump: model.pendingPromptJumpTurnID != nil
+                )
                 handleReaderTakeoverSettled(proxy)
             })
             .allowsHitTesting(false)
@@ -2144,10 +2486,6 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var sessionFooter: some View {
-        if !model.currentPlan.isEmpty { planCard(model.currentPlan) }
-        if !model.subagents.isEmpty { subagentsCard(model.subagents) }
-        if !model.reviews.isEmpty { reviewsCard(model.reviews) }
-        if !model.ciChecks.isEmpty { ciChecksCard(model.ciChecks) }
         if live, model.failure == nil {
             if let compacting = model.compacting {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -2184,11 +2522,21 @@ struct ChatView: View {
         !wakePhase.isAwake && model.rows.isEmpty && model.unsupported
     }
 
-    /// Suppresses the tail working dots when the final row is already a live work row
-    /// showing the active step, so a running step shows once, not twice.
+    /// Suppresses the tail working dots when the final row (ignoring trailing sent-only agent
+    /// rows) is already a live work row showing the active step, so a running step shows once.
     private var hidesWorkingFooter: Bool {
+        let trailingRow = model.rows.last { row in
+            switch row {
+            case .agentSent:
+                return false
+            case .agentGroup(let group):
+                return !group.isSentOnly
+            default:
+                return true
+            }
+        }
         let lastWork: TranscriptWork?
-        if case .item(.work(let work)) = model.rows.last {
+        if case .item(.work(let work)) = trailingRow {
             lastWork = work
         } else {
             lastWork = nil
@@ -2413,9 +2761,72 @@ struct ChatView: View {
                 )
             }
         }
+        var rowGitmootMessages: [String: GitmootMessage] = [:]
+        var rowGitmootLoading: Set<String> = []
+        var rowGitmootErrors: [String: String] = [:]
+        let rowAgentMessageIDs: [String] = {
+            switch row {
+            case .agentMessages(let group):
+                return group.exchanges.flatMap { $0.messages.map(\.id) + $0.answers.map(\.id) }
+            case .agentSent(let group):
+                return group.items.map(\.id)
+            case .agentQuiet(let group):
+                return group.items.map(\.message.id)
+            case .agentGroup(let group):
+                return group.rows.flatMap { part -> [String] in
+                    switch part {
+                    case .messages(let m): return m.exchanges.flatMap { $0.messages.map(\.id) + $0.answers.map(\.id) }
+                    case .sent(let s): return s.items.map(\.id)
+                    case .quiet(let q): return q.items.map(\.message.id)
+                    }
+                }
+            default:
+                return []
+            }
+        }()
+        if case .agentQuiet(let group) = row {
+            for item in group.items where expanded.contains(item.openKey) {
+                keys.insert(item.openKey)
+            }
+        } else if case .agentGroup(let group) = row {
+            for key in group.openKeys where expanded.contains(key) {
+                keys.insert(key)
+            }
+        }
+        for id in rowAgentMessageIDs where !id.isEmpty {
+            let msgKey = "msg:\(id)"
+            if expanded.contains(msgKey) { keys.insert(msgKey) }
+            if let loaded = model.gitmootMessage(for: id) { rowGitmootMessages[id] = loaded }
+            if model.loadingGitmootMessageIDs.contains(id) { rowGitmootLoading.insert(id) }
+            if let err = model.gitmootMessageErrors[id] { rowGitmootErrors[id] = err }
+        }
+        if case .agentMessages(let group) = row {
+            for exchange in group.exchanges {
+                for msg in exchange.messages where msg.id.isEmpty {
+                    let msgKey = "msg:\(msg.text ?? "")"
+                    if expanded.contains(msgKey) { keys.insert(msgKey) }
+                }
+            }
+        } else if case .agentGroup(let group) = row {
+            for part in group.rows {
+                if case .messages(let m) = part {
+                    for exchange in m.exchanges {
+                        for msg in exchange.messages where msg.id.isEmpty {
+                            let msgKey = "msg:\(msg.text ?? "")"
+                            if expanded.contains(msgKey) { keys.insert(msgKey) }
+                        }
+                    }
+                }
+            }
+        }
         return ChatRowView(
             row: row, viewer: viewer, client: client, live: live, showDetails: rowShowDetails,
             working: rowWorking,
+            agentName: resolvedAgentName,
+            canLoadGitmootMessages: !viewer.isGuest && model.gitmootMessageShowSupported == true,
+            gitmootMessages: rowGitmootMessages,
+            gitmootLoading: rowGitmootLoading,
+            gitmootErrors: rowGitmootErrors,
             expanded: keys, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
             problem: askID != nil && model.answerProblem?.askID == askID ? model.answerProblem : nil,
@@ -2427,6 +2838,8 @@ struct ChatView: View {
             hits: hits, query: hits.isEmpty ? "" : searchKey.query,
             selectedHitID: hits.isEmpty ? nil : selectedSearchHit,
             highlighted: highlightedRowID == row.id,
+            arrivalOrder: model.arrivalOrder(for: row.id),
+            arrivedPartOrders: model.arrivedPartOrders(for: row.id),
             actions: actions)
     }
 
@@ -2435,7 +2848,56 @@ struct ChatView: View {
             toggle: { key in
                 withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle(key) }
             },
+            toggleAgentMessage: { key, opening, loadID in
+                if let loadID {
+                    holdChatForBubbleResize(opening: true, settle: false)
+                    expanded.insert(key)
+                    let anim = ChatBubbleMotion.height(opening: true, reduceMotion: reduceMotion)
+                    Task {
+                        let loaded = await model.loadGitmootMessage(
+                            id: loadID,
+                            client: client,
+                            isGuest: viewer.isGuest,
+                            automatic: false,
+                            animation: anim
+                        )
+                        if loaded {
+                            holdChatForBubbleResize(opening: true, settle: true)
+                        } else {
+                            expanded.remove(key)
+                            settleChatAfterBubbleResize(opening: true)
+                        }
+                    }
+                } else {
+                    holdChatForBubbleResize(opening: opening, settle: true)
+                    withAnimation(ChatBubbleMotion.height(opening: opening, reduceMotion: reduceMotion)) {
+                        if opening { expanded.insert(key) } else { expanded.remove(key) }
+                    }
+                }
+            },
+            toggleQuiet: { group in
+                let opening = !group.isOpen(in: expanded)
+                holdChatForBubbleResize(opening: opening, settle: true)
+                withAnimation(ChatBubbleMotion.height(opening: opening, reduceMotion: reduceMotion)) {
+                    group.toggleOpen(in: &expanded)
+                }
+            },
+            toggleAgentGroup: { group in
+                let opening = !group.isOpen(in: expanded)
+                holdChatForBubbleResize(opening: opening, settle: true)
+                withAnimation(ChatBubbleMotion.height(opening: opening, reduceMotion: reduceMotion)) {
+                    group.toggleOpen(in: &expanded)
+                }
+            },
+            readingTop: topInset,
+            readTextMoved: { shift in
+                guard !followingLatest, !userScrolling else { return }
+                scrollPosition.adjustOffset(by: CGFloat(shift))
+            },
             openNote: { note, tsMs in model.presentation.sheet = .note(note, tsMs: tsMs) },
+            loadGitmootMessage: { id, automatic in
+                Task { await model.loadGitmootMessage(id: id, client: client, isGuest: viewer.isGuest, automatic: automatic) }
+            },
             openQuestion: { id in model.presentation.sheet = .question(id: id) },
             answer: { id, option in Task { await model.answer(client: client, askID: id, option: option) } },
             dismissAsk: { id in Task { await model.dismissAsk(client: client, askID: id) } },
@@ -2518,6 +2980,11 @@ struct ChatView: View {
     /// path (`ChatPromptTops.readerInput`, #1242). Never pages by itself: a top-sentinel check a
     /// cancelled jump deferred runs once the takeover settles (`handleReaderTakeoverSettled`).
     private func handleReaderScrollInput() {
+        scrollPosition.stopGlide()
+        foldScrollHold.readerScrolled()
+        bubbleResizeSettleTask?.cancel()
+        bubbleResizeSettleTask = nil
+        bubbleResizeGeneration &+= 1
         formReveal.pending = false
         model.clearPendingPromptJump()
         retirePromptNavigationForReaderInput()
@@ -2965,7 +3432,7 @@ struct ChatView: View {
         Task {
             try? await Task.sleep(nanoseconds: 30_000_000)
             guard promptTops.navigation == navigation else { return }
-            proxy.scrollTo(anchor, anchor: .top)
+            proxy.scrollTo(drawnID(of: anchor), anchor: .top)
             promptTops.jumpCoordinator.anchorRestoreSettled(generation: navigation)
             if promptTops.hasPendingOlder(for: navigation) {
                 // Give layout a beat to re-measure top-sentinel visibility after the scroll before
@@ -2986,6 +3453,18 @@ struct ChatView: View {
                 loadOlder(proxy, retry: true)
             }
         }
+    }
+
+    /// What a row is drawn as now: itself, or once messages loaded above it joined it, its part
+    /// of the open group, or the closed line.
+    private func drawnID(of rowID: String) -> String {
+        guard let index = model.rowIndex[rowID], model.rows[index].id != rowID else { return rowID }
+        let row = model.rows[index]
+        if case .agentGroup(let group) = row, group.isOpen(in: expanded),
+           let part = group.rows.first(where: { $0.rowIDs.contains { "item:" + $0 == rowID } }) {
+            return "part:" + part.id
+        }
+        return row.id
     }
 
     /// The reader reached the top: the next window of rows already loaded, else the next
@@ -3147,6 +3626,63 @@ struct ChatView: View {
 
     private func toggle(_ key: String) {
         if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
+    }
+
+    private func syncOpenGroups() {
+        guard !expanded.isEmpty else { return }
+        var next = expanded
+        for row in model.rows {
+            if case .agentGroup(let group) = row {
+                group.syncOpenKeys(in: &next)
+            }
+        }
+        if next != expanded { expanded = next }
+    }
+
+    /// Holds the chat still while an agent message bubble or fold opens or closes so its top edge
+    /// stays where the reader is (with motion and with Reduce Motion). Once the resize settles,
+    /// closing at the chat's end resumes following its end, whatever came in meanwhile.
+    private func holdChatForBubbleResize(opening: Bool, settle: Bool) {
+        scrollPosition.stopGlide()
+        foldScrollHold.begin(followingEnd: followingLatest)
+        if followingLatest { followingLatest = false }
+        bubbleResizeSettleTask?.cancel()
+        bubbleResizeSettleTask = nil
+        bubbleResizeGeneration &+= 1
+        guard settle else { return }
+        let generation = bubbleResizeGeneration
+        let animated = ChatBubbleMotion.allowed && !reduceMotion
+        let delaySeconds = animated
+            ? (opening ? ChatBubbleMotion.unfoldDuration : ChatBubbleMotion.foldDuration) + 0.03
+            : 0.03
+        bubbleResizeSettleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            guard !Task.isCancelled, bubbleResizeGeneration == generation else { return }
+            bubbleResizeSettleTask = nil
+            settleChatAfterBubbleResize(opening: opening)
+        }
+    }
+
+    private func settleChatAfterBubbleResize(opening: Bool) {
+        guard !userScrolling else { return }
+        let canFollow = promptTops.jumpCoordinator.allowsDecelerationTailReengage(
+            isAtBottom: true,
+            finding: findRequest != nil,
+            hasPendingJump: model.pendingPromptJumpTurnID != nil
+        )
+        let distance = Double(scrollPosition.distanceFromBottom ?? .greatestFiniteMagnitude)
+        let shouldFollow = canFollow && foldScrollHold.finish(
+            opening: opening,
+            isAtBottom: scrollPosition.isAtBottom,
+            distanceFromBottom: distance,
+            slack: Double(48 * textScale)
+        )
+        followingLatest = shouldFollow
+        if shouldFollow {
+            scrollPosition.jumpToLatest()
+        }
+        let bottom = scrollPosition.isAtBottom
+        if atBottom != bottom { atBottom = bottom }
     }
 
     private func togglePlan() {
@@ -3353,6 +3889,146 @@ struct ChatView: View {
 
     private func toggleCard(_ key: String) {
         withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle(key) }
+    }
+
+    // MARK: - Status line and board panel (design S1)
+
+    private func statusOverlay(_ status: ChatStatusLine) -> some View {
+        VStack(spacing: DesignTokens.Space.stackSmall) {
+            if statusBoardOpen {
+                statusBoardPanel
+                    .transition(ChatBoardMotion.boardTransition(reduceMotion: reduceMotion))
+            }
+            statusLineBar(status)
+        }
+        .padding(.horizontal, DesignTokens.Space.stackLarge)
+        .conversationColumn(cap: ChatStyle.columnWidth)
+        .background {
+            if statusBoardOpen {
+                Button("") {
+                    withAnimation(ChatBoardMotion.toggle(opening: false, reduceMotion: reduceMotion)) {
+                        statusBoardOpen = false
+                    }
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var statusBoardMaxHeight: CGFloat {
+        let half = chatHeight > 0 ? (chatHeight - composerCover - statusLineHeight - 24) * 0.5 : 320
+        return max(180, min(460, half))
+    }
+
+    private var statusBoardPanel: some View {
+        let hasPlan = !model.currentPlan.isEmpty
+        let hasReviews = !model.reviews.isEmpty
+        let hasChecks = !model.ciChecks.isEmpty
+        let hasAgents = !model.subagents.isEmpty
+        let agentsFromBottom = 0
+        let checksFromBottom = hasAgents ? 1 : 0
+        let reviewsFromBottom = checksFromBottom + (hasChecks ? 1 : 0)
+        let planFromBottom = reviewsFromBottom + (hasReviews ? 1 : 0)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
+                if hasPlan {
+                    planCard(model.currentPlan)
+                        .modifier(ChatBoardCardEntrance(fromBottom: planFromBottom))
+                }
+                if hasReviews {
+                    reviewsCard(model.reviews)
+                        .modifier(ChatBoardCardEntrance(fromBottom: reviewsFromBottom))
+                }
+                if hasChecks {
+                    ciChecksCard(model.ciChecks)
+                        .modifier(ChatBoardCardEntrance(fromBottom: checksFromBottom))
+                }
+                if hasAgents {
+                    subagentsCard(model.subagents)
+                        .modifier(ChatBoardCardEntrance(fromBottom: agentsFromBottom))
+                }
+            }
+            .padding(DesignTokens.Space.stackLarge)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: statusBoardMaxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .fill(Palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("What the agent is doing")
+        .accessibilityIdentifier("chat-status-board")
+    }
+
+    private func statusDot(for dot: ChatStatusDot) -> StatusDot.Status {
+        switch dot {
+        case .working: return .working
+        case .waiting: return .waiting
+        case .done: return .done
+        case .idle: return .idle
+        }
+    }
+
+    private func statusLineBar(_ status: ChatStatusLine) -> some View {
+        let spoken = status.count.isEmpty ? status.text : "\(status.text), \(status.count)"
+        return Button {
+            let opening = !statusBoardOpen
+            withAnimation(ChatBoardMotion.toggle(opening: opening, reduceMotion: reduceMotion)) {
+                statusBoardOpen = opening
+            }
+        } label: {
+            HStack(spacing: DesignTokens.Space.stackMedium) {
+                StatusDot(statusDot(for: status.dot), pulsing: status.dot == .working)
+                    .accessibilityHidden(true)
+                Text(status.text)
+                    .font(Typography.app(14 * textScale, .medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !status.count.isEmpty {
+                    Text(status.count)
+                        .font(Typography.app(13 * textScale))
+                        .foregroundStyle(Palette.textDim)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.textFaint)
+                    .rotationEffect(.degrees(statusBoardOpen ? 180 : 0))
+                    .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: statusBoardOpen)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, DesignTokens.Space.stackLarge)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(ground)
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Palette.hairlineQuiet)
+                    .frame(height: DesignTokens.Size.hairline)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            let next = max(44, height)
+            if statusLineHeight != next { statusLineHeight = next }
+        }
+        .accessibilityLabel(spoken)
+        .accessibilityValue(statusBoardOpen ? "Expanded" : "Collapsed")
+        .accessibilityHint(statusBoardOpen ? "Hides to-do, reviews, checks and helpers" : "Shows to-do, reviews, checks and helpers")
+        .accessibilityIdentifier("chat-status-line")
     }
 }
 
@@ -4226,6 +4902,7 @@ extension ChatView: Equatable {
                 && lhs.agentStatus == rhs.agentStatus
                 && lhs.wakePhase == rhs.wakePhase
                 && lhs.agentKind == rhs.agentKind
+                && lhs.agentName == rhs.agentName
                 && lhs.ground == rhs.ground
                 && lhs.findRequest == rhs.findRequest
                 && lhs.reportsSeenReplies == rhs.reportsSeenReplies
@@ -4240,7 +4917,15 @@ extension ChatView: Equatable {
 /// the row as its inputs; they never draw, so rows are compared without them.
 private struct ChatRowActions {
     let toggle: (String) -> Void
+    let toggleAgentMessage: (_ key: String, _ opening: Bool, _ loadID: String?) -> Void
+    let toggleQuiet: (AgentQuietRow) -> Void
+    let toggleAgentGroup: (AgentGroupRow) -> Void
+    /// The chat's own y under its floating header, where the text being read begins.
+    let readingTop: CGFloat
+    /// Something joined an open group above the text being read and moved it by this much.
+    let readTextMoved: (_ shift: Double) -> Void
     let openNote: (TranscriptNote, UInt64) -> Void
+    let loadGitmootMessage: (_ id: String, _ automatic: Bool) -> Void
     let openQuestion: (String) -> Void
     let answer: (_ askID: String, _ option: String) -> Void
     /// Dismiss the pending ask (`agent.dismiss_ask`).
@@ -4281,7 +4966,15 @@ private struct ChatRowView: View, Equatable {
     let showDetails: Bool
     /// The page's working snapshot — populated ONLY on a live `.work` row in simple view.
     let working: TranscriptWorking?
-    /// This row's open thought, step list and step details (`w:`, `t:`, `s:`, `d:` keys).
+    /// This agent's own name (for `<agent> replied` / `<agent> to <role>` headers).
+    let agentName: String
+    /// Owner on a server advertising `gitmoot_message_show`; false for guests and older servers.
+    let canLoadGitmootMessages: Bool
+    /// Loaded full Gitmoot messages referenced by this row.
+    let gitmootMessages: [String: GitmootMessage]
+    let gitmootLoading: Set<String>
+    let gitmootErrors: [String: String]
+    /// This row's open thought, step list, step details, quiet fold and unfolded message keys.
     let expanded: Set<String>
     /// The prompt is one this device sent ("In transcript").
     let recorded: Bool
@@ -4306,6 +4999,11 @@ private struct ChatRowView: View, Equatable {
     let query: String
     let selectedHitID: String?
     let highlighted: Bool
+    /// Stagger index when this row just arrived while the chat is open; nil for initial/older/redrawn rows.
+    /// Intentionally omitted from `==` so clearing it after arrival does not re-render settled rows.
+    let arrivalOrder: Int?
+    /// Stagger orders for newly arrived parts inside a row that already stood (omitted from `==`).
+    let arrivedPartOrders: [String: Int]
     let actions: ChatRowActions
 
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -4322,6 +5020,11 @@ private struct ChatRowView: View, Equatable {
             && lhs.live == rhs.live
             && lhs.showDetails == rhs.showDetails
             && lhs.working == rhs.working
+            && lhs.agentName == rhs.agentName
+            && lhs.canLoadGitmootMessages == rhs.canLoadGitmootMessages
+            && lhs.gitmootMessages == rhs.gitmootMessages
+            && lhs.gitmootLoading == rhs.gitmootLoading
+            && lhs.gitmootErrors == rhs.gitmootErrors
             && lhs.expanded == rhs.expanded
             && lhs.recorded == rhs.recorded
             && lhs.answering == rhs.answering
@@ -4378,6 +5081,14 @@ private struct ChatRowView: View, Equatable {
             promptBubble(prompt)
         case .item(let item):
             itemView(item)
+        case .agentMessages(let group):
+            agentMessagesView(group)
+        case .agentSent(let group):
+            agentSentView(group)
+        case .agentQuiet(let group):
+            agentQuietView(group)
+        case .agentGroup(let group):
+            agentGroupView(group)
         case .outgoing(let message):
             outgoingBubble(message)
         case .mark(let suggestionID, let title):
@@ -4425,6 +5136,7 @@ private struct ChatRowView: View, Equatable {
                     .accessibilityIdentifier("chat-listen")
                 }
             }
+            .modifier(ChatArrivalModifier(order: arrivalOrder, kind: .answer))
             .stableContextMenu { messageMenu(text, markdown: true, offersMarkdown: true, replyID: replyID) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-reply")
@@ -4885,11 +5597,12 @@ private struct ChatRowView: View, Equatable {
         return running ? "\(label), running" : label
     }
 
+    @ViewBuilder
     private func noteCard(_ note: TranscriptNote, tsMs: UInt64) -> some View {
-        Button { actions.openNote(note, tsMs) } label: {
-            if note.source == .gitmoot {
-                gitmootNoteCardBody(note, tsMs: tsMs)
-            } else {
+        if note.source == .asyncResult {
+            jobLine(note, tsMs: tsMs)
+        } else {
+            Button { actions.openNote(note, tsMs) } label: {
                 HStack(spacing: 10) {
                     Image(systemName: ChatNoteStyle.icon(note.source))
                         .font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.textDim)
@@ -4910,76 +5623,579 @@ private struct ChatRowView: View, Equatable {
                 .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
                 .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ChatNoteStyle.accessibilityLabel(note))
+            .accessibilityHint("Opens the full message")
+            .accessibilityIdentifier("chat-note")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(ChatNoteStyle.accessibilityLabel(note))
-        .accessibilityHint("Opens the full message")
-        .accessibilityIdentifier("chat-note")
     }
 
-    private func gitmootNoteCardBody(_ note: TranscriptNote, tsMs: UInt64) -> some View {
-        let parsed = GitmootNoteParser.parse(note)
-        let sender = parsed.senderLabel(fallbackTitle: note.title)
-        let meta = ChatNoteStyle.gitmootMeta(note, parsed: parsed, tsMs: tsMs)
-        return HStack(spacing: DesignTokens.Space.stackLarge) {
-            Image(systemName: "envelope")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Palette.textDim)
-                .frame(width: 30, height: 30)
-                .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.Radius.tile)
-                        .strokeBorder(Palette.hairlineQuiet, lineWidth: DesignTokens.Size.hairline)
-                )
-            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                HStack(spacing: DesignTokens.Space.stackSmall) {
-                    Text(sender)
-                        .font(Typography.app(13.5 * textScale, .semibold))
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    if !meta.isEmpty {
-                        Text(meta)
-                            .font(Typography.machine(11.5 * textScale))
-                            .foregroundStyle(Palette.textFaint)
-                            .lineLimit(1)
+    /// A finished background job: one quiet neutral line; a press opens its command and output.
+    private func jobLine(_ note: TranscriptNote, tsMs: UInt64) -> some View {
+        let words = AgentMessages.jobWords(for: note)
+        let time = ChatNoteStyle.shortTime(tsMs)
+        let spoken = time.map { "\(words.text), \($0)" } ?? words.text
+        return Button { actions.openNote(note, tsMs) } label: {
+            HStack(spacing: DesignTokens.Space.stackSmall) {
+                switch words.state {
+                case .finished:
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .accessibilityHidden(true)
+                case .failed:
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .accessibilityHidden(true)
+                case .ended:
+                    Image(systemName: "minus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .accessibilityHidden(true)
+                }
+                Text(words.text)
+                    .font(Typography.app(14 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let time {
+                    Text(time)
+                        .font(Typography.app(14 * textScale))
+                        .foregroundStyle(Palette.textDim)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // The press keeps its 44 points; the line itself stands as close as the ones around it.
+        .padding(.vertical, -6)
+        .accessibilityLabel(spoken)
+        .accessibilityHint("Opens the background job output")
+        .accessibilityIdentifier("chat-job")
+    }
+
+    // MARK: - Agent message bubbles (design A1)
+
+    private func resolvedSender(raw: String, messageID: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if !messageID.isEmpty,
+           let loadedFrom = gitmootMessages[messageID]?.from.trimmingCharacters(in: .whitespacesAndNewlines),
+           !loadedFrom.isEmpty {
+            return loadedFrom
+        }
+        return ""
+    }
+
+    private func identifiedMessages(
+        _ messages: [AgentIncomingMessage],
+        noteID: String
+    ) -> [(id: String, index: Int, message: AgentIncomingMessage)] {
+        var seen: [String: Int] = [:]
+        return messages.enumerated().map { index, message in
+            let base = message.id.isEmpty ? "\(noteID):m:\(index)" : message.id
+            let count = seen[base, default: 0]
+            seen[base] = count + 1
+            let uniqueID = count == 0 ? base : "\(base)#\(count)"
+            return (id: uniqueID, index: index, message: message)
+        }
+    }
+
+    private func agentGroupView(_ group: AgentGroupRow) -> some View {
+        let isOpen = group.isOpen(in: expanded)
+        let words = AgentMessages.groupWords(for: group, own: agentName) { message in
+            let senderRaw = resolvedSender(raw: message.from, messageID: message.id)
+            return AgentMessages.shownName(senderRaw)
+        }
+        let faces = Array(words.faces.prefix(3))
+        let spokenWords = words.count.isEmpty ? words.who : "\(words.count) \(words.who)"
+        let stateWord = isOpen ? "expanded" : "collapsed"
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            Button { actions.toggleAgentGroup(group) } label: {
+                HStack(spacing: DesignTokens.Space.stackMedium) {
+                    if !faces.isEmpty {
+                        HStack(spacing: -6) {
+                            ForEach(Array(faces.enumerated()), id: \.offset) { _, name in
+                                AgentAvatarView(agentMessageSender: name, size: 22)
+                                    .overlay(Circle().stroke(Palette.groundMachine, lineWidth: 2))
+                            }
+                        }
+                        .accessibilityHidden(true)
+                    }
+                    HStack(spacing: DesignTokens.Space.stackSmall) {
+                        if !words.count.isEmpty {
+                            Text(words.count)
+                                .font(Typography.app(14 * textScale, .semibold))
+                                .foregroundStyle(Palette.text)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(1)
+                        }
+                        Text(words.who)
+                            .font(Typography.app(14 * textScale))
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(words.count.isEmpty ? 2 : 1)
                             .truncationMode(.tail)
                     }
-                }
-                if !parsed.cardExcerpt.isEmpty {
-                    Text(parsed.cardExcerpt)
-                        .font(Typography.app(13.5 * textScale))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Palette.textDim)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .rotationEffect(.degrees(isOpen ? 180 : 0))
+                        .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: isOpen)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(spokenWords), \(stateWord)")
+            .accessibilityHint(isOpen ? "Hides agent messages" : "Shows agent messages")
+            .accessibilityIdentifier("chat-agent-group-toggle")
+
+            if isOpen {
+                let spacing = DesignTokens.Space.stackMedium, readingTop = Double(actions.readingTop)
+                VStack(alignment: .leading, spacing: spacing) {
+                    ForEach(group.rows) { part in
+                        Group {
+                            switch part {
+                            case .messages(let row):
+                                agentMessagesView(row, inGroup: true)
+                            case .sent(let row):
+                                agentSentView(row, inGroup: true)
+                            case .quiet(let row):
+                                agentQuietLinesView(row)
+                            }
+                        }
+                        .modifier(AgentFoldPlaceModifier(place: { proxy in
+                            let frame = proxy.frame(in: .named("chat-scroll"))
+                            return .part(topInGroup: Double(proxy.frame(in: .named("agent-group")).minY),
+                                         minY: Double(frame.minY), maxY: Double(frame.maxY),
+                                         spacing: Double(spacing), readingTop: readingTop)
+                        }, moved: holdReadText))
+                        .id("part:" + part.id)
+                    }
+                }
+                .coordinateSpace(name: "agent-group")
+                .clipped()
+                .modifier(ChatBubbleFadeModifier(shownFull: isOpen))
+                .modifier(AgentFoldPlaceModifier(place: { proxy in
+                    .group(height: Double(proxy.size.height),
+                           maxY: Double(proxy.frame(in: .named("chat-scroll")).maxY), readingTop: readingTop)
+                }, moved: holdReadText))
+            }
+        }
+        .modifier(ChatArrivalModifier(order: arrivalOrder, kind: .message))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-agent-group")
+    }
+
+    private func holdReadText(_ shift: Double) {
+        if shift != 0 { actions.readTextMoved(shift) }
+    }
+
+    private func agentQuietLinesView(_ group: AgentQuietRow) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            ForEach(group.items) { item in
+                let senderRaw = resolvedSender(raw: item.message.from, messageID: item.message.id)
+                let displayFrom = AgentMessages.shownName(senderRaw)
+                HStack(alignment: .bottom, spacing: DesignTokens.Space.stackMedium) {
+                    AgentAvatarView(agentMessageSender: displayFrom, size: 20)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        agentSenderHeader(from: displayFrom, tsMs: item.tsMs, note: item.note)
+                        agentBubble(
+                            id: item.message.id,
+                            from: senderRaw,
+                            text: item.message.text,
+                            truncated: item.message.truncated,
+                            isOwn: false,
+                            isQuiet: true,
+                            isLastInStack: true
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func agentMessagesView(_ group: AgentMessagesRow, inGroup: Bool = false) -> some View {
+        let rowArrivalOrder = inGroup ? nil : arrivalOrder
+        var lineIndex = 0
+        var seenBubbles: [String: Int] = [:]
+        var seenAnswers: [String: Int] = [:]
+        let indexedExchanges: [(
+            index: Int,
+            lineBase: Int,
+            exchange: AgentMessageExchange,
+            bubbleKeys: [String],
+            answerKeys: [String]
+        )] = group.exchanges.enumerated().map { idx, exchange in
+            let base = lineIndex
+            lineIndex += 1 + exchange.answers.count
+            let bKeys = exchange.messages.map { msg -> String in
+                let raw = AgentMessages.bubblePartKey(noteID: group.id, message: msg)
+                let occ = seenBubbles[raw, default: 0]
+                seenBubbles[raw] = occ + 1
+                return AgentMessages.bubblePartKey(noteID: group.id, message: msg, occurrence: occ)
+            }
+            let aKeys = exchange.answers.map { ans -> String in
+                let raw = AgentMessages.answerPartKey(noteID: group.id, answerID: ans.id)
+                let occ = seenAnswers[raw, default: 0]
+                seenAnswers[raw] = occ + 1
+                return AgentMessages.answerPartKey(noteID: group.id, answerID: ans.id, occurrence: occ)
+            }
+            return (idx, base, exchange, bKeys, aKeys)
+        }
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            ForEach(indexedExchanges, id: \.exchange.id) { entry in
+                let exchange = entry.exchange
+                let isGoesOn = entry.index == 0 && group.goesOn
+                let senderRaw = resolvedSender(raw: exchange.from, messageID: exchange.messages.first?.id ?? "")
+                let displayFrom = AgentMessages.shownName(senderRaw)
+                let bubbles = identifiedMessages(exchange.messages, noteID: group.id)
+                // If the whole row just arrived, animate the line as one piece. If the row already
+                // stood, only animate a line when every bubble in it is new; a bubble that moved to
+                // its own line because an earlier message was answered stays still.
+                let allBubblesNew = rowArrivalOrder == nil
+                    && !entry.bubbleKeys.isEmpty
+                    && entry.bubbleKeys.allSatisfy { arrivedPartOrders[$0] != nil }
+                let lineOrder: Int? = rowArrivalOrder.map { $0 + entry.lineBase }
+                    ?? (allBubblesNew ? entry.bubbleKeys.compactMap { arrivedPartOrders[$0] }.min() : nil)
+                HStack(alignment: .bottom, spacing: DesignTokens.Space.stackMedium) {
+                    if isGoesOn {
+                        Color.clear
+                            .frame(width: 30, height: 30)
+                            .accessibilityHidden(true)
+                    } else {
+                        AgentAvatarView(agentMessageSender: displayFrom, size: 30)
+                            .accessibilityHidden(true)
+                            .modifier(ChatArrivalModifier(order: lineOrder, kind: .avatar))
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !isGoesOn {
+                            agentSenderHeader(from: displayFrom, tsMs: group.tsMs, note: group.note)
+                        }
+                        ForEach(bubbles, id: \.id) { item in
+                            let msgFrom = resolvedSender(raw: item.message.from, messageID: item.message.id)
+                            let bubbleOrder: Int? = lineOrder == nil && item.index < entry.bubbleKeys.count
+                                ? arrivedPartOrders[entry.bubbleKeys[item.index]]
+                                : nil
+                            agentBubble(
+                                id: item.message.id,
+                                from: msgFrom,
+                                text: item.message.text,
+                                truncated: item.message.truncated,
+                                isOwn: false,
+                                isQuiet: false,
+                                isLastInStack: item.index == exchange.messages.count - 1,
+                                voiceOverSender: isGoesOn ? displayFrom : nil
+                            )
+                            .modifier(ChatArrivalModifier(order: bubbleOrder, kind: .message))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(ChatArrivalModifier(order: lineOrder, kind: .message))
+                }
+                ForEach(Array(exchange.answers.enumerated()), id: \.element.id) { ansIndex, answer in
+                    let answerOrder: Int? = rowArrivalOrder.map { $0 + entry.lineBase + 1 + ansIndex }
+                        ?? (ansIndex < entry.answerKeys.count ? arrivedPartOrders[entry.answerKeys[ansIndex]] : nil)
+                    agentSentItemView(
+                        answer,
+                        under: true,
+                        arrivalOrder: answerOrder
+                    )
+                }
+            }
+        }
+        .padding(.top, group.goesOn ? -6 : 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-agent-messages")
+    }
+
+    private func agentSentView(_ group: AgentSentRow, inGroup: Bool = false) -> some View {
+        let rowArrivalOrder = inGroup ? nil : arrivalOrder
+        var seen: [String: Int] = [:]
+        let keyedItems: [(index: Int, key: String, item: AgentSentMessageItem)] = group.items.enumerated().map { idx, item in
+            let raw = AgentMessages.sentPartKey(rowID: group.id, itemID: item.id)
+            let occ = seen[raw, default: 0]
+            seen[raw] = occ + 1
+            return (idx, AgentMessages.sentPartKey(rowID: group.id, itemID: item.id, occurrence: occ), item)
+        }
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            ForEach(keyedItems, id: \.item.id) { entry in
+                let itemOrder = rowArrivalOrder.map { $0 + entry.index } ?? arrivedPartOrders[entry.key]
+                agentSentItemView(entry.item, under: false, arrivalOrder: itemOrder)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-agent-sent")
+    }
+
+    private func agentSentItemView(_ item: AgentSentMessageItem, under: Bool, arrivalOrder: Int? = nil) -> some View {
+        let header = under ? "\(agentName) replied" : "\(agentName) to \(item.to)"
+        let time = ChatNoteStyle.shortTime(item.tsMs)
+        return HStack(alignment: .bottom, spacing: DesignTokens.Space.stackMedium) {
+            AgentAvatarView(agentMessageSender: agentName, size: 22)
+                .accessibilityHidden(true)
+                .modifier(ChatArrivalModifier(order: arrivalOrder, kind: .avatar))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(header)
+                        .font(Typography.app(12 * textScale, .semibold))
+                        .foregroundStyle(Palette.textDim)
+                    if let time {
+                        Text(time)
+                            .font(Typography.app(12 * textScale))
+                            .foregroundStyle(Palette.textDim)
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 2)
+                agentBubble(
+                    id: item.id,
+                    from: agentName,
+                    text: item.text,
+                    truncated: item.textTruncated,
+                    isOwn: true,
+                    isQuiet: false,
+                    isLastInStack: true
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(ChatArrivalModifier(order: arrivalOrder, kind: .message))
+        }
+        .padding(.leading, under ? 38 : 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(under ? "chat-agent-reply" : "chat-agent-sent-item")
+    }
 
-            if parsed.messageCount > 1 {
-                Text("\(parsed.messageCount)")
-                    .font(Typography.machine(11 * textScale, .semibold))
-                    .foregroundStyle(Palette.text)
-                    .padding(.horizontal, 7)
-                    .frame(minWidth: 22, minHeight: 22)
-                    .background(Capsule().fill(Palette.surfaceRaised))
-                    .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
-                    .accessibilityLabel("\(parsed.messageCount) messages")
-                    .accessibilityIdentifier("chat-note-count")
+    private func agentQuietView(_ group: AgentQuietRow) -> some View {
+        let isOpen = group.isOpen(in: expanded)
+        let summary = AgentMessages.quietSummary(for: group.items) { item in
+            let senderRaw = resolvedSender(raw: item.message.from, messageID: item.message.id)
+            return AgentMessages.shownName(senderRaw)
+        }
+        let uniqueFaces: [String] = {
+            var seen = Set<String>()
+            var result: [String] = []
+            for item in group.items {
+                let senderRaw = resolvedSender(raw: item.message.from, messageID: item.message.id)
+                let name = AgentMessages.shownName(senderRaw)
+                if seen.insert(name).inserted {
+                    result.append(name)
+                    if result.count == 3 { break }
+                }
+            }
+            return result
+        }()
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+            Button { actions.toggleQuiet(group) } label: {
+                HStack(spacing: 7) {
+                    HStack(spacing: -6) {
+                        ForEach(uniqueFaces, id: \.self) { name in
+                            AgentAvatarView(agentMessageSender: name, size: 20)
+                                .overlay(Circle().stroke(Palette.groundMachine, lineWidth: 2))
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    Text(summary)
+                        .font(Typography.app(14 * textScale))
+                        .foregroundStyle(Palette.textDim)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Palette.textDim)
+                        .rotationEffect(.degrees(isOpen ? 180 : 0))
+                        .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: isOpen)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .contentShape(.interaction, TouchTarget(dy: 4))
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .accessibilityLabel(summary)
+            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            .accessibilityHint(isOpen ? "Hides quiet updates" : "Shows quiet updates")
+            .accessibilityIdentifier("chat-quiet-toggle")
+
+            if isOpen {
+                ForEach(group.items) { item in
+                    let senderRaw = resolvedSender(raw: item.message.from, messageID: item.message.id)
+                    let displayFrom = AgentMessages.shownName(senderRaw)
+                    HStack(alignment: .bottom, spacing: DesignTokens.Space.stackMedium) {
+                        AgentAvatarView(agentMessageSender: displayFrom, size: 20)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            agentSenderHeader(from: displayFrom, tsMs: item.tsMs, note: item.note)
+                            agentBubble(
+                                id: item.message.id,
+                                from: senderRaw,
+                                text: item.message.text,
+                                truncated: item.message.truncated,
+                                isOwn: false,
+                                isQuiet: true,
+                                isLastInStack: true
+                            )
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .modifier(ChatArrivalModifier(order: arrivalOrder, kind: .message))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-quiet")
+    }
+
+    private func agentSenderHeader(from: String, tsMs: UInt64, note: TranscriptNote) -> some View {
+        let time = ChatNoteStyle.shortTime(tsMs)
+        return Button { actions.openNote(note, tsMs) } label: {
+            HStack(spacing: 4) {
+                Text(from)
+                    .font(Typography.app(12 * textScale, .semibold))
+                    .foregroundStyle(Palette.textDim)
+                if let time {
+                    Text(time)
+                        .font(Typography.app(12 * textScale))
+                        .foregroundStyle(Palette.textDim)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(time.map { "\(from), \($0)" } ?? from)
+        .accessibilityHint("Opens the whole thread")
+        .accessibilityIdentifier("chat-agent-sender")
+    }
+
+    @ViewBuilder
+    private func agentBubble(
+        id: String,
+        from: String,
+        text: String?,
+        truncated: Bool,
+        isOwn: Bool,
+        isQuiet: Bool,
+        isLastInStack: Bool,
+        voiceOverSender: String? = nil
+    ) -> some View {
+        let key = "msg:\(id.isEmpty ? (text ?? "") : id)"
+        let isOpen = expanded.contains(key)
+        let isBusy = !id.isEmpty && gitmootLoading.contains(id)
+        let errorText = !id.isEmpty ? gitmootErrors[id] : nil
+        let rawWhole: String? = {
+            if !id.isEmpty, let loaded = gitmootMessages[id]?.message { return loaded }
+            if !truncated { return text }
+            return nil
+        }()
+        let full = rawWhole.map { AgentMessages.stripSenderPrefix($0, from: from) }
+        let previewSource = full ?? text.map { AgentMessages.stripSenderPrefix($0, from: from) } ?? ""
+        let said = AgentMessages.withoutMark(previewSource)
+        let short = AgentMessages.foldedText(said.text)
+        let cut = short.folded || full == nil
+        let shownFull = full != nil && (isOpen || !cut)
+        let showsToggle = cut && (full != nil || (canLoadGitmootMessages && !id.isEmpty))
+        let noteText: String? = {
+            if let errorText, !errorText.isEmpty { return errorText }
+            if short.text.isEmpty && said.mark == nil && !showsToggle && !isBusy {
+                return "This message cannot be shown here."
+            }
+            return nil
+        }()
+        let fontSize: CGFloat = (isQuiet ? 14 : 15) * textScale
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: DesignTokens.Radius.group,
+            bottomLeadingRadius: isLastInStack ? 5 : DesignTokens.Radius.group,
+            bottomTrailingRadius: DesignTokens.Radius.group,
+            topTrailingRadius: DesignTokens.Radius.group,
+            style: .continuous
+        )
+
+        let bubbleContent = VStack(alignment: .leading, spacing: 4) {
+            if let mark = said.mark {
+                Text(mark)
+                    .font(Typography.app(13 * textScale, .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-agent-mark")
             }
 
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Palette.textFaint)
+            VStack(alignment: .leading, spacing: shownFull ? 4 : 0) {
+                if full != nil, shownFull {
+                    if !said.text.isEmpty {
+                        ChatMarkdownView(markdown: said.text, tone: isQuiet ? .context : .bubble, parseImages: false)
+                            .textSelection(.enabled)
+                    }
+                } else if !short.text.isEmpty {
+                    Text(short.text)
+                        .font(Typography.app(fontSize))
+                        .foregroundStyle(isQuiet ? Palette.textDim : Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+
+                if showsToggle {
+                    let buttonTitle = isBusy ? "Loading…" : (isOpen && full != nil) ? "Show less" : short.text.isEmpty ? "Show message" : "Show more"
+                    Button {
+                        let opening = !(isOpen && full != nil)
+                        let loadID = (opening && full == nil && !id.isEmpty) ? id : nil
+                        actions.toggleAgentMessage(key, opening, loadID)
+                    } label: {
+                        Text(buttonTitle)
+                            .font(Typography.app(14 * textScale, .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(minHeight: shownFull ? 28 : 22, alignment: .leading)
+                            .contentShape(.interaction, TouchTarget(dx: 14, dy: shownFull ? 8 : 11))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                    .accessibilityValue(isOpen && full != nil ? "Expanded" : "Collapsed")
+                    .accessibilityIdentifier("chat-agent-more")
+                }
+            }
+            .modifier(ChatBubbleFadeModifier(shownFull: shownFull))
+
+            if let noteText {
+                Text(noteText)
+                    .font(Typography.app(14 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-agent-note")
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
-                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(maxWidth: sizeClass == .regular ? 560 : .infinity, alignment: .topLeading)
+        .background(shape.fill(isOwn || isQuiet ? Color.clear : Palette.surface))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .task(id: "\(id):\(canLoadGitmootMessages):\(isOpen)") {
+            guard canLoadGitmootMessages, !id.isEmpty, full == nil else { return }
+            if text == nil || isOpen {
+                actions.loadGitmootMessage(id, true)
+            }
+        }
+
+        if let voiceOverSender {
+            bubbleContent
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(voiceOverSender)
+        } else {
+            bubbleContent
+        }
     }
 
     static func chevron(open: Bool, color: Color) -> some View {
@@ -5296,7 +6512,7 @@ enum ChatNoteStyle {
     static func sourceName(_ source: TranscriptNoteSource) -> String {
         switch source {
         case .gitmoot: return "Gitmoot"
-        case .asyncResult: return "Async result"
+        case .asyncResult: return "Background job"
         case .advisor: return "Advisor"
         case .other: return "Agent"
         }
@@ -5321,23 +6537,6 @@ enum ChatNoteStyle {
         guard tsMs > 0 else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)
             .formatted(date: .omitted, time: .shortened)
-    }
-
-    /// Quiet row-1 metadata for the 8B Gitmoot card: `"→ to · kind · time"`.
-    static func gitmootMeta(_ note: TranscriptNote, parsed: ParsedGitmootNote, tsMs: UInt64) -> String {
-        var parts: [String] = []
-        if let to = parsed.to, !to.isEmpty {
-            parts.append("→ \(to)")
-        }
-        if let kind = parsed.kind, !kind.isEmpty {
-            parts.append(kind)
-        } else if parsed.messages.isEmpty, note.from != nil, !note.title.isEmpty {
-            parts.append(note.title)
-        }
-        if let time = shortTime(tsMs) {
-            parts.append(time)
-        }
-        return parts.joined(separator: " · ")
     }
 
     static func accessibilityLabel(_ note: TranscriptNote) -> String {
@@ -5400,22 +6599,42 @@ private struct ChatNoteSheet: View {
     let client: HerdrClient
     let viewer: ChatViewer
     @Environment(\.chatTextScale) private var textScale
+    @State private var contextExpanded: Bool
+
+    init(note: TranscriptNote, tsMs: UInt64, client: HerdrClient, viewer: ChatViewer) {
+        self.note = note
+        self.tsMs = tsMs
+        self.client = client
+        self.viewer = viewer
+        _contextExpanded = State(initialValue: note.source == .asyncResult)
+    }
 
     var body: some View {
         ChatContentSheet {
             if note.source == .gitmoot {
                 GitmootNoteSheetBody(note: note, tsMs: tsMs, client: client, viewer: viewer)
             } else {
+                let isJob = note.source == .asyncResult
+                let heading = isJob ? AgentMessages.jobWords(for: note).text : ChatNoteStyle.title(note)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(ChatNoteStyle.title(note))
+                    Text(heading)
                         .font(Typography.app(18 * textScale, .semibold))
                         .foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
                         .font(Typography.machine(10.5 * textScale, .semibold))
                         .foregroundStyle(Palette.textFaint)
-                    DisclosureGroup("Show context") {
-                        ChatMarkdownView(markdown: note.body).textSelection(.enabled)
+                    DisclosureGroup("Show context", isExpanded: $contextExpanded) {
+                        VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
+                            if isJob, !note.title.isEmpty {
+                                Text(note.title)
+                                    .font(Typography.app(14 * textScale))
+                                    .foregroundStyle(Palette.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
+                            ChatMarkdownView(markdown: note.body).textSelection(.enabled)
+                        }
                     }
                     .font(Typography.app(14 * textScale))
                 }
@@ -5551,9 +6770,20 @@ private struct GitmootNoteSheetBody: View {
 
             switch state {
             case .loaded(let msg):
-                ChatMarkdownView(markdown: msg.message)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("chat-note-message-\(slot.id)")
+                let said = AgentMessages.withoutMark(msg.message)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let mark = said.mark {
+                        Text(mark)
+                            .font(Typography.app(13 * textScale, .semibold))
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    if !said.text.isEmpty {
+                        ChatMarkdownView(markdown: said.text)
+                            .textSelection(.enabled)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat-note-message-\(slot.id)")
 
             case .loading:
                 VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
