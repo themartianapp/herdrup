@@ -374,6 +374,9 @@ final class JobTimelineTests: XCTestCase {
         XCTAssertEqual(stoppedJob[0].reports.map(\.id), ["p1", "p2"])
         XCTAssertFalse(stoppedJob[0].running)
         XCTAssertEqual(JobTimeline.since(for: stoppedJob[0]), "")
+
+        // Its last report is its end: a wait after it is for something else and stays.
+        XCTAssertEqual(items([still, ended, waitStep("w", at: 3)]).map(tag), ["job:p1", "work:w"])
     }
 
     func testReportAfterEndBeginsNewTimelineAndQuietTurnEndDoesNotCloseTimeline() {

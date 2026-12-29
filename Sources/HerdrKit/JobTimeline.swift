@@ -381,8 +381,11 @@ public enum JobTimeline {
                 for (place, report) in reports.enumerated() {
                     let line = JobTimelineReport(
                         id: place == 0 ? entry.id : "\(entry.id)/\(place)", tsMs: entry.tsMs, note: report.note)
+                    // A supervised process has no ending note of its own: its last report says it.
+                    let endMs = report.ended ? entry.tsMs : nil
                     if let job = open[report.label], job.command == report.command {
                         rows[job.row].reports.append(line)
+                        rows[job.row].endMs = endMs
                         open[report.label]?.ended = report.ended
                         continue
                     }
@@ -391,7 +394,8 @@ public enum JobTimeline {
                     begun[entry.id, default: []].append(rows.count)
                     open[report.label] = (row: rows.count, command: report.command, ended: report.ended)
                     rows.append(JobTimelineRow(
-                        id: line.id, name: start?.intent ?? report.label, reports: [line], startMs: start?.tsMs ?? 0))
+                        id: line.id, name: start?.intent ?? report.label, reports: [line], startMs: start?.tsMs ?? 0,
+                        endMs: endMs))
                 }
                 if !reports.isEmpty {
                     if begun[entry.id] == nil { held.insert(entry.id) }
