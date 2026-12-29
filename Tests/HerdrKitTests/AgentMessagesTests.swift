@@ -36,7 +36,7 @@ final class AgentMessagesTests: XCTestCase {
         )
     }
 
-    private func rowsOf(_ entries: [TranscriptEntry]) -> [AgentMessageOutput<TranscriptItem>] {
+    private func rowsOf(_ entries: [TranscriptEntry], folded: Bool = false) -> [AgentMessageOutput<TranscriptItem>] {
         let turns = TranscriptGrouping.turns(entries)
         var inputs: [AgentMessageInput<TranscriptItem>] = []
         for turn in turns {
@@ -51,7 +51,7 @@ final class AgentMessagesTests: XCTestCase {
                 }
             }
         }
-        return AgentMessages.rows(inputs)
+        return AgentMessages.rows(inputs, folded: folded)
     }
 
     // MARK: - Decoding messages_sent
@@ -401,22 +401,180 @@ final class AgentMessagesTests: XCTestCase {
         XCTAssertEqual(msgs[3].truncated, false)
     }
 
-    func testFoldedTextCutsAtWordBeyond220AndLeavesShorterWhole() {
+    func testFoldedTextCutsAtWordBeyond160AndLeavesShorterWhole() {
         let longText = String(repeating: "word ", count: 60)
         let folded = AgentMessages.foldedText(longText)
         XCTAssertTrue(folded.folded)
         XCTAssertTrue(folded.text.hasSuffix("word…"))
         XCTAssertLessThanOrEqual(folded.text.count, AgentMessages.foldAt + 1)
 
-        let barelyLong = String(repeating: "x", count: 220)
+        let barelyLong = String(repeating: "x", count: 160)
         let kept = AgentMessages.foldedText(barelyLong)
         XCTAssertFalse(kept.folded)
         XCTAssertEqual(kept.text, barelyLong)
 
-        let overLimit = String(repeating: "x", count: 221)
+        let overLimit = String(repeating: "x", count: 161)
         let cutHard = AgentMessages.foldedText(overLimit)
         XCTAssertTrue(cutHard.folded)
-        XCTAssertEqual(cutHard.text, String(repeating: "x", count: 180) + "…")
+        XCTAssertEqual(cutHard.text, String(repeating: "x", count: 120) + "…")
+    }
+
+    func testTaskMarkInWordsAloneIsQuietAndWithTextHeadsTheText() {
+        let rows = rowsOf([
+            note("n1", parts: [part("1", from: "isim", text: "[org:directive-ack id=7 by=isim]")]),
+            step("s1", sent: [TranscriptSentMessage(id: "9", to: "ci", text: "Go.")]),
+            note("n2", parts: [part("2", from: "isim", text: "[org:directive-done id=7 by=isim] Both runs are green.")]),
+        ])
+        XCTAssertEqual(rows.count, 4)
+        guard case .quiet(let quietRow) = rows[0] else { return XCTFail("expected quiet row") }
+        guard case .other(.work) = rows[1] else { return XCTFail("expected work row") }
+        guard case .sent = rows[2] else { return XCTFail("expected sent row") }
+        guard case .messages(let doneRow) = rows[3] else { return XCTFail("expected messages row") }
+
+        XCTAssertEqual(AgentMessages.quietSummary(for: quietRow.items), "isim accepted the task")
+
+        let doneText = doneRow.exchanges[0].messages[0].text ?? ""
+        XCTAssertEqual(
+            AgentMessages.withoutMark(doneText),
+            AgentMessageWithoutMark(mark: "Finished the task", text: "Both runs are green.")
+        )
+
+        // A mark that asks for something is never folded away into a quiet update.
+        let bareDirective = rowsOf([
+            note("n3", parts: [part("3", from: "isim", text: "[org:directive id=7 by=isim]")]),
+        ])
+        XCTAssertEqual(bareDirective.count, 1)
+        guard case .messages(let directiveRow) = bareDirective[0] else { return XCTFail("bare directive must stay a normal bubble") }
+        XCTAssertEqual(
+            AgentMessages.withoutMark(directiveRow.exchanges[0].messages[0].text ?? ""),
+            AgentMessageWithoutMark(mark: "New task", text: "")
+        )
+
+        let bareEscalate = rowsOf([
+            note("n4", parts: [part("4", from: "isim", text: "[org:escalate to=me from=isim]")]),
+        ])
+        XCTAssertEqual(bareEscalate.count, 1)
+        guard case .messages(let escalateRow) = bareEscalate[0] else { return XCTFail("bare escalate must stay a normal bubble") }
+        XCTAssertEqual(
+            AgentMessages.withoutMark(escalateRow.exchanges[0].messages[0].text ?? ""),
+            AgentMessageWithoutMark(mark: "Needs a decision", text: "")
+        )
+
+        // A quiet message that only happens to say the same words is no mark.
+        let plainQuiet = rowsOf([
+            note("n5", parts: [part("5", from: "isim", text: "New task", kind: "message, no answer needed")]),
+        ])
+        guard case .quiet(let plainQuietRow) = plainQuiet.first else { return XCTFail("expected quiet row") }
+        XCTAssertEqual(AgentMessages.quietSummary(for: plainQuietRow.items), "1 quiet update")
+
+        // Only a mark at the start is one; a text that names a mark stays whole.
+        XCTAssertEqual(
+            AgentMessages.withoutMark("See [org:directive-ack id=7 by=isim] above"),
+            AgentMessageWithoutMark(mark: nil, text: "See [org:directive-ack id=7 by=isim] above")
+        )
+        // Unknown kind is dropped without words.
+        XCTAssertEqual(
+            AgentMessages.withoutMark("[org:something-new to=me] Hello"),
+            AgentMessageWithoutMark(mark: nil, text: "Hello")
+        )
+        // Two quiet mark-only items still use the plural count summary.
+        let twoQuiet = rowsOf([
+            note("q1", parts: [part("10", from: "profiler", text: "[org:directive-ack id=1 by=profiler]")]),
+            note("q2", parts: [part("11", from: "isim", text: "[org:directive-delivered id=1]")]),
+        ])
+        guard case .quiet(let combinedQuiet) = twoQuiet.first else { return XCTFail("expected combined quiet row") }
+        XCTAssertEqual(AgentMessages.quietSummary(for: combinedQuiet.items), "2 quiet updates")
+    }
+
+    func testGoesOnOnlyForSameNamedSenderWithoutAnswersWithinFiveMinutes() {
+        func at(_ noteID: String, msgID: String, from: String, text: String, minutes: UInt64) -> TranscriptEntry {
+            note(noteID, tsMs: 1_000_000 + minutes * 60_000, parts: [part(msgID, from: from, text: text)])
+        }
+        func goesOnFlags(_ entries: [TranscriptEntry]) -> [Bool] {
+            rowsOf(entries).map { row in
+                if case .messages(let msg) = row { return msg.goesOn }
+                return false
+            }
+        }
+        let one = at("n1", msgID: "1", from: "isim", text: "One.", minutes: 0)
+        XCTAssertEqual(goesOnFlags([one, at("n2", msgID: "2", from: "isim", text: "Two.", minutes: 1)]), [false, true])
+        XCTAssertEqual(goesOnFlags([one, at("n2", msgID: "2", from: "ci", text: "Two.", minutes: 1)]), [false, false])
+        XCTAssertEqual(goesOnFlags([one, at("n2", msgID: "2", from: "isim", text: "Two.", minutes: 9)]), [false, false])
+        // An answer attached to the row above resets goesOn even when the two message rows are adjacent.
+        let answered = rowsOf([
+            one,
+            at("n2", msgID: "2", from: "isim", text: "Two.", minutes: 1),
+            step("s1", tsMs: 1_090_000, sent: [TranscriptSentMessage(id: "r1", to: "isim", replyTo: "1", text: "Got it.")]),
+        ])
+        let answeredGoesOn = answered.compactMap { row -> Bool? in
+            if case .messages(let msg) = row { return msg.goesOn }
+            return nil
+        }
+        XCTAssertEqual(answeredGoesOn, [false, false])
+
+        // A long run names its sender again once 5 minutes have passed since the name was last
+        // drawn (not since the message before), and the first drawn row in a window names its sender.
+        let run = rowsOf([
+            one,
+            at("n2", msgID: "2", from: "isim", text: "More.", minutes: 3),
+            at("n3", msgID: "3", from: "isim", text: "More.", minutes: 6),
+            at("n4", msgID: "4", from: "isim", text: "More.", minutes: 9),
+        ])
+        func namesShown(_ rows: [AgentMessageOutput<TranscriptItem>]) -> [Bool] {
+            rows.map { row in
+                if case .messages(let msg) = row { return !msg.goesOn }
+                return false
+            }
+        }
+        XCTAssertEqual(namesShown(run), [true, false, true, false])
+        XCTAssertEqual(namesShown(AgentMessages.rowsFrom(run, start: 1)), [true, true, false])
+        XCTAssertEqual(namesShown(AgentMessages.rowsFrom(run, start: 0)), [true, false, true, false])
+        XCTAssertTrue(AgentMessages.rowsFrom(run, start: run.count).isEmpty)
+    }
+
+    func testOnlyNewBubblesAndAnswersAnimateWhenEarlierMessageIsAnswered() {
+        let two = note("n1", parts: [
+            part("5", from: "ci", text: "One."),
+            part("6", from: "ci", text: "Two."),
+        ])
+        guard case .messages(let before) = rowsOf([two]).first else {
+            return XCTFail("expected initial messages row")
+        }
+        guard case .messages(let after) = rowsOf([
+            two,
+            step("s1", sent: [TranscriptSentMessage(id: "9", to: "ci", replyTo: "5", text: "Three.")]),
+        ]).first else {
+            return XCTFail("expected answered messages row")
+        }
+        // Message 6 moved to its own exchange because 5 was answered, but 6 already stood.
+        XCTAssertEqual(after.exchanges.count, 2)
+        XCTAssertEqual(after.exchanges[1].messages.map(\.id), ["6"])
+        let arrived = AgentMessages.arrivedPartKeys(before: before, after: after)
+        XCTAssertEqual(arrived, [AgentMessages.answerPartKey(noteID: "n1", answerID: "9")])
+        XCTAssertFalse(arrived.contains(AgentMessages.bubblePartKey(noteID: "n1", message: after.exchanges[1].messages[0])))
+
+        // A genuinely new incoming message joining the same note does count as arrived.
+        let three = note("n1", parts: [
+            part("5", from: "ci", text: "One."),
+            part("6", from: "ci", text: "Two."),
+            part("7", from: "ci", text: "New."),
+        ])
+        guard case .messages(let withNew) = rowsOf([three]).first else {
+            return XCTFail("expected expanded messages row")
+        }
+        XCTAssertEqual(
+            AgentMessages.arrivedPartKeys(before: before, after: withNew),
+            [AgentMessages.bubblePartKey(noteID: "n1", message: withNew.exchanges[0].messages[2])]
+        )
+    }
+
+    func testOnlyRowsAfterLastStoodRowCountAsArrived() {
+        let rows = ["a", "b", "c", "d"]
+        XCTAssertEqual(AgentMessages.arrivedRowIDs(before: ["a", "b"], current: rows), ["c", "d"])
+        // An older page above, and a chat just opened or replaced, move nothing.
+        XCTAssertEqual(AgentMessages.arrivedRowIDs(before: ["c", "d"], current: rows), [])
+        XCTAssertEqual(AgentMessages.arrivedRowIDs(before: [], current: rows), [])
+        XCTAssertEqual(AgentMessages.arrivedRowIDs(before: ["z"], current: rows), [])
     }
 
     func testStripSenderPrefix() {
@@ -561,6 +719,291 @@ final class AgentMessagesTests: XCTestCase {
             )),
             ChatStatusLine(dot: .idle, text: "1 check", count: "")
         )
+    }
+
+    // MARK: - Folded agent message groups
+
+    func testFoldedRunGroupsNeighbouringAgentMessagesAndNamesWhoWrote() {
+        let quiet = "message, no answer needed"
+        let rows = rowsOf([
+            note("n1", tsMs: 1_000, parts: [
+                part("1", from: "ci", text: "One."),
+                part("2", from: "isim", text: "Two.", kind: quiet),
+            ]),
+            note("n2", tsMs: 2_000, parts: [
+                part("3", from: "ci", text: "Three."),
+            ]),
+            step("s1", tsMs: 3_000, sent: [
+                TranscriptSentMessage(id: "9", to: "ci", replyTo: "3", text: "Thanks."),
+                TranscriptSentMessage(id: "10", to: "jarvis", text: "Done."),
+            ]),
+            note("n3", tsMs: 4_000, parts: [
+                part("4", from: "isim", text: "[org:directive-ack id=4 by=isim]"),
+            ]),
+        ], folded: true)
+
+        XCTAssertEqual(rows.count, 3)
+        guard case .group(let g0) = rows[0] else { return XCTFail("expected group at 0") }
+        guard case .other(.work) = rows[1] else { return XCTFail("expected work at 1") }
+        guard case .group(let g2) = rows[2] else { return XCTFail("expected group at 2") }
+
+        let w0 = AgentMessages.groupWords(for: g0, own: "me")
+        XCTAssertEqual(w0.count, "4 messages")
+        XCTAssertEqual(w0.who, "with ci and isim")
+        XCTAssertEqual(w0.faces, ["ci", "isim"])
+
+        // What the agent wrote itself after its work joins the run that follows.
+        // "with" includes senders AND recipients together, senders first.
+        let w2 = AgentMessages.groupWords(for: g2, own: "me")
+        XCTAssertEqual(w2.count, "2 messages")
+        XCTAssertEqual(w2.who, "with isim and jarvis")
+        XCTAssertEqual(w2.faces, ["isim", "jarvis"])
+        XCTAssertFalse(g2.isSentOnly)
+
+        func loneGroup(_ entries: [TranscriptEntry]) -> AgentGroupRow? {
+            for row in rowsOf(entries, folded: true) {
+                if case .group(let group) = row { return group }
+            }
+            return nil
+        }
+        func loneWords(_ entries: [TranscriptEntry]) -> AgentGroupWords? {
+            loneGroup(entries).map { AgentMessages.groupWords(for: $0, own: "me") }
+        }
+
+        // Lone task mark keeps its words without a count.
+        let loneMark = loneWords([
+            note("n4", parts: [part("5", from: "isim", text: "[org:directive-ack id=4 by=isim]")]),
+        ])
+        XCTAssertEqual(loneMark, AgentGroupWords(faces: ["isim"], count: "", who: "isim accepted the task"))
+
+        // More than three senders become two names "and N more".
+        let fourSenders = loneWords([
+            note("n5", parts: [
+                part("6", from: "a", text: "1."),
+                part("7", from: "b", text: "2."),
+                part("8", from: "c", text: "3."),
+                part("9", from: "d", text: "4."),
+            ]),
+        ])
+        XCTAssertEqual(fourSenders, AgentGroupWords(faces: ["a", "b", "c", "d"], count: "4 messages", who: "from a, b and 2 more"))
+
+        // Sent-only group uses "to", the agent's own face, and is flagged isSentOnly.
+        let sentOnlyGroup = loneGroup([
+            step("s2", sent: [TranscriptSentMessage(id: "11", to: "jarvis", text: "Done.")]),
+        ])
+        XCTAssertEqual(sentOnlyGroup?.isSentOnly, true)
+        XCTAssertEqual(
+            sentOnlyGroup.map { AgentMessages.groupWords(for: $0, own: "me") },
+            AgentGroupWords(faces: ["me"], count: "1 message", who: "to jarvis")
+        )
+    }
+
+    func testOpenedGroupStaysOpenWhenMessagesJoinPrependOrRedrawAndKeyedByNoteAndMessageID() {
+        let n0 = note("n0", tsMs: 500, parts: [part("0", from: "fleetup", text: "Earlier.")])
+        let n1 = note("n1", tsMs: 1_000, parts: [part("1", from: "ci", text: "One.")])
+        let n2 = note("n2", tsMs: 2_000, parts: [part("2", from: "isim", text: "Two.")])
+
+        guard case .group(let initial) = rowsOf([n1], folded: true).first else {
+            return XCTFail("expected initial group")
+        }
+        var expanded: Set<String> = []
+        XCTAssertFalse(initial.isOpen(in: expanded))
+        initial.toggleOpen(in: &expanded)
+        XCTAssertTrue(initial.isOpen(in: expanded))
+
+        // Message joins the group: still open, only the new bubble counts as arrived.
+        guard case .group(let joined) = rowsOf([n1, n2], folded: true).first else {
+            return XCTFail("expected joined group")
+        }
+        XCTAssertTrue(joined.isOpen(in: expanded))
+        XCTAssertEqual(
+            AgentMessages.arrivedPartKeys(before: initial, after: joined),
+            [AgentMessages.bubblePartKey(noteID: "n2", message: AgentIncomingMessage(id: "2", from: "isim", text: "Two.", truncated: false, quiet: false))]
+        )
+
+        // Earlier message is loaded before it (group id changes from n1 to n0): still open.
+        guard case .group(let prepended) = rowsOf([n0, n1, n2], folded: true).first else {
+            return XCTFail("expected prepended group")
+        }
+        XCTAssertEqual(prepended.id, "n0")
+        XCTAssertTrue(prepended.isOpen(in: expanded))
+        XCTAssertTrue(prepended.containsMessage(id: "2"))
+        XCTAssertFalse(prepended.containsMessage(id: "999"))
+
+        // Reminder naming the same message id "1" in a different note "n-rem" has a distinct key:
+        // opening n1's group must NOT open a separate group holding n-rem.
+        let reminder = note("n-rem", tsMs: 3_000, parts: [part("1", from: "ci", text: "One.")])
+        guard case .group(let remGroup) = rowsOf([reminder], folded: true).first else {
+            return XCTFail("expected reminder group")
+        }
+        XCTAssertFalse(remGroup.isOpen(in: expanded))
+
+        // Unparsed notes (empty message id) also keep distinct keys per note id.
+        let unparsedA = TranscriptEntry(id: "u1", tsMs: 100, kind: .note(TranscriptNote(source: .gitmoot, title: "Gitmoot", from: "ci", body: "Plain note A")))
+        let unparsedB = TranscriptEntry(id: "u2", tsMs: 200, kind: .note(TranscriptNote(source: .gitmoot, title: "Gitmoot", from: "ci", body: "Plain note B")))
+        guard case .group(let gA) = rowsOf([unparsedA], folded: true).first,
+              case .group(let gB) = rowsOf([unparsedB], folded: true).first else {
+            return XCTFail("expected unparsed groups")
+        }
+        var unparsedExpanded: Set<String> = []
+        gA.toggleOpen(in: &unparsedExpanded)
+        XCTAssertTrue(gA.isOpen(in: unparsedExpanded))
+        XCTAssertFalse(gB.isOpen(in: unparsedExpanded))
+
+        // Quiet fold keys also include both note id and message id.
+        let q1 = AgentQuietItem(message: AgentIncomingMessage(id: "101", from: "ci", text: "Ok.", truncated: false, quiet: true), noteID: "n1", tsMs: 1, note: TranscriptNote(source: .gitmoot, title: "", from: nil, body: ""))
+        let q2 = AgentQuietItem(message: AgentIncomingMessage(id: "101", from: "ci", text: "Ok.", truncated: false, quiet: true), noteID: "n2", tsMs: 2, note: TranscriptNote(source: .gitmoot, title: "", from: nil, body: ""))
+        XCTAssertNotEqual(q1.openKey, q2.openKey)
+
+        // Closing removes all message keys in the group.
+        prepended.toggleOpen(in: &expanded)
+        XCTAssertFalse(prepended.isOpen(in: expanded))
+    }
+
+    func testBackgroundJobWordsSayHowItEnded() {
+        let lead = "Resume your work using the result below.\n"
+        // Leading exit 0 (an "exit 1" further down in output does not count).
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "Background job a (…) has completed.",
+                body: "\(lead)exit 0\nexit 1"
+            ),
+            AgentJobWords(text: "Background job finished", state: .finished)
+        )
+        // Leading exit N > 0.
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "Background job a (…) has completed.",
+                body: "\(lead)exit 101\nerror"
+            ),
+            AgentJobWords(text: "Background job failed", state: .failed)
+        )
+        // Real omp notice: output, optional [took 1.2s], then [exit code N] on the last line.
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "Background job build-ios (swift test) has completed.",
+                body: "\(lead)Test Suite 'All tests' failed\n[took 1.2s]\n[exit code 1]\n"
+            ),
+            AgentJobWords(text: "Background job failed", state: .failed)
+        )
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "Background job build-ios (swift test) has completed.",
+                body: "\(lead)Test Suite 'All tests' passed\n[took 0.8s]\n[exit code 0]\n"
+            ),
+            AgentJobWords(text: "Background job finished", state: .finished)
+        )
+        // Neither the job's own name nor an output that ends in dots says how it ended.
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "Background job retry-failed (rerun failed tests) has completed.",
+                body: "\(lead)all green, cleaning up…"
+            ),
+            AgentJobWords(text: "Background job finished", state: .finished)
+        )
+        // A note cut at its end does not claim success; one cut in its middle still says it.
+        let long = lead + String(repeating: "x", count: 5000)
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "Background job build-ios (swift test) has completed.",
+                body: "\(long.prefix(3999))…"
+            ),
+            AgentJobWords(text: "Background job ended", state: .ended)
+        )
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "Background job build-ios (swift test) has completed.",
+                body: "\(long.prefix(1999))\n…\n\(long.suffix(1983))\n[exit code 1]"
+            ),
+            AgentJobWords(text: "Background job failed", state: .failed)
+        )
+        // Multiple jobs with leading exit codes.
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "2 background jobs have completed.",
+                body: "── Job a (x)\nexit 0\nok\n── Job b (y)\nexit 2\nno"
+            ),
+            AgentJobWords(text: "2 background jobs finished, 1 failed", state: .failed)
+        )
+        // Multiple jobs with trailing [took ...] and [exit code N].
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "2 background jobs have completed.",
+                body: "── Job a (x)\nall green\n[took 1.1s]\n[exit code 0]\n── Job b (y)\nboom\n[took 2.4s]\n[exit code 2]"
+            ),
+            AgentJobWords(text: "2 background jobs finished, 1 failed", state: .failed)
+        )
+        // Multiple jobs truncated with no failure seen -> ended.
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "2 background jobs have completed.",
+                body: "── Job a (x)\nall green\n[exit code 0]\n── Job b (y)\n\(long.prefix(3950))…"
+            ),
+            AgentJobWords(text: "2 background jobs ended", state: .ended)
+        )
+        // A job whose whole part was cut out is not known to be fine.
+        XCTAssertEqual(
+            AgentMessages.jobWords(
+                title: "3 background jobs have completed.",
+                body: "── Job a (x)\nexit 0\n…\n── Job c (z)\nexit 1"
+            ),
+            AgentJobWords(text: "3 background jobs ended, 1 failed", state: .failed)
+        )
+    }
+
+    func testRowsAreFoundUnderTheirOldIDsOnceEarlierMessagesJoinThem() {
+        let loud = note("n1", tsMs: 1_000, parts: [part("1", from: "ci", text: "One.")])
+        let mark = note("n2", tsMs: 2_000, parts: [part("2", from: "isim", text: "[org:directive-ack id=4 by=isim]")])
+        let earlier = note("n0", tsMs: 500, parts: [part("0", from: "isim", text: "[org:directive-ack id=3 by=isim]")])
+
+        guard case .group(let group) = rowsOf([earlier, loud, mark], folded: true).first else {
+            return XCTFail("expected a group")
+        }
+        XCTAssertEqual(group.id, "n0")
+        XCTAssertEqual(group.rows.first { $0.rowIDs.contains("n1") }?.id, "n1")
+
+        guard case .quiet(let quiet) = rowsOf([earlier, mark], folded: false).first else {
+            return XCTFail("expected a quiet row")
+        }
+        XCTAssertEqual(quiet.id, "n0")
+        XCTAssertTrue(quiet.rowIDs.contains("n2"))
+    }
+
+    func testFoldScrollHoldAndPlaceOfTheReadText() {
+        // Closing at the chat's end follows its end again, whatever came in meanwhile.
+        var hold = AgentFoldScrollHold()
+        hold.begin(followingEnd: true)
+        XCTAssertTrue(hold.finish(opening: false, isAtBottom: false, distanceFromBottom: 320, slack: 48))
+
+        // Opening at the end holds place (does not jump to bottom while open), then closing within
+        // fold slack resumes following the end.
+        hold.begin(followingEnd: true)
+        XCTAssertFalse(hold.finish(opening: true, isAtBottom: false, distanceFromBottom: 240, slack: 48))
+        hold.begin(followingEnd: false)
+        XCTAssertTrue(hold.finish(opening: false, isAtBottom: false, distanceFromBottom: 32, slack: 48))
+
+        // Reader's own scroll clears the held-at-end memory.
+        hold.begin(followingEnd: true)
+        hold.readerScrolled()
+        XCTAssertFalse(hold.finish(opening: false, isAtBottom: false, distanceFromBottom: 20, slack: 48))
+
+        // An answer of 70 pt comes in above the part being read, at the viewport's top (100):
+        // only that part's own top counts, not a part above or below it.
+        func partPlace(top: Double, height: Double, groupMinY: Double) -> AgentFoldPlace {
+            .part(topInGroup: top, minY: groupMinY + top, maxY: groupMinY + top + height, spacing: 8, readingTop: 100)
+        }
+        XCTAssertEqual(partPlace(top: 370, height: 60, groupMinY: -200).shift(since: partPlace(top: 300, height: 60, groupMinY: -210)), 70)
+        XCTAssertEqual(partPlace(top: 302, height: 60, groupMinY: -200).shift(since: partPlace(top: 232, height: 60, groupMinY: -200)), 0)
+        XCTAssertEqual(partPlace(top: 438, height: 60, groupMinY: -200).shift(since: partPlace(top: 368, height: 60, groupMinY: -200)), 0)
+        // The gap over a part belongs to it, so there is always one part that holds the reader.
+        XCTAssertTrue(partPlace(top: 304, height: 60, groupMinY: -200).holdsReader)
+        XCTAssertFalse(partPlace(top: 236, height: 60, groupMinY: -200).holdsReader)
+
+        // A reader below the whole group follows its height; one inside it does not.
+        let above = AgentFoldPlace.group(height: 160, maxY: 40, readingTop: 100)
+        XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 110, readingTop: 100).shift(since: above), 70)
+        let around = AgentFoldPlace.group(height: 160, maxY: 140, readingTop: 100)
+        XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 210, readingTop: 100).shift(since: around), 0)
     }
 
     // MARK: - Script tag detection

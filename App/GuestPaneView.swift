@@ -89,6 +89,7 @@ struct GuestPaneView: View {
     @State private var topicsCapable = false
     /// Device-wide preference: show every step, command and path in chat (default: simple view).
     @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
+    @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
     /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
     /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
     /// prompt history) for this granted agent.
@@ -1088,6 +1089,13 @@ struct GuestPaneView: View {
                           systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
                 }
                 .accessibilityIdentifier("chat-toggle-details")
+                Button {
+                    foldAgentMessages.toggle()
+                } label: {
+                    Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
+                          systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
+                }
+                .accessibilityIdentifier("chat-toggle-fold-agent-messages")
             }
             if let action = guestPush.status(for: access).action {
                 Button { runPushAction(action) } label: {

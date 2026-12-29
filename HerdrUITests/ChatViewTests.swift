@@ -1876,7 +1876,7 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let sender = app.buttons["chat-agent-sender"].matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
+        let sender = app.buttons.matching(identifier: "chat-agent-sender").matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
         for _ in 0..<12 where !sender.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
         XCTAssertTrue(sender.exists(within: 5), "multi-message Gitmoot note should show sender header")
         sender.waitForSettledFrame()
@@ -1921,7 +1921,7 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let sender = app.buttons["chat-agent-sender"].matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
+        let sender = app.buttons.matching(identifier: "chat-agent-sender").matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
         for _ in 0..<12 where !sender.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
         XCTAssertTrue(sender.exists(within: 5))
         sender.tap()
