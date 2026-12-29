@@ -2819,9 +2819,7 @@ struct ChatView: View {
                 keys.insert(key)
             }
         } else if case .item(.job(let job)) = row {
-            if expanded.contains(job.foldKey) {
-                keys.insert(job.foldKey)
-            }
+            keys.formUnion(job.openFoldKeys(in: expanded))
         }
         for id in rowAgentMessageIDs where !id.isEmpty {
             let msgKey = "msg:\(id)"

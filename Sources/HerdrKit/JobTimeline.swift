@@ -50,8 +50,15 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         self.running = running
     }
 
-    /// Stable key for tracking whether this timeline's folded middle reports are open.
-    public var foldKey: String { "job-fold:\(id)" }
+    /// Records that this timeline's folded middle reports are open, by the report it began with
+    /// then. An older page can bring earlier ones, so any report's key counts as open.
+    public var foldKey: String { Self.foldKey(id) }
+    private static func foldKey(_ report: String) -> String { "job-fold:\(report)" }
+
+    /// The keys in `expanded` that hold this timeline's fold open.
+    public func openFoldKeys(in expanded: Set<String>) -> [String] {
+        expanded.isEmpty ? [] : reports.map { Self.foldKey($0.id) }.filter(expanded.contains)
+    }
 
     /// Every entry id absorbed by this timeline (all reports plus its end note if any).
     public var joinedIDs: [String] {
@@ -62,7 +69,7 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
 
     /// True when the folded middle reports of this timeline are expanded in `expanded`.
     public func isFoldOpen(in expanded: Set<String>) -> Bool {
-        expanded.contains(foldKey)
+        !openFoldKeys(in: expanded).isEmpty
     }
 
     /// Sets whether the folded middle reports of this timeline are expanded in `expanded`.
@@ -70,7 +77,7 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         if open {
             expanded.insert(foldKey)
         } else {
-            expanded.remove(foldKey)
+            expanded.subtract(openFoldKeys(in: expanded))
         }
     }
 

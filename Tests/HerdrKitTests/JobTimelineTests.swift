@@ -516,6 +516,20 @@ final class JobTimelineTests: XCTestCase {
         XCTAssertEqual(items(failedWaitEntries, working: false).map(tag), ["job:a", "work:w1"])
     }
 
+    func testAnOpenedFoldStaysOpenWhenAnOlderPageBringsEarlierReports() {
+        let page = (3..<11).map { report("r\($0)", at: UInt64($0), body: "line \($0)") }
+        let older = (1..<3).map { report("r\($0)", at: UInt64($0), body: "line \($0)") }
+        var expanded = Set<String>()
+        jobs(page)[0].toggleFold(in: &expanded)
+        let whole = jobs(older + page)[0]
+        XCTAssertEqual(whole.id, "r1")
+        XCTAssertTrue(whole.isFoldOpen(in: expanded))
+        // Two opened parts can become one timeline: one press closes it.
+        whole.setFoldOpen(true, in: &expanded)
+        whole.toggleFold(in: &expanded)
+        XCTAssertEqual(expanded, [])
+    }
+
     func testEndLineAndFoldedSearchMatch() {
         let okEnd = TranscriptNote(source: .asyncResult, title: "Background job x (cmd)", body: "done", jobStatuses: ["completed"])
         XCTAssertEqual(JobTimeline.endLine(for: okEnd), JobTimelineEndLine(text: "Finished", state: .finished, sheetTitle: "Background job finished"))
