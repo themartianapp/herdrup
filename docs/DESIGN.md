@@ -245,7 +245,9 @@ runs it with `iphone-terminal`.
 `in-app` runs `HerdrInAppTests`: copies of 22 iPhone UI tests that run inside the app and send
 touches and keys with [Hammer](../Vendor/Hammer/VENDORED.md), in about half the test time. Its
 check is not required to merge. The originals keep running until `in-app` has had 20 clean full
-runs. A test that leaves the app (home screen, links, a relaunch, launch arguments) stays in
+runs. On a pull request, Scope warns if an original test method changes but its in-app copy
+does not. Check whether the copy needs the same change; the warning does not block a merge.
+A test that leaves the app (home screen, links, a relaunch, launch arguments) stays in
 `HerdrUITests`. Two rules for new in-app tests: do not set `continueAfterFailure = false`, which
 hangs an async test at its first failure, and plant the bug a test is for before trusting it.
 Hammer uses private APIs, so only this bundle links it.

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -95,6 +96,47 @@ class Limit(unittest.TestCase):
 
 
 class Select(unittest.TestCase):
+    def test_warns_only_for_a_changed_original_with_an_unchanged_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                               cwd=d, capture_output=True, check=True)
+
+            git("init", "-q", "-b", "main")
+            shards = {"iphone-terminal": [], "iphone-app": ["HerdrUITests/ChatTests"], "iphone-3": []}
+            Path(d, ".macserve.json").write_text(json.dumps({"ui_test": {"shards": shards}}))
+            original = Path(d, "HerdrUITests/ChatTests.swift")
+            copy = Path(d, "HerdrInAppTests/InAppPhoneTests.swift")
+            original.parent.mkdir()
+            copy.parent.mkdir()
+            pair = "    /// In-process version of `HerdrUITests/ChatTests/testBack`.\n    @MainActor\n"
+            original.write_text("    func testBack() throws {\n        back()\n    }\n")
+            copy.write_text(pair + "    func testClose() async throws {\n        tap()\n    }\n")
+            other = "    func testOther() {\n        show()\n    }\n"
+            for path in (original, copy):
+                path.write_text(path.read_text() + other)
+            git("add", ".")
+            git("commit", "-qm", "base")
+            git("switch", "-qc", "pr")
+
+            def warnings():
+                git("commit", "-qam", "edit")
+                run = subprocess.run([sys.executable, c.__file__, "--base", "main", "--head", "HEAD"],
+                                     cwd=d, text=True, capture_output=True, check=True)
+                self.assertEqual(json.loads(run.stdout)["classes"], ["ChatTests"])
+                return run.stderr
+
+            original.write_text(original.read_text().replace("show()", "hide()"))
+            self.assertEqual(warnings(), "")
+            original.write_text(original.read_text().replace("back()", "closeSheet(); back()"))
+            copy.write_text(copy.read_text().replace("show()", "hide()"))
+            warning = warnings()
+            self.assertIn("::warning file=HerdrUITests/ChatTests.swift::testBack", warning)
+            self.assertIn("testClose", warning)
+            self.assertIn("HerdrInAppTests/InAppPhoneTests.swift", warning)
+            copy.write_text(copy.read_text().replace("tap()", "closeSheet(); tap()"))
+            self.assertEqual(warnings(), "")
+
     def test_learns_only_from_history_before_the_change_and_sees_both_sides_of_a_rename(self):
         cwd = os.getcwd()
         with tempfile.TemporaryDirectory() as d:
