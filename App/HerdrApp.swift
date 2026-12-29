@@ -7676,7 +7676,8 @@ struct TerminalPaneContent: View {
         Binding(
             get: { phoneToolsSheetPresented },
             set: { presented in
-                if !presented, tools.panel.isOpen {
+                // A resize also dismisses the sheet, but the dock now owns the panel.
+                if !presented, phoneToolsSheetPresented {
                     showTool(nil)
                 }
             }
@@ -7686,9 +7687,8 @@ struct TerminalPaneContent: View {
         Binding(
             get: { tools.panel.phoneDetent == .full ? .large : .medium },
             set: { detent in
-                let next: SidePanelSheetDetent = (detent == .large) ? .full : .half
-                tools.panel.phoneDetent = next
-                tools.panel.isFullSize = (next == .full)
+                guard phoneToolsSheetPresented else { return }
+                tools.panel.phoneDetent = detent == .large ? .full : .half
                 saveSidePanelMemory()
             }
         )
@@ -7775,9 +7775,7 @@ struct TerminalPaneContent: View {
                 tools.panel.isFullSize.toggle()
             }
         } else {
-            let next: SidePanelSheetDetent = tools.panel.phoneDetent == .full ? .half : .full
-            tools.panel.phoneDetent = next
-            tools.panel.isFullSize = (next == .full)
+            tools.panel.phoneDetent = tools.panel.phoneDetent == .full ? .half : .full
         }
         saveSidePanelMemory()
     }
@@ -8449,7 +8447,13 @@ struct TerminalPaneContent: View {
                     .zIndex(1)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            let wasDockable = canDockTools
+            paneWidth = width
+            if wasDockable != canDockTools, toolsVisible {
+                tools.transferSearchFocus()
+            }
+        }
         .onChange(of: toolsCoverChat) { _, covered in
             if covered { replyFocused = false }
         }
@@ -8736,6 +8740,7 @@ struct TerminalPaneContent: View {
         ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: agent,
                        paneID: paneID, hostID: toolsMachineScope,
                        isDocked: toolsWidth != nil,
+                       isFullSize: canDockTools ? tools.panel.isFullSize : tools.panel.phoneDetent == .full,
                        isPlaybackAllowed: toolsVisible && isForeground && !replyDictating,
                        onToggleFullSize: togglePanelFullSize,
                        onSaveMemory: saveSidePanelMemory,

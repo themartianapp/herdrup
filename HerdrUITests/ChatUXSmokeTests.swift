@@ -556,9 +556,8 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "Keep this draft")
     }
 
-    /// Turning the phone docks the panel beside the chat, and turning it back covers the chat
-    /// again. Both keep the open tool as it is, so its search field keeps the keyboard; a tool
-    /// built again starts without it (herdrup#1315).
+    /// Files and its focused search follow the panel between the phone sheet and dock.
+    /// Expanding and shrinking the dock must also keep the same open tool (#1315).
     func testChatToolsKeepTheOpenToolWhenTurningThePhoneDocksThePanel() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone,
                           "turning the phone moves the panel between covering and docked")
@@ -567,11 +566,14 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
         app.buttons["chat-tools-toggle"].tap()
         openSidePanelTool("files", in: app)
-        let search = app.textFields["chat-tools-files-field"]
+        let search = app.textFields["chat-tools-files-field"].firstMatch
         XCTAssertTrue(search.exists(within: 5), app.debugDescription)
         search.tap()
         search.typeText("notes")
-        let focused = { search.value(forKey: "hasKeyboardFocus") as? Bool == true }
+        let focused = {
+            search.exists && search.value as? String == "notes" &&
+                search.value(forKey: "hasKeyboardFocus") as? Bool == true
+        }
         XCTAssertTrue(focused(), app.debugDescription)
         let divider = element(app, "chat-tools-resize")
         XCTAssertFalse(divider.exists, "the portrait phone's panel covers the chat")
@@ -579,11 +581,21 @@ final class ChatUXSmokeTests: XCTestCase {
         rotated = true
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(divider.exists(within: 10), "landscape docks the panel: \(app.debugDescription)")
-        XCTAssertTrue(focused(), "docking must not build the open tool again")
+        XCTAssertTrue(poll(5, every: 0.1, focused), "docking lost Files search focus or its query")
+
+        let expand = app.buttons["side-panel-fullsize"].firstMatch
+        expand.tap()
+        XCTAssertTrue(divider.gone(within: 5))
+        XCTAssertTrue(focused(), "expanding rebuilt the open tool")
+        expand.tap()
+        XCTAssertTrue(divider.exists(within: 5))
+        XCTAssertTrue(focused(), "shrinking rebuilt the open tool")
 
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(divider.gone(within: 10), "portrait covers the chat again: \(app.debugDescription)")
-        XCTAssertTrue(focused(), "covering the chat must not build the open tool again")
+        XCTAssertTrue(poll(5, every: 0.1, focused), "returning to the sheet lost Files search focus or its query")
+        app.buttons["chat-tools-close"].firstMatch.tap()
+        XCTAssertTrue(element(app, "chat-tools-panel").gone(within: 5))
     }
 
     func testChatToolsSearchFindsAnOlderPromptWithoutManualPaging() {

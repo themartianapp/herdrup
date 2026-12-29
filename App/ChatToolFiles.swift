@@ -18,6 +18,7 @@ struct ChatToolFiles: View {
     var isGuest: Bool = false
     @Binding var query: String
     @Binding var viewMode: ChatFilesViewMode
+    let focused: FocusState<Bool>.Binding
     let open: (GramMessage) -> Void
 
     private struct Scope: Hashable {
@@ -30,7 +31,8 @@ struct ChatToolFiles: View {
 
     var body: some View {
         // A cancelled request from the old scope cannot hold the new list's loading flag.
-        ChatToolFileList(client: client, agent: agent, isGuest: isGuest, query: $query, viewMode: $viewMode, open: open)
+        ChatToolFileList(client: client, agent: agent, isGuest: isGuest, query: $query,
+                         viewMode: $viewMode, focused: focused, open: open)
             .id(Scope(client: ObjectIdentifier(client), agentID: agent?.id, name: agent?.name, machineID: agent?.machineID, isGuest: isGuest))
     }
 }
@@ -105,6 +107,7 @@ private struct ChatToolFileList: View {
     let isGuest: Bool
     @Binding var query: String
     @Binding var viewMode: ChatFilesViewMode
+    let focused: FocusState<Bool>.Binding
     let open: (GramMessage) -> Void
     @Environment(\.gramDownloads) private var downloads
     @State private var inbox = GramInbox()
@@ -142,11 +145,9 @@ private struct ChatToolFileList: View {
         }
     }
 
-    @FocusState private var focused: Bool
-
     private var searchBar: some View {
         HStack(spacing: FilesSpace.stackSmall) {
-            InlineSearchField(placeholder: "Search files…", text: $query, focus: $focused, identifierPrefix: "chat-tools-files")
+            InlineSearchField(placeholder: "Search files…", text: $query, focus: focused, identifierPrefix: "chat-tools-files")
             HStack(spacing: 2) {
                 ForEach(ChatFilesViewMode.allCases, id: \.self) { mode in
                     let active = viewMode == mode
