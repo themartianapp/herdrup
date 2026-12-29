@@ -233,6 +233,16 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         let fetch: Int
     }
 
+    /// What a finished older-page fetch brought.
+    public enum OlderPage: Equatable, Sendable {
+        /// No page, or one whose entries were all known.
+        case nothing
+        /// New entries that added no row: more steps of the group already on top.
+        case entriesOnly
+        /// New entries that changed the rows.
+        case rows
+    }
+
     /// What a finished older-page fetch may do to the scroll position.
     public enum OlderPageLanding: Equatable, Sendable {
         /// Nothing moved the chat since the fetch started: draw the page and keep the row that
@@ -241,6 +251,8 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         /// The fetch's anchor was retired, but the top sentinel is on screen now: draw the
         /// loaded rows above the CURRENT top row.
         case revealFromCurrentTop
+        /// The page drew no row and the top sentinel is still on screen: fetch the next one.
+        case fetchNext
         /// Leave the scroll position alone. The page (if any) stays merged and undrawn until
         /// the reader reaches the top again.
         case mergeOnly
@@ -315,16 +327,20 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         return OlderFetchTicket(generation: generation, fetch: fetchSequence)
     }
 
-    /// The fetch for `ticket` finished. `added`: applying the page changed the rows.
-    /// `topSentinelVisible`: the sentinel's geometry now, not when the fetch started.
+    /// The fetch for `ticket` finished and brought `page`. `topSentinelVisible`: the sentinel's
+    /// geometry now, not when the fetch started.
     public mutating func olderPageLanded(
         _ ticket: OlderFetchTicket,
-        added: Bool,
+        page: OlderPage,
         topSentinelVisible: Bool
     ) -> OlderPageLanding {
         let owned = ticket.generation == generation && olderFetchOwner == ticket.fetch
         if olderFetchOwner == ticket.fetch { olderFetchOwner = nil }
-        guard added else { return .mergeOnly }
+        switch page {
+        case .nothing: return .mergeOnly
+        case .entriesOnly: return topSentinelVisible ? .fetchNext : .mergeOnly
+        case .rows: break
+        }
         if owned {
             queuedAnchorRestore = generation
             return .restoreAnchor
@@ -476,7 +492,8 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
         return loaded && followingLatest && !finding && !userInteracting
     }
 
-    /// Whether deceleration ending may re-engage `followingLatest` when `isAtBottom` is true.
+    /// Whether deceleration ending, or Find closing, may re-engage `followingLatest` when
+    /// `isAtBottom` is true.
     public func allowsDecelerationTailReengage(
         isAtBottom: Bool,
         finding: Bool,
