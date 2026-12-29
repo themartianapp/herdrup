@@ -204,13 +204,25 @@ final class GramTests: XCTestCase {
             let frame = window.exists ? window.frame : nil
             let scrim = app.sidebarScrim
             let exists = scrim.exists
+            let ruleFrame = rule.exists ? rule.frame : nil
+            let scrimFrame = exists ? scrim.frame : nil
+            var ruleCenterInScrim: Int?
+            if let ruleFrame, let scrimFrame {
+                ruleCenterInScrim = scrimFrame.contains(CGPoint(x: ruleFrame.midX, y: ruleFrame.midY)) ? 1 : 0
+            }
+            func pt(_ value: CGFloat?) -> Int? { value.map { Int($0.rounded()) } }
             attachMeasurements("gram-unread-layout", [
                 "ms": elapsed, "orientation_raw": orientation,
                 "window_width_pt": frame.map { Int($0.width.rounded()) },
                 "window_height_pt": frame.map { Int($0.height.rounded()) },
                 "scrim_exists": exists ? 1 : 0,
                 "scrim_hittable": exists ? (scrim.isHittableOnScreen ? 1 : 0) : nil,
-                "rule_hittable_on_screen": landed ? 1 : (rule.exists ? (rule.isHittableOnScreen ? 1 : 0) : nil)
+                "rule_hittable_on_screen": landed ? 1 : (rule.exists ? (rule.isHittableOnScreen ? 1 : 0) : nil),
+                "rule_x_pt": pt(ruleFrame?.minX), "rule_y_pt": pt(ruleFrame?.minY),
+                "rule_width_pt": pt(ruleFrame?.width), "rule_height_pt": pt(ruleFrame?.height),
+                "scrim_x_pt": pt(scrimFrame?.minX), "scrim_y_pt": pt(scrimFrame?.minY),
+                "scrim_width_pt": pt(scrimFrame?.width), "scrim_height_pt": pt(scrimFrame?.height),
+                "rule_center_in_scrim": ruleCenterInScrim
             ])
         }
         XCTAssertTrue(landed, "the feed should open with the unread rule on screen below the header; rule \(rule.frame), header bottom \(header.frame.maxY), feed \(feed.frame)",
