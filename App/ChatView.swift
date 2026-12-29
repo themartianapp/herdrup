@@ -366,7 +366,7 @@ final class ChatModel {
     @ObservationIgnored private var rowIDsBeforeOlderMerge: [String]?
 
     @discardableResult
-    func loadOlder(client: HerdrClient) async -> Bool {
+    func loadOlder(client: HerdrClient) async -> ChatPromptJumpCoordinator.OlderPage {
         olderFailed = false
         olderFailureMessage = nil
         rowIDsBeforeOlderMerge = nil
@@ -375,12 +375,12 @@ final class ChatModel {
             let stored = try await store.loadOlder(client: client) { [weak self] in
                 self?.rowIDsBeforeOlderMerge = self?.rows.map(\.id)
             }
-            guard stored, let before = rowIDsBeforeOlderMerge else { return false }
-            return rows.map(\.id) != before
+            guard stored, let before = rowIDsBeforeOlderMerge else { return .nothing }
+            return rows.map(\.id) == before ? .entriesOnly : .rows
         } catch {
             olderFailed = true
             olderFailureMessage = Self.describeOlderFailure(error)
-            return false
+            return .nothing
         }
     }
 
@@ -389,6 +389,7 @@ final class ChatModel {
             switch transcriptError {
             case .agentNotFound: return "This agent is gone."
             case .unavailable: return "The agent's conversation can't be read right now."
+            case .conversationMissing: return "This conversation could not be found on the machine."
             default: break
             }
         }
@@ -843,6 +844,10 @@ final class ChatModel {
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
                 assign(\.failure, "The agent's conversation can't be read right now.")
+            case .conversationMissing:
+                assign(\.unsupported, false)
+                assign(\.unsupportedRecoverable, false)
+                assign(\.failure, "This conversation could not be found on the machine.")
             case .cursorExpired:
                 assign(\.unsupported, false)
                 assign(\.unsupportedRecoverable, false)
@@ -1979,7 +1984,33 @@ struct ChatView: View {
                 cancelPromptNavigation(clearPending: false)
             }
             formReveal.pending = false
-            if !finding, topVisible { showOlder(proxy) }
+            guard !finding else { return }
+            if topVisible { showOlder(proxy) }
+            followTailAfterFind()
+        }
+    }
+
+    /// Find closed: every hit it showed switched the tail follow off (`updateSearch`), so a chat
+    /// that ends up at its bottom follows new rows again, as it does after the reader's own
+    /// scroll (#520). The bar and the keyboard still leave when Find closes and resize the chat,
+    /// so its place is read until that has settled.
+    private func followTailAfterFind() {
+        let navigation = promptTops.navigation
+        Task { @MainActor in
+            for _ in 0..<10 {
+                guard promptTops.navigation == navigation, findRequest == nil,
+                      !userScrolling, !followingLatest else { return }
+                if promptTops.jumpCoordinator.allowsDecelerationTailReengage(
+                    isAtBottom: scrollPosition.isAtBottom,
+                    finding: false,
+                    hasPendingJump: model.pendingPromptJumpTurnID != nil
+                ) {
+                    followingLatest = true
+                    atBottom = true
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
         }
     }
 
@@ -2988,20 +3019,23 @@ struct ChatView: View {
         let anchor = anchorRowID
         let ticket = promptTops.jumpCoordinator.beginOlderFetch()
         Task {
-            let added = await model.loadOlder(client: client)
+            let page = await model.loadOlder(client: client)
             // The page merges whatever happened meanwhile; only the scroll position depends on
             // it. Reader input or any navigation since the fetch started retired its anchor, so
             // it is never scrolled back to (#1242): the page is drawn from the current top only
             // when the top sentinel is on screen now, else it waits for the reader to get there.
             // A page that changed no rows (failed, duplicates, non-rendering entries) draws
-            // nothing (#897).
-            switch promptTops.jumpCoordinator.olderPageLanded(ticket, added: added, topSentinelVisible: topVisible) {
+            // nothing (#897). One that only made the top row's step group longer leaves the
+            // sentinel on screen, where it never fires again, so the next page is asked for here.
+            switch promptTops.jumpCoordinator.olderPageLanded(ticket, page: page, topSentinelVisible: topVisible) {
             case .restoreAnchor:
                 guard let anchor, let index = model.rowIndex[anchor] else { return }
                 restoreOlderWindow(proxy, to: anchor, targetStart: index - Self.renderWindow,
                                    navigation: ticket.generation, initialFollowUp: .none)
             case .revealFromCurrentTop:
                 revealStrandedOlder(proxy)
+            case .fetchNext:
+                showOlder(proxy)
             case .mergeOnly:
                 break
             }
@@ -4360,6 +4394,18 @@ private struct ChatRowView: View, Equatable {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                 ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
                     .environment(\.chatReplyImageContext, replyImageContext)
+                // Only the cards need the opener; its closure changes on every host update.
+                if chatLinksFiles {
+                    let replyFiles = ChatFile.extractFromReply(
+                        text: text,
+                        paneId: replyImageContext?.target ?? "",
+                        hostId: ""
+                    )
+                    if !replyFiles.isEmpty {
+                        ChatFileCardsList(files: replyFiles)
+                            .padding(.top, DesignTokens.Space.stackTight)
+                    }
+                }
                 if showsListenButton {
                     ChatListenButton { actions.listen(replyID, text) }
                 }
@@ -4435,17 +4481,14 @@ private struct ChatRowView: View, Equatable {
     // MARK: - Pieces
 
     private func dayLabel(_ ms: UInt64) -> some View {
-        #if DEBUG
-        let now = MockClock.pinned ?? Date()
-        #else
-        let now = Date()
-        #endif
-        let (day, time) = ChatDay.label(ms: ms, now: now)
-        return (Text(day).font(Typography.app(13 * textScale, .semibold)) + Text(" " + time).font(Typography.app(13 * textScale)))
-            .foregroundStyle(Palette.textFaint)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
-            .accessibilityIdentifier("chat-day")
+        RelativeDayView {
+            let (day, time) = ChatDay.label(ms: ms, now: GramDates.clockNow())
+            (Text(day).font(Typography.app(13 * textScale, .semibold)) + Text(" " + time).font(Typography.app(13 * textScale)))
+                .foregroundStyle(Palette.textFaint)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("chat-day")
+        }
     }
 
     private var promptBubbleMaxWidth: CGFloat { sizeClass == .regular ? 480 : 296 }

@@ -148,14 +148,20 @@ class Trains(unittest.TestCase):
         return t.run("git", *args).stdout.strip()
 
     def commit(self, name, text):
-        Path(name).write_text(text)
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        if text is None:
+            Path(name).unlink()
+        elif isinstance(text, Path):
+            Path(name).symlink_to(text)
+        else:
+            Path(name).write_text(text)
         self.git("add", name)
-        self.git("commit", "-q", "-m", name + text)
+        self.git("commit", "-q", "-m", name + str(text))
         return self.git("rev-parse", "HEAD")
 
-    def pull(self, number, name, text):
-        """A draft pull request changing one file from the first main."""
-        self.git("switch", "-q", "--detach", self.root)
+    def pull(self, number, name, text, base=None):
+        """A draft pull request changing one file from the batch base."""
+        self.git("switch", "-q", "--detach", base or self.root)
         head = self.commit(name, text)
         # Forced: a test may make the same pull request again, one second later.
         self.git("push", "-q", "--force", "origin", f"HEAD:refs/heads/pr{number}")
@@ -250,15 +256,18 @@ class Trains(unittest.TestCase):
     def main_gains(self, name, text):
         self.git("fetch", "-q", "origin")
         self.git("switch", "-q", "--detach", "origin/main")
-        Path(name).parent.mkdir(parents=True, exist_ok=True)
         self.commit(name, text)
         self.git("push", "-q", "origin", "HEAD:refs/heads/main")
 
-    def landing(self, *members):
+    def landing(self, *members, files=None):
         """step --land of a new green batch holding pull requests that change these files."""
+        base = self.git("rev-parse", "origin/main")
         self.train = FakeGitHub([FULL])
-        self.train.open([self.pull(n, f, t.fresh_name()) for n, f in enumerate(members, 1)], t.fresh_name())
-        number = len(members) + 1
+        changes = {f: t.fresh_name() for f in members}
+        changes.update(files or {})
+        pulls = [self.pull(n, f, text, base) for n, (f, text) in enumerate(changes.items(), 1)]
+        self.train.open(pulls, t.fresh_name())
+        number = len(pulls) + 1
         self.check(number, "SUCCESS")
         return lambda: self.train.step(number, False, True)
 
@@ -268,7 +277,6 @@ class Trains(unittest.TestCase):
         result = step()
         self.assertEqual((result["state"], result["main_ahead"], result["overlap"]), ("landed", 1, []))
         for number, name in enumerate(("a", "project.yml", ".macserve.json", "Tools/ci/x", "Vendor/V/Package.swift")):
-            self.root = self.git("rev-parse", "origin/main")
             step = self.landing("a", "b")
             self.main_gains(name, f"main{number}")
             result = step()
@@ -280,6 +288,75 @@ class Trains(unittest.TestCase):
         step = self.landing("project.yml")
         self.main_gains("other", "1")
         self.assertEqual(step()["overlap"], ["project.yml"])
+
+    @staticmethod
+    def simulator_config(*tests):
+        return {"ui_test": {"shards": {"smoke": ["HerdrUITests/SettingsTests", *tests]}}, "scheme": "Herdr"}
+
+    def test_scripts_and_settings_cannot_cross_relay_changes(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        config = self.simulator_config("HerdrUITests/AccountTests")
+        for delta in ({"script": {"shards": {"lint": {"run": "GuestRelay/lint.py"}}}},
+                      {"scheme": "Other"}, {"ui_test": {"shards": {"smoke": ["GuestRelay/lint.py"]}}}):
+            with self.subTest(delta=delta):
+                step = self.landing(files={t.SIMULATOR_CONFIG: json.dumps(config | delta)})
+                self.main_gains("GuestRelay/lint.py", t.fresh_name())
+                self.assertEqual(step()["state"], "stale")
+
+    def test_swift_and_simulator_shards_can_land_over_relay_changes(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        config = self.simulator_config("HerdrUITests/PairingLinkTests/testPastingACodeShowsTheConfirmation()")
+        step = self.landing("App/AccountLoginSheet.swift", files={t.SIMULATOR_CONFIG: json.dumps(config)})
+        self.main_gains("GuestRelay/src/x", "relay")
+        self.main_gains("docs/x.md", "docs")
+        result = step()
+        self.assertEqual((result["state"], result["overlap"]), ("landed", []))
+
+    def test_a_swift_link_can_make_a_relay_file_a_build_input(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        self.main_gains("GuestRelay/Shared.swift", "let value = 1")
+        # A caller under App/ must not mistake these regular files for the changed inputs.
+        self.main_gains("App/App/Shared.swift", "let shadow = 1")
+        self.main_gains("App/.macserve.json", "{}")
+        step = self.landing(files={
+            t.SIMULATOR_CONFIG: json.dumps(self.simulator_config("HerdrUITests/AccountTests")),
+            "App/Shared.swift": Path("../GuestRelay/Shared.swift"),
+        })
+        self.main_gains("GuestRelay/Shared.swift", "let changed = 2")
+        os.chdir("App")
+        self.assertEqual(step()["state"], "stale")
+
+    def test_removing_regular_swift_sources_can_cross_a_relay_change(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        self.main_gains("App/Old.swift", "let value = 1")
+        step = self.landing(files={
+            t.SIMULATOR_CONFIG: json.dumps(self.simulator_config("HerdrUITests/AccountTests")),
+            "App/Old.swift": None,
+        })
+        self.main_gains("GuestRelay/fixture.md", "updated")
+        self.assertEqual(step()["state"], "landed")
+
+    def test_a_manifest_can_make_a_non_ui_file_an_input(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        config = self.simulator_config("HerdrUITests/AccountTests")
+        for name in ("Package.swift", "project.yml", "Vendor/V/Package.swift",
+                     ".github/actions/verify/Package.swift", "Tools/ci/Package.swift"):
+            with self.subTest(name=name):
+                step = self.landing(name, "App/Example.swift", files={t.SIMULATOR_CONFIG: json.dumps(config)})
+                self.main_gains("LICENSE", name)
+                self.assertEqual(step()["state"], "stale")
+
+    def test_linux_check_inputs_still_invalidate_a_shared_build(self):
+        for ours, theirs in (
+            (("Tools/ci/check.sh",), "Tools/crash/test_payload.py"),
+            (("project.yml", "App/Resources/Mermaid/diagram.xhtml"), "GuestRelay/scripts/ui-color-lint.py"),
+            ((".github/workflows/x.yml",), "GuestRelay/src/y"),
+            (("GuestRelay/src/z",), "GuestRelay/src/z"),
+            (("a",), ".github/workflows/y.yml"),
+        ):
+            step = self.landing(*ours)
+            self.main_gains(theirs, "main")
+            self.assertEqual(step()["state"], "stale", (ours, theirs))
 
     def test_main_moving_during_the_landing_stops_it_or_is_reported(self):
         step = self.landing("a")

@@ -186,6 +186,7 @@ final class GramTests: XCTestCase {
     /// below the floating header's controls and above the bottom of the feed. Returns the rule.
     @discardableResult
     private func assertOpensAtTheUnreadRule(_ app: XCUIApplication, count: Int,
+                                            measureFrom start: TimeInterval? = nil,
                                             file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let feed = app.scrollViews["gram-feed"]
         let header = app.buttons["gram-header-pill"]
@@ -195,6 +196,22 @@ final class GramTests: XCTestCase {
         XCTAssertEqual(rule.label, "\(count) unread", file: file, line: line)
         let landed = poll(5, every: 0.25) {
             rule.exists && rule.frame.minY >= header.frame.maxY && rule.frame.maxY <= feed.frame.maxY && rule.isHittableOnScreen
+        }
+        if let start {
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            let orientation = XCUIDevice.shared.orientation.rawValue
+            let window = app.windows.firstMatch
+            let frame = window.exists ? window.frame : nil
+            let scrim = app.sidebarScrim
+            let exists = scrim.exists
+            attachMeasurements("gram-unread-layout", [
+                "ms": elapsed, "orientation_raw": orientation,
+                "window_width_pt": frame.map { Int($0.width.rounded()) },
+                "window_height_pt": frame.map { Int($0.height.rounded()) },
+                "scrim_exists": exists ? 1 : 0,
+                "scrim_hittable": exists ? (scrim.isHittableOnScreen ? 1 : 0) : nil,
+                "rule_hittable_on_screen": landed ? 1 : (rule.exists ? (rule.isHittableOnScreen ? 1 : 0) : nil)
+            ])
         }
         XCTAssertTrue(landed, "the feed should open with the unread rule on screen below the header; rule \(rule.frame), header bottom \(header.frame.maxY), feed \(feed.frame)",
                       file: file, line: line)
@@ -298,8 +315,9 @@ final class GramTests: XCTestCase {
     /// Opening Gram when all unread messages (`g2`–`g4`) are visible on screen clears the
     /// unread badge/count automatically without tapping Read all (both iPhone and iPad).
     func testVisibleUnreadMessagesAreMarkedReadAutomaticallyWithoutReadAll() {
+        let start = hasSidebar ? ProcessInfo.processInfo.systemUptime : nil
         let app = launchGram()
-        assertOpensAtTheUnreadRule(app, count: 3)
+        assertOpensAtTheUnreadRule(app, count: 3, measureFrom: start)
         XCTAssertTrue(waitUntilUnreadBadgeClears(app, timeout: 6),
                       "visible unread messages should clear the unread count automatically without tapping Read all")
     }
@@ -1297,6 +1315,18 @@ final class GramTests: XCTestCase {
     private func attachmentCard(_ app: XCUIApplication, message id: String) -> XCUIElement {
         app.otherElements["gram-bubble-\(id)"]
             .descendants(matching: .button)["gram-attachment-open"].firstMatch
+    }
+
+    /// #1195: tapping a quote whose original was deleted says so (it did nothing).
+    func testTappingAQuoteOfADeletedMessageSaysItIsGone() {
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_QUOTE": "1"])
+        let quote = app.buttons["gram-reply-preview-gone1"]
+        XCTAssertTrue(quote.exists(within: 10), "the reply should show what it quotes")
+        for _ in 0..<3 where !quote.isHittableOnScreen { app.swipeUp() }
+        quote.tap()
+        let status = app.staticTexts["gram-jump-status"]
+        XCTAssertTrue(status.exists(within: 4))
+        XCTAssertEqual(status.label, "Original message is no longer available")
     }
 
     /// clientloop's zip (g2): tapping anywhere on its card opens it, and the card carries no

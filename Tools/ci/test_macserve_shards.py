@@ -36,7 +36,7 @@ import tempfile
 import textwrap
 import unittest
 
-from changed_tests import IPHONE_SHARDS
+from changed_tests import IPHONE_SHARDS, UI_SELECTOR
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_SHARD = "smoke"
@@ -83,12 +83,13 @@ class MacserveShardTests(unittest.TestCase):
     def test_selectors_name_existing_classes_and_methods(self):
         for shard, selectors in self.ui.items():
             for selector in selectors:
-                target, name, *method = selector.split("/")
-                key = "%s/%s" % (target, name)
+                match = UI_SELECTOR.fullmatch(selector)
+                self.assertIsNotNone(match, "%s: invalid selector %s" % (shard, selector))
+                key, method = match.groups()
                 known = self.in_app if shard == IN_APP_SHARD else self.classes
                 self.assertIn(key, known, "%s: %s is no test class" % (shard, selector))
                 if method:
-                    self.assertIn(method[0].removesuffix("()"), known[key], "%s: %s" % (shard, selector))
+                    self.assertIn(method, known[key], "%s: %s" % (shard, selector))
 
     def test_every_class_runs_in_one_iphone_shard_or_on_ipad(self):
         whole = {shard: {s for s in selectors if s.count("/") == 1} for shard, selectors in self.ui.items()}
@@ -113,22 +114,26 @@ class MacserveShardTests(unittest.TestCase):
                          "every HerdrInAppTests class with tests runs in %s, once" % IN_APP_SHARD)
 
     def test_in_app_tests_do_not_replace_their_originals_yet(self):
-        # Each in-app test names the UI test it copies. The originals stay until the group has
-        # shown 20 clean full runs; then this test goes, together with them.
-        named, copies = {}, []
+        # An in-app test that copies a UI test names it; one that needs the app's insides and has
+        # no UI version says "No UI original". The originals stay until the group has shown 20
+        # clean full runs; then this test goes, together with them.
+        named, tests = {}, []
         for path in sorted((ROOT / "HerdrInAppTests").rglob("*.swift")):
             above = []  # the comment and attribute lines right above the current line
             for line in path.read_text().splitlines():
                 test = re.search(r"\bfunc\s+(test\w*)\s*\(", line)
                 if test:
-                    original = re.search(r"In-process version of `(HerdrUITests/\w+/\w+)`", "\n".join(above))
-                    self.assertTrue(original, "%s: %s names no original" % (path.name, test.group(1)))
-                    self.assertNotIn(original.group(1), named, "two in-app tests copy one original")
-                    named[original.group(1)] = path.name
-                    copies.append(test.group(1))
+                    comment = "\n".join(above)
+                    original = re.search(r"In-process version of `(HerdrUITests/\w+/\w+)`", comment)
+                    self.assertTrue(original or "No UI original" in comment,
+                                    "%s: %s names no original" % (path.name, test.group(1)))
+                    if original:
+                        self.assertNotIn(original.group(1), named, "two in-app tests copy one original")
+                        named[original.group(1)] = path.name
+                    tests.append(test.group(1))
                 above = above + [line] if re.match(r"\s*(///|@)", line) else []
         # A test in a class `test_classes` does not recognise would run in no shard.
-        self.assertEqual(sorted(copies), sorted(m for methods in self.in_app.values() for m in methods),
+        self.assertEqual(sorted(tests), sorted(m for methods in self.in_app.values() for m in methods),
                          "an in-app test is outside a recognised test class")
         for selector, source in named.items():
             key, method = selector.rsplit("/", 1)

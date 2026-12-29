@@ -43,5 +43,8 @@ final class PrivacyManifestTests: XCTestCase {
             XCTAssertEqual(entry?.purposes.contains("NSPrivacyCollectedDataTypePurposeAppFunctionality"), true,
                            "\(type) is kept for App Functionality")
         }
+        let device = collected.first { $0.type == "NSPrivacyCollectedDataTypeDeviceID" }
+        XCTAssertEqual(device?.purposes.contains("NSPrivacyCollectedDataTypePurposeAnalytics"), true,
+                       "the usage count's random install id is a DeviceID kept for Analytics")
     }
 }

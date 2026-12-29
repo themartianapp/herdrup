@@ -63,6 +63,24 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertLessThanOrEqual(gap, 32, "\(moment): at most about 20 pt between the model label and the composer")
     }
 
+    /// Opens a built-in side-panel tool (`files`, `prompts`, `terminal`) either by selecting its
+    /// existing tab pill or by choosing it from the "Made in this chat" start page (`+`).
+    private func openSidePanelTool(_ id: String, in app: XCUIApplication) {
+        let tab = app.buttons["side-panel-tab-tool:" + id].firstMatch
+        if tab.exists {
+            tab.tap()
+            return
+        }
+        let row = app.buttons["side-panel-open-" + id].firstMatch
+        if !row.exists(within: 2) {
+            let plus = app.buttons["side-panel-plus"].firstMatch
+            XCTAssertTrue(plus.exists(within: 5), "Missing side-panel-plus button:\n\(app.debugDescription)")
+            plus.tap()
+        }
+        XCTAssertTrue(row.exists(within: 5), "Missing side-panel-open-\(id) row:\n\(app.debugDescription)")
+        row.tap()
+    }
+
     func testChatToolsKeepTheConversationAndReuseWithoutSending() {
         let wide = UIDevice.current.userInterfaceIdiom == .pad
         if wide {
@@ -76,6 +94,7 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
         let initialWidth = chat.frame.width
         toggle.tap()
+        openSidePanelTool("files", in: app)
         let file = app.buttons["Reports/Release.md"].firstMatch
         XCTAssertTrue(file.exists(within: 8), app.debugDescription)
         XCTAssertFalse(app.buttons["OtherAgent.md"].exists)
@@ -101,8 +120,9 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(gridToggle.isSelected)
         file.tap()
         XCTAssertTrue(app.staticTexts["Release notes"].firstMatch.exists(within: 5), app.debugDescription)
-        // 3C: Markdown preview shows open-doc tabs and quiet footer, never browser controls.
-        XCTAssertTrue(element(app, "chat-preview-doctabs").exists(within: 5), app.debugDescription)
+        // Single top tab row holds the open file tab; Markdown preview keeps its quiet footer, never browser controls.
+        let fileTab = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "side-panel-tab-file:")).firstMatch
+        XCTAssertTrue(fileTab.exists(within: 5), app.debugDescription)
         XCTAssertTrue(element(app, "chat-preview-footer").exists(within: 5), app.debugDescription)
         XCTAssertFalse(element(app, "chat-preview-browser-bar").exists)
         if wide && initialWidth >= 600 {
@@ -114,8 +134,8 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Chat tools - document", fullScreen: true)
         app.buttons["Raw"].firstMatch.tap()
         XCTAssertTrue(element(app, "chat-preview-source").exists(within: 5))
-        // 3C: HTML preview gets browser controls; iPhone hides the viewport toggle.
-        app.buttons["chat-tool-files"].tap()
+        // HTML preview gets browser controls; iPhone hides the viewport toggle.
+        openSidePanelTool("files", in: app)
         let htmlFile = app.buttons["Preview.html"].firstMatch
         XCTAssertTrue(htmlFile.exists(within: 8), app.debugDescription)
         htmlFile.tap()
@@ -124,7 +144,7 @@ final class ChatUXSmokeTests: XCTestCase {
             XCTAssertFalse(element(app, "chat-preview-viewport-toggle").exists,
                            "iPhone must not show the phone/desktop viewport toggle")
         }
-        app.buttons["chat-tool-terminal"].tap()
+        openSidePanelTool("terminal", in: app)
         XCTAssertTrue(element(app, "terminal-surface").exists(within: 5))
         let sideKeys = element(app, "chat-tool-terminal-keys")
         XCTAssertTrue(sideKeys.exists(within: 5), app.debugDescription)
@@ -160,13 +180,13 @@ final class ChatUXSmokeTests: XCTestCase {
             selectAgent("llm-opt", in: app)
             XCTAssertTrue(panel.gone(within: 5), "Agent B must keep its own closed toolbar state")
             selectAgent("herdr-app", in: app)
-            XCTAssertTrue(panel.exists(within: 5), "Returning to Agent A must keep the right toolbar open")
-            XCTAssertEqual(app.staticTexts["chat-tools-title"].firstMatch.label, "Terminal")
+            XCTAssertTrue(panel.exists(within: 5), "Returning to Agent A must keep the side panel open")
+            XCTAssertTrue(app.buttons["side-panel-tab-tool:terminal"].firstMatch.isSelected)
             XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == first },
                           "Returning to Agent A must keep the selected shell \(first), got \(copy.label)")
         }
         record(app, "Chat tools - shared shell", fullScreen: true)
-        app.buttons["chat-tool-prompts"].tap()
+        openSidePanelTool("prompts", in: app)
         let reuse = app.buttons.matching(NSPredicate(format: "label == %@", "Add to draft")).firstMatch
         XCTAssertTrue(reuse.exists(within: 8), app.debugDescription)
         record(app, "Chat tools - prompts", fullScreen: true)
@@ -194,7 +214,7 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "keep this draft")
 
         app.buttons["chat-tools-toggle"].tap()
-        app.buttons["chat-tool-terminal"].tap()
+        openSidePanelTool("terminal", in: app)
 
         let agentSurface = element(app, "terminal-surface")
         XCTAssertTrue(agentSurface.exists(within: 5), app.debugDescription)
@@ -257,7 +277,7 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
 
         app.buttons["chat-tools-toggle"].tap()
-        app.buttons["chat-tool-terminal"].tap()
+        openSidePanelTool("terminal", in: app)
 
         let picker = app.buttons["chat-tool-terminal-picker"]
         XCTAssertTrue(picker.exists(within: 5), app.debugDescription)
@@ -344,12 +364,12 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
 
         let panel = element(app, "chat-tools-panel")
-        let toolTitle = app.staticTexts["chat-tools-title"].firstMatch
+        let terminalTab = app.buttons["side-panel-tab-tool:terminal"].firstMatch
         let copy = app.buttons["chat-tool-terminal-copy-pane-id"]
         let create = app.buttons["chat-tool-terminal-new"]
 
         tapFrontToolsToggle(in: app)
-        app.buttons["chat-tool-terminal"].tap()
+        openSidePanelTool("terminal", in: app)
         XCTAssertTrue(create.exists(within: 5), app.debugDescription)
         let agentCopyLabel = copy.label
         create.tap()
@@ -357,16 +377,21 @@ final class ChatUXSmokeTests: XCTestCase {
         let shellCopyLabel = copy.label
 
         if wide {
-            // Switching Chat -> Terminal -> Chat must not forget the open right toolbar.
+            // Switching Chat -> Terminal -> Chat must not forget the open side panel.
             app.buttons["chat-switch-terminal"].tap()
             XCTAssertTrue(panel.gone(within: 5))
             app.buttons["chat-switch-chat"].tap()
-            XCTAssertTrue(panel.exists(within: 5), "Returning from Terminal mode must restore the right toolbar")
-            XCTAssertEqual(toolTitle.label, "Terminal")
+            XCTAssertTrue(panel.exists(within: 5), "Returning from Terminal mode must restore the side panel")
+            XCTAssertTrue(terminalTab.exists(within: 5) && terminalTab.isSelected)
             XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == shellCopyLabel },
                           "Expected shell \(shellCopyLabel), got \(copy.label)")
         }
 
+        // Dismiss the phone sheet before using the underlying navigation bar.
+        if !wide {
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            XCTAssertTrue(panel.gone(within: 5))
+        }
         // Switch to Agent B: B has its own closed state.
         selectAgent("llm-opt", in: app)
         XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
@@ -376,8 +401,8 @@ final class ChatUXSmokeTests: XCTestCase {
         selectAgent("herdr-app", in: app)
         XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
         if wide {
-            XCTAssertTrue(panel.exists(within: 5), "Agent A must reopen its right toolbar")
-            XCTAssertEqual(toolTitle.label, "Terminal")
+            XCTAssertTrue(panel.exists(within: 5), "Agent A must reopen its side panel")
+            XCTAssertTrue(terminalTab.exists(within: 5) && terminalTab.isSelected)
             XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == shellCopyLabel },
                           "Agent A must keep selected shell \(shellCopyLabel), got \(copy.label)")
             // Only explicit user close forgets it.
@@ -387,13 +412,13 @@ final class ChatUXSmokeTests: XCTestCase {
             XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
             selectAgent("herdr-app", in: app)
             XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
-            XCTAssertTrue(panel.gone(within: 5), "Explicitly closed toolbar must stay closed on return")
+            XCTAssertTrue(panel.gone(within: 5), "Explicitly closed panel must stay closed on return")
         } else {
             // Phone width: never open a covering panel on return, but remember the terminal for when opened.
             XCTAssertTrue(panel.gone(within: 5), "Phone width must not restore a covering tools panel")
             tapFrontToolsToggle(in: app)
             XCTAssertTrue(panel.exists(within: 5), app.debugDescription)
-            XCTAssertEqual(toolTitle.label, "Terminal")
+            XCTAssertTrue(terminalTab.exists(within: 5) && terminalTab.isSelected)
             XCTAssertTrue(poll(5, every: 0.1) { copy.exists && copy.label == shellCopyLabel },
                           "Reopening on phone width must keep selected shell \(shellCopyLabel), got \(copy.label)")
         }
@@ -412,15 +437,15 @@ final class ChatUXSmokeTests: XCTestCase {
         let panel = element(app, "chat-tools-panel")
         XCTAssertTrue(panel.exists(within: 5), app.debugDescription)
 
-        // Icon switch has all 4 tools and shows the current tool title.
+        // Start page opens with "Made in this chat" and opens Terminal, Your messages, and Files as tabs.
         let toolTitle = app.staticTexts["chat-tools-title"].firstMatch
         XCTAssertTrue(toolTitle.exists(within: 5), app.debugDescription)
-        for (id, name) in [("preview", "Preview"), ("terminal", "Terminal"), ("prompts", "Prompts"), ("files", "Files")] {
-            let tab = app.buttons["chat-tool-" + id]
-            XCTAssertTrue(tab.exists(within: 5), "Missing chat tool icon tab \(id)")
-            tab.tap()
+        XCTAssertEqual(toolTitle.label, "Made in this chat")
+        for id in ["terminal", "prompts", "files"] {
+            openSidePanelTool(id, in: app)
+            let tab = app.buttons["side-panel-tab-tool:" + id].firstMatch
+            XCTAssertTrue(tab.exists(within: 5), "Missing side panel tab \(id)")
             XCTAssertTrue(tab.isSelected)
-            XCTAssertEqual(toolTitle.label, name)
         }
 
         if wide {
@@ -441,25 +466,26 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(audio.exists(within: 8), app.debugDescription)
         audio.tap()
 
-        // Docked beside the chat (iPad landscape) or covering it (iPhone, narrow iPad
-        // windows), media plays in the Preview tab; it never jumps to a full-screen viewer.
+        // Docked beside the chat (iPad landscape) or in the sheet (iPhone, narrow iPad
+        // windows), media plays in its file tab; it never jumps to a full-screen viewer.
         do {
             let player = element(app, "preview-media-player")
             XCTAssertTrue(player.exists(within: 8), app.debugDescription)
             XCTAssertTrue(app.buttons["preview-media-play-pause"].firstMatch.exists(within: 5))
             XCTAssertTrue(app.buttons["preview-media-fullscreen"].firstMatch.exists(within: 5))
-            XCTAssertEqual(toolTitle.label, "Preview")
+            let mediaTab = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "side-panel-tab-file:")).firstMatch
+            XCTAssertTrue(mediaTab.exists(within: 5) && mediaTab.isSelected)
             record(app, wide ? "Chat tools - floating panel inline media" : "Chat tools - covering panel inline media",
                    fullScreen: true)
 
-            // Opened by a tap, it plays once. Paused, it stays paused when the Preview is
-            // rebuilt: before the fix a tab switch made a new player that started again.
+            // Opened by a tap, it plays once. Paused, it stays paused when the tab is
+            // switched away and back: before the fix a tab switch made a new player that started again.
             let playPause = app.buttons["preview-media-play-pause"].firstMatch
             XCTAssertTrue(poll(5, every: 0.1) { playPause.label == "Pause" }, "Inline media should start once when opened")
             playPause.tap()
             XCTAssertTrue(poll(3, every: 0.1) { playPause.label == "Play" }, "Pause did not take")
-            app.buttons["chat-tool-files"].tap()
-            app.buttons["chat-tool-preview"].tap()
+            openSidePanelTool("files", in: app)
+            mediaTab.tap()
             XCTAssertTrue(playPause.exists(within: 5), app.debugDescription)
             XCTAssertFalse(poll(2, every: 0.1) { playPause.label == "Pause" },
                            "Paused media started playing again after switching tabs")
@@ -479,6 +505,7 @@ final class ChatUXSmokeTests: XCTestCase {
         ])
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
         app.buttons["chat-tools-toggle"].tap()
+        openSidePanelTool("files", in: app)
 
         let video = app.buttons["Videos/Demo.mp4"].firstMatch
         XCTAssertTrue(video.exists(within: 8), app.debugDescription)
@@ -497,6 +524,32 @@ final class ChatUXSmokeTests: XCTestCase {
                       "Large streamed video should start playing once downloaded")
     }
 
+    /// A video this device cannot play says so and can be shared, instead of a player that
+    /// stays at 0:00.
+    func testChatToolsSaysAVideoCannotBePlayed() {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            rotated = true
+        }
+        let app = launch(environment: [
+            "HERDR_CHAT_UX_TOOLS": "1",
+            "HERDR_CHAT_UX_STATIC": "1",
+            "HERDR_CHAT_UX_WEBM": "1",
+        ])
+        XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
+        app.buttons["chat-tools-toggle"].tap()
+        openSidePanelTool("files", in: app)
+
+        let video = app.buttons["Videos/Demo.webm"].firstMatch
+        XCTAssertTrue(video.exists(within: 8), app.debugDescription)
+        video.tap()
+
+        XCTAssertTrue(element(app, "preview-media-unplayable").exists(within: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["preview-media-play-pause"].firstMatch.exists, "no player for a file that cannot play")
+        XCTAssertTrue(app.buttons["preview-media-share"].firstMatch.isHittableOnScreen, app.debugDescription)
+        record(app, "Chat tools - video that cannot be played", fullScreen: true)
+    }
+
     func testChatToolsSlidePreservesTheSelectedTabAndDraft() {
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
         let toggle = app.buttons["chat-tools-toggle"]
@@ -508,9 +561,9 @@ final class ChatUXSmokeTests: XCTestCase {
         toggle.tap()
         XCTAssertTrue(panel.exists(within: 5))
         let panelFrame = panel.frame
-        for name in ["preview", "terminal", "files", "prompts"] {
-            let tab = app.buttons["chat-tool-" + name]
-            tab.tap()
+        for name in ["terminal", "files", "prompts"] {
+            openSidePanelTool(name, in: app)
+            let tab = app.buttons["side-panel-tab-tool:" + name].firstMatch
             XCTAssertTrue(tab.isSelected)
             XCTAssertEqual(panel.frame.minX, panelFrame.minX, accuracy: 1)
             XCTAssertEqual(panel.frame.width, panelFrame.width, accuracy: 1)
@@ -533,7 +586,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let app = launch()
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
         app.buttons["chat-tools-toggle"].tap()
-        app.buttons["chat-tool-prompts"].tap()
+        openSidePanelTool("prompts", in: app)
         let search = app.textFields["chat-tools-prompts-field"]
         XCTAssertTrue(search.exists(within: 5))
         search.tap()

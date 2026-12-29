@@ -19,7 +19,8 @@ commits are its only record of who is in it: `step` reads the members back from 
 `step` says what the batch's checks mean: waiting, green, red, studio (every failure is a test
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
 closed, went red or was withdrawn, or main has since changed a file the batch changes or one
-that affects everything: close its pull request, then start again). `main_ahead` counts the commits on main that the batch was
+that affects everything: close its pull request, then start again). A change to UI test selectors
+with Swift sources may cross unrelated non-app changes. `main_ahead` counts the commits on main that the batch was
 not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
@@ -33,10 +34,14 @@ import tempfile
 import time
 import urllib.request
 
+from changed_tests import UI_SELECTOR
+from ci_scope import BUILD_DIRS, is_no_ui_path
+
 REPO = "themartianapp/herdrup"
 READY = "ci/batch"
 PREFIX = "train/"
-ALONE = (".github/", ".macserve.json", "Tools/ci/")
+SIMULATOR_CONFIG = ".macserve.json"
+ALONE = (".github/", SIMULATOR_CONFIG, "Tools/ci/")
 # With ALONE, what can affect everything: never separate from another change.
 SHARED = re.compile(r"^(project\.yml|(.*/)?Package\.(swift|resolved))$")
 VERSION = re.compile(r"^[+-]\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\b", re.M)
@@ -57,9 +62,18 @@ def git(*args, check=True):
 
 
 def changed(base, head):
-    """Files that differ since the two parted. A rename counts as both its names."""
+    """Root-relative paths -> regular file wherever present. A rename counts as both names."""
     fork = git("merge-base", base, head).stdout.strip()
-    return set(git("diff", "--no-renames", "--name-only", "-z", fork, head).stdout.split("\0")) - {""}
+    diff = git("diff", "--raw", "--no-renames", "--no-relative", "-z", fork, head).stdout
+    # With renames off, every header has exactly one path. Inspect both modes: even a
+    # .swift file can link outside the build directories. 000000 means add or delete.
+    fields = iter(diff.split("\0"))
+    regular = {"000000", "100644", "100755"}
+    paths = {}
+    for header, path in zip(fields, fields):
+        old, new, _ = header[1:].split(" ", 2)
+        paths[path] = old in regular and new in regular
+    return paths
 
 
 def checks_of(pr):
@@ -160,13 +174,50 @@ def verdict(checks, required):
     return ("waiting", open_) if open_ else ("green", [])
 
 
+def only_ui_selectors(main, head):
+    """The same simulator configuration except for test lists in existing UI shards."""
+    configs = []
+    for rev in (main, head):
+        blob = git("show", f"{rev}:{SIMULATOR_CONFIG}", check=False)
+        if blob.returncode:
+            return False
+        try:
+            config = json.loads(blob.stdout)
+            shards = config["ui_test"]["shards"]
+        except (ValueError, KeyError, TypeError):
+            return False
+        if not isinstance(shards, dict):
+            return False
+        for name, tests in shards.items():
+            if not isinstance(tests, list) or not tests or not all(
+                    isinstance(test, str) and UI_SELECTOR.fullmatch(test)
+                    for test in tests):
+                return False
+            shards[name] = None
+        configs.append(config)
+    return configs[0] == configs[1]
+
+
 def overlap(head, main):
     """Files that make `head` untested on top of `main`: changed on both sides since they parted,
-    or on either side and shared by everything."""
-    ours, theirs = changed(main, head), changed(head, main)
+    or on either side and shared by everything. Simulator shards stay tested over changes
+    that skip the simulator, provided the batch cannot change the app's build inputs."""
+    theirs = changed(head, main).keys()
     if not theirs:
         return []
-    return sorted(ours & theirs | {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)})
+    inputs = changed(main, head)
+    ours = inputs.keys()
+    shared = {f for f in ours | theirs if f.startswith(ALONE) or SHARED.match(f)}
+    # A project or package manifest can make a previously unrelated path a build input.
+    # So can a script shard. Only test selectors can cross unrelated main changes.
+    if (shared == {SIMULATOR_CONFIG} and SIMULATOR_CONFIG in ours
+            and all(is_no_ui_path(f) for f in theirs)
+            and all(f == SIMULATOR_CONFIG or (f.startswith(BUILD_DIRS) and f.endswith(".swift"))
+                    for f in ours)
+            and all(inputs.values())
+            and only_ui_selectors(main, head)):
+        return sorted(ours & theirs)
+    return sorted(ours & theirs | shared)
 
 
 def only_launch_failures(cases):
