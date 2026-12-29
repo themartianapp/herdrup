@@ -566,7 +566,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let app = launch(environment: ["HERDR_CHAT_UX_TOOLS": "1", "HERDR_CHAT_UX_STATIC": "1"])
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12), app.debugDescription)
         app.buttons["chat-tools-toggle"].tap()
-        app.buttons["chat-tool-files"].tap()
+        openSidePanelTool("files", in: app)
         let search = app.textFields["chat-tools-files-field"]
         XCTAssertTrue(search.exists(within: 5), app.debugDescription)
         search.tap()
