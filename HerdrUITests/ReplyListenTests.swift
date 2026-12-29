@@ -177,9 +177,27 @@ final class ReplyListenTests: XCTestCase {
         let stop = app.buttons["Stop dictation"].firstMatch
         XCTAssertTrue(stop.exists(within: 5), app.debugDescription)
 
+        // A disabled Listen control has a frame but no XCTest hit point. Tap its actual
+        // position to check that the dictation keeps the audio session and stop button.
+        let buttons = app.buttons.matching(identifier: "chat-listen")
+        var target: (button: XCUIElement, frame: CGRect)?
+        XCTAssertTrue(poll(5, every: 0.2) {
+            for button in buttons.allElementsBoundByIndex.reversed() {
+                if let frame = button.frameOnScreen {
+                    target = (button, frame)
+                    return true
+                }
+            }
+            return false
+        }, app.debugDescription)
+        guard let target else { return }
+        XCTAssertFalse(target.button.isEnabled, "Listen must be disabled while dictating")
+        let origin = app.frame.origin
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: target.frame.midX - origin.x, dy: target.frame.midY - origin.y)).tap()
         let player = app.descendants(matching: .any)["listen-player"].firstMatch
-        visibleListenButton(app).tap()
         XCTAssertFalse(player.exists(within: 3), "Listen must not start over a dictation")
+        XCTAssertTrue(stop.waitForHittable(timeout: 5), "Dictation must still be stoppable")
         record(app, "Listen - off while dictating")
         stop.tap()
         // This dictation's upload fails, so its end shows as the alert.
