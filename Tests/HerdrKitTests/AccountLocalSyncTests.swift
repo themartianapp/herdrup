@@ -1041,8 +1041,11 @@ final class AccountLocalSyncTests: XCTestCase {
             let promptID = UUID()
             let store = FakeLocalStore(machines: [machine("pi")], keys: [localID])
             store.setPrompts([LocalPrompt(id: promptID, title: "", text: "status?")])
-            let sync = try AccountLocalSync(engine: engine(), store: store)
+            let states = InMemorySyncStateStore()
+            let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states),
+                                            store: store)
             await syncWithFailedPush(sync, .networkConnectionLost, landing: landing)
+            let held = try lastPush()
 
             XCTAssertTrue(store.removeMachine(localID))
             store.setPrompts([])
@@ -1051,6 +1054,22 @@ final class AccountLocalSyncTests: XCTestCase {
             XCTAssertEqual(store.prompts, [], "landed: \(landing)")
             XCTAssertNil(accountNickname, "landed: \(landing)")
             XCTAssertNil(service.body("prompts", promptID.uuidString.lowercased()), "landed: \(landing)")
+
+            if !landing {
+                // Both creates reach the account after the first removal. Reconcile them
+                // and discard the obsolete landing records once the deletions succeed.
+                XCTAssertEqual(service.handle(held).status, 200)
+                XCTAssertNotNil(accountNickname)
+                XCTAssertNotNil(service.body("prompts", promptID.uuidString.lowercased()))
+                _ = try await sync.run()
+                XCTAssertNil(accountNickname)
+                XCTAssertNil(service.body("prompts", promptID.uuidString.lowercased()))
+                XCTAssertEqual(store.machines, [])
+                XCTAssertEqual(store.prompts, [])
+            }
+            let saved = try XCTUnwrap(states.loadSyncState())
+            XCTAssertNil(saved.landedMachines)
+            XCTAssertNil(saved.landedPrompts)
         }
     }
 

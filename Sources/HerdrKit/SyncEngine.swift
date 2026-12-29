@@ -220,7 +220,7 @@ public actor SyncEngine {
     /// The service's clock in its last answer, and when that arrived.
     private var serviceClock: (nowMs: Int, readAt: ContinuousClock.Instant)?
     /// The settings in the push that is out now.
-    private var sending: Set<SyncKey> = []
+    private var sending: Set<String> = []
 
     public init(session: AccountSession, store: SyncStateStore, now: @escaping @Sendable () -> Date = { Date() }) throws {
         self.session = session
@@ -274,12 +274,16 @@ public actor SyncEngine {
     /// `SyncState.agreedSettings` without the settings in a push that is still out: a refusal
     /// would put those back.
     public func settledAgreedSettings() -> [String: AgreedSetting] {
-        (state.agreedSettings ?? [:]).filter { !sending.contains(.setting($0.key)) }
+        (state.agreedSettings ?? [:]).filter { !sending.contains($0.key) }
     }
 
     /// The machines whose copy on the account is still the one in `SyncState.landedMachines`.
     public func landedMachines() -> Set<String> {
-        Set((state.landedMachines ?? [:]).filter { serverRev(SyncKey(.hosts, $0.key)) == $0.value }.keys)
+        Set(currentMachineLandings().keys)
+    }
+
+    private func currentMachineLandings() -> [String: Int] {
+        (state.landedMachines ?? [:]).filter { serverRev(SyncKey(.hosts, $0.key)) == $0.value }
     }
 
     /// The prompts whose copy on the account is still the one in `SyncState.landedPrompts`.
@@ -439,17 +443,17 @@ public actor SyncEngine {
             ItemSend(id: UUID(), change: $0, baseRev: serverRev($0.key), notAfter: notAfter,
                      agreedBefore: $0.key.collection == .settings ? state.agreedSettings?[$0.key.id] : nil)
         }
+        defer { sending = [] }
         if !sends.isEmpty {
             var journaled = state
             journaled.itemSends = (state.itemSends ?? []) + sends
             for send in sends where send.change.key.collection == .settings {
+                sending.insert(send.change.key.id)
                 journaled.setAgreed(send.change.key.id, AgreedSetting(value: nil))
             }
             try store.saveSyncState(journaled)
             state = journaled
         }
-        sending = Set(sends.map(\.change.key))
-        defer { sending = [] }
         let client = session.client
         do {
             let result = try await session.authorized {
@@ -556,6 +560,18 @@ public actor SyncEngine {
     /// Ends the sends that the account's copy, complete up to `nowMs`, decides. `before` is that
     /// copy as it was until this pull.
     private func settleSends(asOf nowMs: Int?, before: [SyncItem]) {
+        // A later landing can inherit the old prompt order, so prune only after settling.
+        // Pulls without outstanding sends can also supersede or delete a landed item.
+        defer {
+            if state.landedMachines != nil {
+                let current = currentMachineLandings()
+                state.landedMachines = current.isEmpty ? nil : current
+            }
+            if state.landedPrompts != nil {
+                let current = landedPrompts()
+                state.landedPrompts = current.isEmpty ? nil : current
+            }
+        }
         guard var sends = state.itemSends else { return }
         for key in Set(sends.map(\.change.key)) {
             guard let item = state.items.first(where: { $0.key == key }) else { continue }
