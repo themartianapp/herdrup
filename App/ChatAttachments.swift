@@ -390,8 +390,9 @@ private struct ChatAttachmentImageTile: View {
         while !Task.isCancelled {
             do {
                 return try await fetchThumbnail(messageID)
-            } catch GramError.fileTooLarge {
-                skippedPrefetch = true
+            } catch GramError.fileTooLarge, is CancellationError {
+                // A cancelled shared download also wakes waiters whose own task is still live.
+                if !Task.isCancelled { skippedPrefetch = true }
                 return
             } catch {
                 guard !Task.isCancelled else { return }
