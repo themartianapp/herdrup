@@ -131,9 +131,9 @@ final class FakeSyncService: @unchecked Sendable {
     private func apply(collection: String, id: String, baseRev: Int?, deleted: Bool, body: String?) -> Int? {
         let k = key(collection, id)
         let existing = items[k]?.stored
-        if let baseRev, baseRev != (existing?.rev ?? 0) { return nil }
         if deleted && existing == nil { return 0 }
         if let existing, existing.deleted == deleted, existing.body == body { return existing.rev }
+        if let baseRev, baseRev != (existing?.rev ?? 0) { return nil }
         syncRev += 1
         items[k] = (collection, id, Stored(rev: syncRev, updatedMs: nowMs, deleted: deleted,
                                            body: deleted ? nil : body))

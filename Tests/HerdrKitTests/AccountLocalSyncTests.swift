@@ -1173,6 +1173,86 @@ final class AccountLocalSyncTests: XCTestCase {
         XCTAssertEqual(accountPrompt?["order"] as? Double, 3)
     }
 
+    func testPromptConflictSurvivesFailedPullAndRelaunch() async throws {
+        for deleted in [false, true] {
+            for edited in [false, true] {
+                useNewAccount()
+                let service = self.service!
+                let states = InMemorySyncStateStore()
+                let store = FakeLocalStore(machines: [])
+                store.setPrompts([prompt("original")])
+                let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+                _ = try await sync.run()
+                store.setPrompts([prompt("sent")])
+                await syncWithFailedPush(sync, .networkConnectionLost, landing: true)
+                let id = localID.uuidString.lowercased()
+                service.write("prompts", id, body: deleted ? nil : ["text": "web", "order": 3])
+                AccountServiceStub.handler = { request in
+                    if request.method == "GET", request.path == "/v1/sync" { return .error(503, "unavailable") }
+                    return service.handle(request)
+                }
+                do {
+                    _ = try await sync.run()
+                    XCTFail("expected the pull after the conflict to fail")
+                } catch AccountError.refused(503, _, _, _, _) {}
+                AccountServiceStub.handler = { service.handle($0) }
+                if deleted { service.pruneTombstones() }
+                if edited { store.setPrompts([prompt("later")]) }
+                let saved = try JSONEncoder().encode(XCTUnwrap(states.loadSyncState()))
+                let disk = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: saved))
+                let retry = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: disk), store: store)
+                let summary = try await retry.run()
+                let expected = edited ? "later" : (deleted ? nil : "web")
+                XCTAssertEqual(summary.conflicts, edited ? 0 : 1)
+                XCTAssertEqual(store.prompts, expected.map { [prompt($0)] } ?? [])
+                XCTAssertEqual(accountPrompt?["text"] as? String, expected)
+                if !deleted { XCTAssertEqual(accountPrompt?["order"] as? Double, 3) }
+                let pushes = AccountServiceStub.requests.count { $0.method == "POST" }
+                let settled = try await retry.run()
+                XCTAssertEqual(settled.conflicts, 0)
+                XCTAssertEqual(AccountServiceStub.requests.count { $0.method == "POST" }, pushes)
+            }
+        }
+    }
+
+    func testPromptCreateConflictDuringSecondPassKeepsAccountCopy() async throws {
+        for failPull in [false, true] {
+            useNewAccount()
+            let service = self.service!
+            let id = localID.uuidString.lowercased()
+            let states = InMemorySyncStateStore()
+            let store = FakeLocalStore(machines: [])
+            store.setPrompts([prompt("phone")])
+            func relaunched() throws -> AccountLocalSync {
+                try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+            }
+            AccountServiceStub.handler = { request in
+                if request.path == "/v1/sync" {
+                    if request.method == "POST" {
+                        service.write("prompts", id, body: ["text": "web", "order": 3])
+                    } else if failPull, service.body("prompts", id) != nil {
+                        return .error(503, "unavailable")
+                    }
+                }
+                return service.handle(request)
+            }
+            do {
+                let summary = try await relaunched().run()
+                XCTAssertFalse(failPull)
+                XCTAssertEqual(summary.conflicts, 1)
+                XCTAssertEqual(store.prompts, [prompt("web")])
+            } catch AccountError.refused(503, _, _, _, _) {
+                XCTAssertTrue(failPull)
+            }
+            AccountServiceStub.handler = { service.handle($0) }
+            let recovery = try await relaunched().run()
+            XCTAssertEqual(recovery.conflicts, failPull ? 1 : 0)
+            XCTAssertEqual(store.prompts, [prompt("web")])
+            XCTAssertEqual(accountPrompt?["text"] as? String, "web")
+            XCTAssertEqual(accountPrompt?["order"] as? Double, 3)
+        }
+    }
+
     func testNewerLocalPromptSurvivesAConflictWithAnUnansweredWrite() async throws {
         let store = FakeLocalStore(machines: [])
         store.setPrompts([prompt("old")])
