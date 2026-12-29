@@ -271,6 +271,9 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     /// not scrolled yet (`anchorRestoreSettled`). Its scroll runs only while the generation is
     /// unchanged, so reader input advances the generation to retire it.
     private var queuedAnchorRestore: Int?
+    /// Find closed and nothing has moved the chat since: the first scroll sample at the bottom
+    /// follows the tail again (`resumesTailFollowAfterFind`).
+    private var tailFollowAwaitsBottom = false
 
     public init() {}
 
@@ -288,6 +291,7 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     /// every input sample: with nothing to retire it leaves the generation alone, so the
     /// reader's own reveals at the top keep their anchor.
     public mutating func readerInput(hadSettledJump: Bool) {
+        tailFollowAwaitsBottom = false
         olderFetchOwner = nil
         let restoreQueued = hasQueuedAnchorRestore
         queuedAnchorRestore = nil
@@ -392,6 +396,7 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     /// its navigation generation token.
     @discardableResult
     public mutating func beginPreviousSearch() -> Int {
+        tailFollowAwaitsBottom = false
         generation += 1
         operation = .searching
         olderCheckAfterTakeover = false
@@ -413,6 +418,7 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     /// search, and returns its navigation generation token.
     @discardableResult
     public mutating func beginJump(to turnID: String) -> Int {
+        tailFollowAwaitsBottom = false
         generation += 1
         operation = .jumping(turnID: turnID, landedAtBottom: false, deferredOlderCheck: false)
         olderCheckAfterTakeover = false
@@ -474,6 +480,7 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     /// Cancels any active jump or `Up` older-page search (on Find open, `Jump to latest`,
     /// form submit, or pane switch/disappear).
     public mutating func cancel() {
+        tailFollowAwaitsBottom = false
         generation += 1
         operation = .idle
         olderCheckAfterTakeover = false
@@ -490,6 +497,27 @@ public struct ChatPromptJumpCoordinator: Equatable, Sendable {
     ) -> Bool {
         guard !suppressesTailFollow, !hasPendingJump else { return false }
         return loaded && followingLatest && !finding && !userInteracting
+    }
+
+    /// Find closed. Its bar and the keyboard still leave and resize the chat, so the follow is
+    /// decided by the scroll samples from here on, until reader input or a navigation takes over.
+    /// A jump that closed Find decides the follow itself (`finishJump`).
+    public mutating func findClosed() {
+        tailFollowAwaitsBottom = !isJumping
+    }
+
+    /// Whether this scroll sample re-engages `followingLatest` after Find closed: true once, for
+    /// the first sample at the bottom.
+    public mutating func resumesTailFollowAfterFind(
+        isAtBottom: Bool,
+        finding: Bool,
+        hasPendingJump: Bool
+    ) -> Bool {
+        guard tailFollowAwaitsBottom,
+              allowsDecelerationTailReengage(isAtBottom: isAtBottom, finding: finding,
+                                             hasPendingJump: hasPendingJump) else { return false }
+        tailFollowAwaitsBottom = false
+        return true
     }
 
     /// Whether deceleration ending, or Find closing, may re-engage `followingLatest` when

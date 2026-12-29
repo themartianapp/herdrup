@@ -353,6 +353,61 @@ final class AgentPromptHistoryTests: XCTestCase {
         XCTAssertTrue(coord.isCurrent(turnID: "u4", generation: newGen))
     }
 
+    // MARK: - Tail follow after Find closes
+
+    private func resumesFollow(_ coord: inout ChatPromptJumpCoordinator, atBottom: Bool = true,
+                               finding: Bool = false, pendingJump: Bool = false) -> Bool {
+        coord.resumesTailFollowAfterFind(isAtBottom: atBottom, finding: finding, hasPendingJump: pendingJump)
+    }
+
+    func testTailFollowResumesOnceAtTheFirstBottomSampleAfterFindCloses() {
+        var coord = ChatPromptJumpCoordinator()
+        XCTAssertFalse(resumesFollow(&coord), "Find never closed")
+
+        coord.findClosed()
+        // However long the bar and the keyboard take to leave, samples above the bottom only wait.
+        for _ in 0..<200 { XCTAssertFalse(resumesFollow(&coord, atBottom: false)) }
+        XCTAssertFalse(resumesFollow(&coord, finding: true))
+        XCTAssertFalse(resumesFollow(&coord, pendingJump: true))
+        XCTAssertTrue(resumesFollow(&coord))
+        XCTAssertFalse(resumesFollow(&coord), "one shot")
+    }
+
+    func testReaderInputAfterFindClosesKeepsTheTailFollowOff() {
+        var coord = ChatPromptJumpCoordinator()
+        coord.findClosed()
+        XCTAssertFalse(resumesFollow(&coord, atBottom: false))
+        // No jump to retire: the input must still end the wait.
+        coord.readerInput(hadSettledJump: false)
+        XCTAssertFalse(resumesFollow(&coord))
+    }
+
+    func testNavigationAfterFindClosesKeepsTheTailFollowOff() {
+        var jumped = ChatPromptJumpCoordinator()
+        jumped.findClosed()
+        let jump = jumped.beginJump(to: "u4")
+        XCTAssertFalse(jumped.finishJump(generation: jump).restoreTailFollow)
+        XCTAssertFalse(resumesFollow(&jumped), "a prompt jump")
+
+        var searched = ChatPromptJumpCoordinator()
+        searched.findClosed()
+        let search = searched.beginPreviousSearch()
+        searched.endPreviousSearch(generation: search)
+        XCTAssertFalse(resumesFollow(&searched), "an Up search")
+
+        var cancelled = ChatPromptJumpCoordinator()
+        cancelled.findClosed()
+        cancelled.cancel()
+        XCTAssertFalse(resumesFollow(&cancelled), "Find opened again, or another navigation")
+
+        // A history jump closed Find itself.
+        var launched = ChatPromptJumpCoordinator()
+        let generation = launched.beginJump(to: "u4")
+        launched.findClosed()
+        XCTAssertFalse(launched.finishJump(generation: generation).restoreTailFollow)
+        XCTAssertFalse(resumesFollow(&launched), "the jump that closed Find")
+    }
+
     // MARK: - P1-3: Pending `Up` older-page fetch must not override newer navigation
 
     @MainActor
