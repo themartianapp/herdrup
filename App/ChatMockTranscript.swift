@@ -1154,7 +1154,8 @@ final class ChatMockConversation: @unchecked Sendable {
     }
 
     /// `HERDR_MOCK_CHAT_BOARD=1`: invented agent messages, an inline answer, a standalone sent
-    /// message, and three neighbouring quiet updates for simulator screenshots (designs A1 & S1).
+    /// message, three neighbouring quiet updates, and a finished and a failed background job for
+    /// simulator screenshots (designs A1 & S1).
     private static func chatBoardTurn(at ts: UInt64) -> [[String: Any]] {
         let incomingBody = """
         gitmoot reply event for org-reply:herdr-app: New inbox activity; message 901001 [message] thread 901001 from isim; gitmoot message show 901001: Can we ship the updated chat board layout once the simulator pictures look clean and every check is green…. message 901002 [message] thread 901002 from jarvis; gitmoot message show 901002: Reminder: keep every card neutral with no status tint.
@@ -1215,6 +1216,16 @@ final class ChatMockConversation: @unchecked Sendable {
                 "kind": "note", "source": "gitmoot",
                 "title": "gitmoot reply event for org-reply:herdr-app",
                 "body": quietThree, "message_ids": ["901012"],
+            ]),
+            Self.entry("cb1j1", ts + 21_000, [
+                "kind": "note", "source": "async_result",
+                "title": "Background job board-shots (make shots) has completed.",
+                "body": "Resume your work using the result below.\nexit 0\nSaved 4 pictures.",
+            ]),
+            Self.entry("cb1j2", ts + 21_500, [
+                "kind": "note", "source": "async_result",
+                "title": "Background job ios-tests (swift test) has completed.",
+                "body": "Resume your work using the result below.\nExecuted 21 tests, with 1 failure\n[took 41.2s]\n[exit code 1]",
             ]),
             Self.entry("cb1p", ts + 22_000, [
                 "kind": "plan",
