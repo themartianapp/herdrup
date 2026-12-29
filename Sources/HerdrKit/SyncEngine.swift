@@ -8,8 +8,8 @@ public struct SyncState: Codable, Equatable, Sendable {
     public var since: Int
     public var items: [SyncItem]
     public var pending: [SyncChange]
-    /// The sends of settings and machines that may still land, oldest first. Nil for none, and in
-    /// a state from before this field.
+    /// The sends of settings, machines and prompts that may still land, oldest first. Nil for
+    /// none, and in a state from before this field.
     public var itemSends: [ItemSend]?
     /// What the engine learned about the settings agreed with the account, by key. It goes before
     /// the baseline the app keeps, and `AccountLocalSync` moves it there. Nil as `itemSends`.
@@ -18,6 +18,8 @@ public struct SyncState: Codable, Equatable, Sendable {
     /// the revision it wrote. While the account holds that revision, what this device has, or no
     /// longer has, is the newer value. Nil as `itemSends`.
     public var landedMachines: [String: Int]?
+    /// The same for the prompts. Nil as `itemSends`.
+    public var landedPrompts: [String: LandedPrompt]?
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -26,8 +28,15 @@ public struct SyncState: Codable, Equatable, Sendable {
     }
 }
 
-/// One send of a setting or a machine, kept from before its request goes out until it is known how
-/// it ended. A send without an answer may still land later, so a sync that doesn't show it proves
+/// A prompt's copy on the account that a send without an answer turned out to have written.
+public struct LandedPrompt: Codable, Equatable, Sendable {
+    public let rev: Int
+    /// The prompt's order on the account before that write, which put an older one back.
+    public let order: Double?
+}
+
+/// One send of a setting, machine or prompt, kept from before its request goes out until it is known
+/// how it ended. A send without an answer may still land later, so a sync that doesn't show it proves
 /// nothing. It ends when a newer revision of the item holds its body, or when a pull is past
 /// `notAfter`, after which the service refuses it.
 ///
@@ -49,7 +58,7 @@ public struct ItemSend: Codable, Equatable, Sendable {
     /// Whether `change` is written down before it goes.
     static func covers(_ change: SyncChange) -> Bool {
         switch change.body {
-        case .setting?, .host?: true
+        case .setting?, .host?, .prompt?: true
         default: false
         }
     }
@@ -173,9 +182,10 @@ public struct SyncRejection: Equatable, Sendable {
 ///   service's schema and `SyncSecretScan`. `sync` pushes the queue (≤ 100 changes and 256 KB a
 ///   push), then pulls. A change with `baseRev` that the service refuses comes back in
 ///   `SyncReport.conflicts` with the service's copy.
-/// - **Lost answers.** A push without an answer may have been written, or may still be. Settings
-///   and machines are written down before they go (`ItemSend`), with a time after which the service
-///   refuses them, so a landing seen later is known as this device's own and not as another's edit.
+/// - **Lost answers.** A push without an answer may have been written, or may still be. Settings,
+///   machines and prompts are written down before they go (`ItemSend`), with a time after which the
+///   service refuses them, so a landing seen later is known as this device's own and not as
+///   another's edit.
 /// - **Pull.** `GET /v1/sync?since=<rev>`, then `?cursor=<cursor>` while `more`, sending the
 ///   cursor back unchanged; the last page's `rev` is the next `since`. Pages are applied only
 ///   once the last one has arrived, so a pull cut short changes nothing.
@@ -188,7 +198,7 @@ public actor SyncEngine {
     public static let maxPushBytes = 256 * 1024
     /// Full pulls tried in a row when the service keeps answering `410 reset_required`.
     static let maxResets = 3
-    /// How long after it goes a push with settings or machines may still be written.
+    /// How long after it goes a push with settings, machines or prompts may still be written.
     static let landingMs = 120_000
 
     private let session: AccountSession
@@ -270,6 +280,11 @@ public actor SyncEngine {
     /// The machines whose copy on the account is still the one in `SyncState.landedMachines`.
     public func landedMachines() -> Set<String> {
         Set((state.landedMachines ?? [:]).filter { serverRev(SyncKey(.hosts, $0.key)) == $0.value }.keys)
+    }
+
+    /// The prompts whose copy on the account is still the one in `SyncState.landedPrompts`.
+    public func landedPrompts() -> [String: LandedPrompt] {
+        (state.landedPrompts ?? [:]).filter { serverRev(SyncKey(.prompts, $0.key)) == $0.value.rev }
     }
 
     /// Drops `taken` from `SyncState.agreedSettings`, once the caller has it in its baseline.
@@ -388,8 +403,8 @@ public actor SyncEngine {
         }
     }
 
-    /// Pushes `changes` in one request. Its settings and machines are saved as sent, and the
-    /// settings as not agreed, before it goes, so that holds however the request or the app ends.
+    /// Pushes `changes` in one request. Its settings, machines and prompts are saved as sent, and
+    /// the settings as not agreed, before it goes, so that holds however the request or the app ends.
     /// A request that provably wrote nothing takes exactly that back; one without an answer
     /// leaves it.
     private func send(_ changes: [SyncChange], epoch started: Int) async throws -> SyncPushResult {
@@ -491,6 +506,15 @@ public actor SyncEngine {
                 state.items.removeAll { $0.key == conflict.key }
             }
             dropPending(change)
+            // A lost response can turn a retry into a revision conflict. There is
+            // no competing edit to report if the value is already there or if the
+            // preceding unanswered push landed first. The pull settles that send.
+            if change.key.collection == .prompts, let server = conflict.server,
+               server.body == change.body || state.itemSends?.contains(where: {
+                   $0.change.key == change.key && $0.mayHaveWritten(server)
+               }) == true {
+                continue
+            }
             report.conflicts.append(SyncConflict(local: change, server: conflict.server))
         }
     }
@@ -506,17 +530,28 @@ public actor SyncEngine {
         serviceClock = nowMs.map { ($0, .now) }
     }
 
-    /// Ends the sends that the account's copy, complete up to `nowMs`, decides.
-    private func settleSends(asOf nowMs: Int?) {
+    /// Ends the sends that the account's copy, complete up to `nowMs`, decides. `before` is that
+    /// copy as it was until this pull.
+    private func settleSends(asOf nowMs: Int?, before: [SyncItem]) {
         guard var sends = state.itemSends else { return }
         for key in Set(sends.map(\.change.key)) {
             guard let item = state.items.first(where: { $0.key == key }) else { continue }
             // One send wrote it. Of several that fit, the one that can land longest stays.
             let fitting = sends.indices.filter { sends[$0].change.key == key && sends[$0].mayHaveWritten(item) }
             if let landed = fitting.min(by: { sends[$0].notAfter ?? .max < sends[$1].notAfter ?? .max }) {
-                if case .setting(let value)? = item.body {
+                switch item.body {
+                case .setting(let value)?:
                     state.setAgreed(key.id, AgreedSetting(value: value))
-                } else {
+                case .prompt(let written)?:
+                    var order = written.order
+                    if let old = before.first(where: { $0.key == key }), case .prompt(let prompt)? = old.body {
+                        // The old copy can be such a write itself, its order not put right yet.
+                        let landed = state.landedPrompts?[key.id]
+                        order = landed?.rev == old.rev ? landed?.order : prompt.order
+                    }
+                    state.landedPrompts = (state.landedPrompts ?? [:])
+                        .merging([key.id: LandedPrompt(rev: item.rev, order: order)]) { $1 }
+                default:
                     state.landedMachines = (state.landedMachines ?? [:]).merging([key.id: item.rev]) { $1 }
                 }
                 sends.remove(at: landed)
@@ -542,6 +577,7 @@ public actor SyncEngine {
             do {
                 let (items, rev, nowMs) = try await pullPages(since: since)
                 try ensureCurrent(started)
+                let before = state.items
                 if since == 0 {
                     // A full pull replaces this device's copy (DESIGN §5.5): what it doesn't
                     // list is gone, including deletes whose tombstones were pruned meanwhile.
@@ -550,7 +586,7 @@ public actor SyncEngine {
                 }
                 for item in items { store(item, force: false) }
                 state.since = rev
-                settleSends(asOf: nowMs)
+                settleSends(asOf: nowMs, before: before)
                 return
             } catch AccountError.refused(410, "reset_required", _, _, _) where resets < Self.maxResets {
                 try ensureCurrent(started)
