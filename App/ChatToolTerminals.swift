@@ -117,6 +117,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                     .padding(.horizontal, DesignTokens.Space.stackLarge)
                     .frame(height: DesignTokens.Size.control)
                     .gramGlass(Capsule())
+                    .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("chat-tool-terminal-picker")
                 Spacer(minLength: 0)
@@ -147,6 +148,7 @@ struct ChatToolTerminals<AgentTerminal: View>: View {
                         }
                         .frame(width: DesignTokens.Size.control, height: DesignTokens.Size.control)
                         .gramGlass(Circle())
+                        .contentShape(Rectangle())
                     }
                     .accessibilityLabel("New shared terminal")
                     .accessibilityIdentifier("chat-tool-terminal-new")

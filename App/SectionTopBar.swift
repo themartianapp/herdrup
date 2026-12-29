@@ -280,7 +280,7 @@ struct SectionTopBar<Leading: View, Actions: View>: View {
 }
 
 /// One smoked-glass pill in `SectionTopBar` (leading or trailing). Keeps `content` in a plain
-/// `HStack` with stable identity and draws non-interactive `gramGlass(Capsule(), interactive: false)`
+/// `HStack` with stable identity and draws non-interactive `gramGlass(Capsule())`
 /// behind it only when its height is non-zero, so an empty slot never draws a stray pill and iOS 26
 /// `.interactive()` glass never competes with `.buttonStyle(.barIcon)` taps inside the bar.
 struct SectionBarCapsule<Content: View>: View {
@@ -294,7 +294,7 @@ struct SectionBarCapsule<Content: View>: View {
             .background {
                 if hasContent {
                     Color.clear
-                        .gramGlass(Capsule(), interactive: false)
+                        .gramGlass(Capsule())
                         .allowsHitTesting(false)
                 }
             }

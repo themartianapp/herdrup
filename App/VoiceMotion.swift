@@ -118,6 +118,7 @@ struct LiveDictationStrip: View {
                             .padding(.horizontal, DesignTokens.Space.screenInset)
                             .frame(minHeight: DesignTokens.Size.control)
                             .gramGlass(Capsule())
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
