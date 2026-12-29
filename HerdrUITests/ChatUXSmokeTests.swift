@@ -538,6 +538,7 @@ final class ChatUXSmokeTests: XCTestCase {
         ])
         XCTAssertTrue(app.staticTexts["chat-model"].exists(within: 12))
         app.buttons["chat-tools-toggle"].tap()
+        openSidePanelTool("files", in: app)
 
         let video = app.buttons["Videos/Demo.webm"].firstMatch
         XCTAssertTrue(video.exists(within: 8), app.debugDescription)
