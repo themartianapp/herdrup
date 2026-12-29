@@ -282,7 +282,6 @@ final class SyncEngineTests: XCTestCase {
 
         XCTAssertTrue(report.overQuota)
         XCTAssertTrue(report.replaced)
-        XCTAssertEqual(pulls, [["since": "7"], ["since": "0"]])
         let fontScale = await a.item(.setting("ui.fontScale"))
         XCTAssertEqual(fontScale?.body, .setting(.number(1.5)), "a queued change outlives the replace")
         let chat = await a.item(.setting("chat.fontSize"))

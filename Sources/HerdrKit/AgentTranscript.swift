@@ -128,8 +128,9 @@ public enum TranscriptOrigin: Sendable, Equatable {
 }
 
 /// Which agent kinds can open in the Chat view given a server's advertised capabilities.
-/// omp agents need `agent_transcript`; agy (Antigravity CLI) agents also need `transcript_agy`.
-/// Topics remain omp-only.
+/// omp agents need `agent_transcript`; agy (Antigravity CLI), Claude Code (`claude`) and
+/// Codex (`codex`) agents also need `transcript_agy`, `transcript_claude` and `transcript_codex`
+/// respectively. Topics remain omp-only.
 public enum AgentChatSupport {
     public static func isOmp(_ agentKind: String?) -> Bool {
         guard let kind = agentKind?.lowercased() else { return false }
@@ -141,8 +142,18 @@ public enum AgentChatSupport {
         return kind == "agy" || kind.hasPrefix("agy ") || kind.hasPrefix("agy-")
     }
 
+    public static func isClaude(_ agentKind: String?) -> Bool {
+        guard let kind = agentKind?.lowercased() else { return false }
+        return kind == "claude" || kind.hasPrefix("claude ") || kind.hasPrefix("claude-")
+    }
+
+    public static func isCodex(_ agentKind: String?) -> Bool {
+        guard let kind = agentKind?.lowercased() else { return false }
+        return kind == "codex" || kind.hasPrefix("codex ") || kind.hasPrefix("codex-")
+    }
+
     public static func maySupportChat(_ agentKind: String?) -> Bool {
-        isOmp(agentKind) || isAgy(agentKind)
+        isOmp(agentKind) || isAgy(agentKind) || isClaude(agentKind) || isCodex(agentKind)
     }
 
     /// Gaps between transcript retries while Chat is temporarily refused (`transcript_unsupported`),
@@ -152,24 +163,36 @@ public enum AgentChatSupport {
     public static func supportsChat(
         _ agentKind: String?,
         transcriptCapable: Bool,
-        agyCapable: Bool
+        agyCapable: Bool,
+        claudeCapable: Bool = false,
+        codexCapable: Bool = false
     ) -> Bool {
         guard transcriptCapable else { return false }
         if isOmp(agentKind) { return true }
         if isAgy(agentKind) { return agyCapable }
+        if isClaude(agentKind) { return claudeCapable }
+        if isCodex(agentKind) { return codexCapable }
         return false
     }
 
     /// Whether a pane should keep polling for transcript recovery at pane scope after a temporary
-    /// `transcript_unsupported` refusal unmounted Chat (e.g. a fresh omp or agy agent whose
-    /// session file or conversation DB opens late).
+    /// `transcript_unsupported` refusal unmounted Chat (e.g. a fresh omp, agy, claude or codex
+    /// agent whose session file or conversation DB opens late).
     public static func needsRecovery(
         _ agentKind: String?,
         transcriptCapable: Bool,
         agyCapable: Bool,
+        claudeCapable: Bool = false,
+        codexCapable: Bool = false,
         unsupported: Bool
     ) -> Bool {
-        unsupported && supportsChat(agentKind, transcriptCapable: transcriptCapable, agyCapable: agyCapable)
+        unsupported && supportsChat(
+            agentKind,
+            transcriptCapable: transcriptCapable,
+            agyCapable: agyCapable,
+            claudeCapable: claudeCapable,
+            codexCapable: codexCapable
+        )
     }
 }
 
@@ -179,7 +202,9 @@ public extension ServerCapabilities {
         AgentChatSupport.supportsChat(
             agentKind,
             transcriptCapable: agentTranscript,
-            agyCapable: transcriptAgy
+            agyCapable: transcriptAgy,
+            claudeCapable: transcriptClaude,
+            codexCapable: transcriptCodex
         )
     }
 }
@@ -1211,8 +1236,10 @@ public enum AgentTranscriptError: Error, Equatable, Sendable {
     case agentNotFound
     /// Not an omp agent, or herdr knows no session file for it; the Terminal view stays.
     case unsupported
-    /// The session file is missing or unreadable right now.
+    /// The session file is unreadable right now, or not written yet.
     case unavailable
+    /// The server knew the conversation, but its file is nowhere on the machine any more.
+    case conversationMissing
     /// The cursor is unknown to the server; restart from the newest page.
     case cursorExpired
     /// `subagent` names no subagent conversation of this agent (or the reader is a guest).

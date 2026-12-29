@@ -181,6 +181,36 @@ public struct AskFormSelections: Sendable, Equatable {
     }
 }
 
+/// What a form ask's card shows.
+public enum AskFormCardPhase: Sendable, Equatable {
+    case ended, answered, sent, open
+
+    /// `canFill`: the form is pending here, with its draft.
+    public init(ask: TranscriptAsk, canFill: Bool) {
+        if ask.formStatus == .timedOut || ask.formStatus == .cancelled {
+            self = .ended
+        } else if ask.formAnswer != nil || ask.formStatus == .answered || ask.answer != nil {
+            self = .answered
+        } else if ask.sentFormAnswer != nil {
+            self = .sent
+        } else if ask.formStatus != nil {
+            self = .ended
+        } else {
+            self = canFill ? .open : .ended
+        }
+    }
+
+    /// Whether the card, coming from `previous`, has just learned that the answer was accepted.
+    /// Once per answer: omp recording one that already showed as sent is no news.
+    public func confirmsAnswer(after previous: AskFormCardPhase) -> Bool {
+        switch self {
+        case .sent: return true
+        case .answered: return previous != .sent
+        case .ended, .open: return false
+        }
+    }
+}
+
 /// The card's read-only answered/sent summary: an optional card-level heading and one
 /// structured row per non-empty answer, so multi-question forms show every question above its
 /// answer while single-question forms without an intro don't repeat the header inside row 1.
@@ -226,7 +256,8 @@ extension AskForm {
     /// - `heading` is `intro` when non-empty, else the first field's `title` only when there is
     ///   a single answered row that doesn't belong to a different field, so a single-question form
     ///   uses the question as its header without repeating it inside row 1, while a
-    ///   multi-question form without `intro` shows each question above its own answer.
+    ///   multi-question form without `intro` shows each question above its own answer. A form
+    ///   with no answers at all keeps that title too, or nothing would say what was asked.
     /// - Empty/whitespace-only answers (including stripped `Other:`) are omitted.
     public func answeredSummary(answers: [AskFormAnswer]?, fallbackLines: [String]? = nil) -> AskFormSummary {
         let rawRows: [(question: String?, answer: String)]
@@ -249,7 +280,8 @@ extension AskForm {
         let heading: String?
         if let nonEmptyIntro {
             heading = nonEmptyIntro
-        } else if rawRows.count == 1, fields.count <= 1 || rawRows[0].question == firstFieldTitle {
+        } else if rawRows.isEmpty
+                    || (rawRows.count == 1 && (fields.count <= 1 || rawRows[0].question == firstFieldTitle)) {
             heading = firstFieldTitle
         } else {
             heading = nil

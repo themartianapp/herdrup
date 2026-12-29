@@ -672,8 +672,9 @@ The server orders writes per item; this is better than trusting device clocks:
 - Settings are **one item per key**, so two devices changing different settings never clobber
   each other. That is the "or better" over whole-document last-writer-wins.
 - An optional `base_rev` lets the editing UI (host editor, prompt editor) detect a concurrent
-  edit. A mismatch lands in `conflicts[]` with the server copy, and the app shows it.
-  Background pushes omit `base_rev`.
+  edit. A mismatch lands in `conflicts[]` with the server copy unless the requested value is
+  already there. On iOS, background prompt creates and edits also send `base_rev` and keep
+  the account's copy on conflict. Prompt deletes remain unconditional.
 - A delete leaves a tombstone (`deleted = 1`, body null), kept 90 days, so offline devices learn
   of it.
 

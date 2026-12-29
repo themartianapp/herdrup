@@ -133,6 +133,12 @@ final class UITestReset: ObservableObject {
         if UITestConfig.environment["HERDR_MOCK_COLUMN_WIDTH"] != "keep" {
             UserDefaults.standard.removeObject(forKey: ConversationColumnWidth.storageKey)
         }
+        // Simple view is the default; reset per test unless `HERDR_MOCK_CHAT_SHOW_DETAILS=keep`.
+        if UITestConfig.environment["HERDR_MOCK_CHAT_SHOW_DETAILS"] != "keep" {
+            let showDetails = UITestConfig.environment["HERDR_MOCK_CHAT_SHOW_DETAILS"] == "1"
+                || UITestConfig.environment["HERDR_MOCK_CHAT_SHOW_DETAILS"] == "true"
+            UserDefaults.standard.set(showDetails, forKey: ChatPreference.showDetailsKey)
+        }
         // Every UI test starts with the sidebar shown and unpinned: both are saved, and a
         // collapsed v3 sidebar is fully off screen, so one test that hid it would hide the roster
         // and the section buttons from every later test on the same simulator.
@@ -163,6 +169,7 @@ final class UITestReset: ObservableObject {
         // tools panel, both forgotten by a relaunch.
         ChatPreference.resetForUITest()
         ChatToolsMemory.resetForUITest()
+        SidePanelMemory.resetForUITest()
         GitmootMessagesForUITest.reset()
         DictationRecoveryStore.shared.resetForUITest()
         SharedMachinesStore.shared.resetForUITest()

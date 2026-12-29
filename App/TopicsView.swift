@@ -212,12 +212,25 @@ final class TopicsModel: ObservableObject {
     /// Why the newest list call failed, for discovery; nil after one succeeds.
     private var lastListError: Error?
 
-    /// Every list answer's open suggestions, with whether it is stale and when it was asked for
-    /// (the page's Inbox chat). Called for each answer, changed or not, so a suggestion that went
-    /// back to open after a Start is seen even when the list looks the same as before.
-    var onListed: (@MainActor ([AgentTopicSuggestion], _ stale: Bool, _ requestedAt: Date) -> Void)?
-    /// The proposals created or set aside in the topics list.
+    /// The page's Inbox chat: shown every list answer's open suggestions.
+    private var inboxChat: ChatModel?
+    /// The suggestions this reader started or set aside, in the topics list or the Inbox chat.
     private var settled = SettledTopicSuggestions()
+
+    /// Ties the page's Inbox chat to this list. An open suggestion shows in the chat as soon as
+    /// the list has it, before its transcript entry lands, and a Start or Not now in the chat
+    /// settles the suggestion here too.
+    func connect(inboxChat chat: ChatModel) {
+        inboxChat = chat
+        chat.onSuggestionSettled = { [weak self] id in self?.settle(id) }
+        chat.setListedSuggestions(suggestions, reopened: [])
+    }
+
+    private func settle(_ suggestionID: String) {
+        settled.settle(suggestionID, at: Date())
+        suggestions.removeAll { $0.id == suggestionID }
+        unticked.remove(suggestionID)
+    }
     /// A topic a Start opened ended before its first turn while the reader was on it
     /// (`start_failed`, or gone from a list): the page goes back to the Inbox, where the
     /// suggestion shows open again.
@@ -248,7 +261,7 @@ final class TopicsModel: ObservableObject {
             }
             if !list.agent.isEmpty, list.agent != agentName { agentName = list.agent }
             let listed = list.suggestions ?? []
-            _ = settled.reopen(listedOpen: listed.map(\.id), stale: list.stale, requestedAt: requestedAt)
+            let reopened = settled.reopen(listedOpen: listed.map(\.id), stale: list.stale, requestedAt: requestedAt)
             let open = listed.filter { !settled.contains($0.id) }
             if outcome == .applied || !listed.isEmpty {
                 // New proposals arrived: Organise has answered.
@@ -257,7 +270,7 @@ final class TopicsModel: ObservableObject {
                     suggestions = open
                     unticked.formIntersection(open.map(\.id))
                 }
-                onListed?(open, list.stale, requestedAt)
+                inboxChat?.setListedSuggestions(open, reopened: reopened)
                 let served = list.suggestions != nil ? await client.advertisesTopicSuggestions() : false
                 if suggestionsServed != served { suggestionsServed = served }
             }
@@ -292,8 +305,9 @@ final class TopicsModel: ObservableObject {
         return answered
     }
 
-    /// Keeps the list current while Topics is on screen: the owner's `agent.topics.changed`
-    /// events for this pane with a slow backstop poll; a guest (`eventsPaneID` nil) polls.
+    /// Keeps the list current while the page needs it (`TopicsFollow`): the owner's
+    /// `agent.topics.changed` events for this pane with a slow backstop poll; a guest
+    /// (`eventsPaneID` nil) polls.
     func follow(client: HerdrClient, eventsPaneID: String?) async {
         // Back on Topics after Organise's deadline: no stale spinner, even without a list.
         checkOrganiseClock()
@@ -745,6 +759,34 @@ private struct TopicsMetrics {
     var sectionTop: CGFloat { compact ? 16 : 14 }
 }
 
+// MARK: - The page's follow
+
+/// The page's one follow of its agent's topics, while Topics shows or the Inbox chat needs the
+/// agent's suggestions. Going between them keeps it, so a list call on its way is not cancelled
+/// (herdrup#1591).
+struct TopicsFollow: ViewModifier {
+    let client: HerdrClient
+    @ObservedObject var model: TopicsModel
+    /// The pane id to follow topic events for (owner); nil for a guest, who polls.
+    let eventsPaneID: String?
+    let showsInboxChat: Bool
+    let showsTopics: Bool
+
+    func body(content: Content) -> some View {
+        let active = showsTopics || (showsInboxChat && model.suggestionsServed)
+        content
+            .task(id: active ? model.target : nil) {
+                guard active else { return }
+                await model.follow(client: client, eventsPaneID: eventsPaneID)
+            }
+            // Topics opened or closed under a running follow: the list is asked for at once.
+            .onChange(of: [active, showsTopics]) { was, now in
+                guard was[0], now[0] else { return }
+                Task { await model.refresh(client: client) }
+            }
+    }
+}
+
 // MARK: - The Topics view
 
 /// The Topics view of one agent's page: the list, and the open topic's chat. Hosted by the
@@ -753,7 +795,7 @@ struct TopicsPane: View {
     let client: HerdrClient
     @ObservedObject var model: TopicsModel
     let viewer: ChatViewer
-    /// The pane id to follow topic events for (owner); nil for a guest, who polls.
+    /// The pane id the open topic's chat follows events for (owner); nil for a guest.
     let eventsPaneID: String?
     /// The Topics view is the front, visible view.
     let isActive: Bool
@@ -803,13 +845,10 @@ struct TopicsPane: View {
         .overlay(alignment: .topLeading) { subscribersProbe }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topics-view")
-        .task(id: isActive && live) {
-            guard isActive else { return }
-            if live {
-                await model.follow(client: client, eventsPaneID: eventsPaneID)
-            } else {
-                await model.refresh(client: client)
-            }
+        // The page follows a live agent's list (`TopicsFollow`); any other is asked for once.
+        .task(id: isActive && !live) {
+            guard isActive, !live else { return }
+            await model.refresh(client: client)
         }
     }
 
@@ -1585,6 +1624,7 @@ private struct TopicChat: View {
     let onOpenVoiceSettings: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     @StateObject private var keyboard = ComposerKeyboard()
     /// The topic's draft, kept by the page's model (`TopicsModel.draft(for:)`).
     @ObservedObject var draft: TopicDraft
@@ -1831,9 +1871,16 @@ private struct TopicChat: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.hairlineQuiet).frame(height: 1) }
     }
 
-    /// ⋯: Close or Reopen.
+    /// ⋯: Show/Hide details and Close or Reopen.
     private var actionsMenu: some View {
         Menu {
+            Button {
+                showDetails.toggle()
+            } label: {
+                Label(showDetails ? "Hide details" : "Show details",
+                      systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+            }
+            .accessibilityIdentifier("chat-toggle-details")
             if closed {
                 Button {
                     Task { actionNote = await model.reopen(client: client, topicID: topic.id) }

@@ -48,6 +48,10 @@ enum DesignTokens {
         static let gemini: [UInt32] = [0x4C6EF5, 0x2E44C4]
         static let `default`: [UInt32] = [0x8B79F6, 0x5B44C9]
     }
+    enum Chart {
+        static let series: [UInt32] = [0x7A6FF0, 0xA79FF5, 0x5A6194, 0x383E66]
+        static let quietBar: UInt32 = 0x454B75
+    }
     enum Chat {
         enum Dark {
             static let heading: UInt32 = 0xBB9AF7

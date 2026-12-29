@@ -157,7 +157,7 @@ struct FederationSetupView: View {
         VStack(spacing: 8) {
             CopyForAgentButton(prompt: Self.agentPrompt)
             // Send them to the fork's install instructions (step 1), reusing the one
-            // shared install link the fork notice uses.
+            // shared install link.
             InstallInstructionsLink()
             Button(action: onClose) {
                 Text("Got it")

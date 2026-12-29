@@ -148,6 +148,11 @@ struct HostEditor: View {
                 }
             }
         }
+        .onAppear {
+            if case .add = target {
+                UsagePingLaunch.firstStep(.connectTried)
+            }
+        }
         .sheet(isPresented: $showingKeySheet) { keySheet }
     }
 
@@ -282,9 +287,15 @@ struct HostEditor: View {
                         }
                         .buttonStyle(.capsule(.filled, .large, fullWidth: true))
 
-                        caption("Your key is usually at ~/.ssh/id_ed25519. That folder is "
-                                + "hidden — in the file picker press ⇧⌘. to show hidden files, "
-                                + "or ⇧⌘G and type the path.", color: Palette.textFaint)
+                        if ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp {
+                            caption("Your key is usually at ~/.ssh/id_ed25519. That folder is "
+                                    + "hidden — in the file picker press ⇧⌘. to show hidden files, "
+                                    + "or ⇧⌘G and type the path.", color: Palette.textFaint)
+                        } else {
+                            // The key is on the computer, not on this device.
+                            caption("Easier: run herdr pair on the computer and scan the code.",
+                                    color: Palette.textFaint)
+                        }
 
                         // System PasteButton, NOT a programmatic UIPasteboard read: the tap
                         // itself is the paste consent, so it never shows the "Allow Paste"

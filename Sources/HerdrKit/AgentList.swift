@@ -231,6 +231,12 @@ public struct AgentList: Equatable, Sendable {
     /// most-recently-archived first.
     public let archived: [AgentRow]
 
+    /// Whether the only agent is idle. The idle group is shown open then: behind a closed
+    /// "Idle 1" row a person who has just connected would see no agent at all.
+    public var isOneIdleAgent: Bool {
+        rows.count == 1 && rows[0].group == .idle
+    }
+
     /// What the top of the screen says. Counts the `needsYou` GROUP, not the retained
     /// status. Reading `status.isBlocked` directly meant a blocked agent whose pane had
     /// since vanished sorted into `.stopped` and made `isQuiet` true while still
@@ -394,10 +400,10 @@ public struct AgentList: Equatable, Sendable {
         return String(trimmed.prefix(maxCharacters - 1)) + "…"
     }
 
-    /// Short secondary context for a Lock Screen row: `cwd` last path component and/or
+    /// Short secondary context for a Lock Screen row: working folder's last path component and/or
     /// peer `machineLabel` (without duplicating a `machineLabel/` prefix already in the name).
     private static func activityContext(for info: AgentInfo) -> String? {
-        let folder: String? = info.cwd.flatMap { raw in
+        let folder: String? = info.workingDirectory.flatMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             let last = trimmed.split(separator: "/").last.map(String.init)
@@ -785,4 +791,55 @@ public func compactTimeInState(sinceUnixMs: UInt64?, nowUnixMs: UInt64) -> Strin
     if seconds < 3600 { return "\(seconds / 60)m" }      // 0m … 59m (never seconds)
     if seconds < 86_400 { return "\(seconds / 3600)h" }  // 1h … 23h
     return "\(seconds / 86_400)d"                         // 1d …
+}
+
+/// Per-pane live `AgentInfo` for open panes, shared between the agents list and
+/// mounted pane slots.
+public struct AgentPaneTracker: Equatable, Sendable {
+    public private(set) var agents: [String: AgentInfo] = [:]
+
+    public init() {}
+
+    /// Decides whether `live` should replace `current` for the same pane.
+    /// Keeps the prior agent only when the same named agent transiently loses its
+    /// composer without entering a menu/blocked state.
+    public static func shouldAdopt(live: AgentInfo, over current: AgentInfo?,
+                                   router: InputRouter = InputRouter()) -> Bool {
+        let sameNamedAgent = live.name != nil && live.name == current?.name
+        let priorWasIntent = current.map { router.mode(for: $0) == .intent } ?? false
+        let liveLostComposer = sameNamedAgent && router.mode(for: live) != .intent
+        if priorWasIntent && liveLostComposer && !live.isAwaitingMenuInput { return false }
+        return true
+    }
+
+    public func agent(for paneID: String, fallback: AgentInfo? = nil) -> AgentInfo? {
+        agents[paneID] ?? fallback
+    }
+
+    @discardableResult
+    public mutating func sync(agent info: AgentInfo, router: InputRouter = InputRouter()) -> Bool {
+        guard !info.paneID.isEmpty else { return false }
+        let current = agents[info.paneID]
+        guard Self.shouldAdopt(live: info, over: current, router: router) else { return false }
+        guard current != info else { return false }
+        agents[info.paneID] = info
+        return true
+    }
+
+    public mutating func sync(agents roster: [AgentInfo], router: InputRouter = InputRouter()) {
+        for info in roster {
+            sync(agent: info, router: router)
+        }
+    }
+
+    public func changedPaneIDs(from previous: AgentPaneTracker) -> Set<String> {
+        var changed: Set<String> = []
+        for (paneID, info) in agents where previous.agents[paneID] != info {
+            changed.insert(paneID)
+        }
+        for paneID in previous.agents.keys where agents[paneID] == nil {
+            changed.insert(paneID)
+        }
+        return changed
+    }
 }

@@ -732,13 +732,18 @@ public final class TopicsListRounds {
     }
 
     /// Brings the list up to date. A call while a round is in flight asks for one more round
-    /// and returns at once, without waiting for it.
+    /// and returns at once, without waiting for it. The rounds run in their own task: when the
+    /// caller that started them is cancelled, the others still get theirs (herdrup#1591).
     public func refresh(_ fetch: @escaping Fetch) async {
         if running {
             again = fetch
             return
         }
         running = true
+        await Task { await runRounds(fetch) }.value
+    }
+
+    private func runRounds(_ fetch: @escaping Fetch) async {
         defer { running = false }
         var next: Fetch? = fetch
         while let current = next {

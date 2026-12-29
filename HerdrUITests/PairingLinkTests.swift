@@ -31,6 +31,9 @@ final class PairingLinkTests: XCTestCase {
 
     func testPastingACodeShowsTheConfirmation() {
         let app = XCUIApplication.launched(mock: "onboarding")
+        let connect = app.buttons["connect-your-computer"]
+        XCTAssertTrue(connect.exists(within: 10))
+        connect.tap()
         let scan = app.buttons["Scan pairing code"]
         XCTAssertTrue(scan.exists(within: 10))
         scan.tap()
@@ -42,14 +45,14 @@ final class PairingLinkTests: XCTestCase {
 
     func testOpeningALinkWhileRunningShowsTheConfirmation() {
         let app = XCUIApplication.launched(mock: "onboarding")
-        XCTAssertTrue(app.buttons["Scan pairing code"].exists(within: 10))
+        XCTAssertTrue(app.buttons["connect-your-computer"].exists(within: 10))
         app.open(URL(string: Self.link)!)
         assertConfirmation(app, "pairing-link-running")
     }
 
     func testOpeningALinkColdShowsTheConfirmation() {
         let app = XCUIApplication.launched(mock: "onboarding")
-        XCTAssertTrue(app.buttons["Scan pairing code"].exists(within: 10))
+        XCTAssertTrue(app.buttons["connect-your-computer"].exists(within: 10))
         app.terminate()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
         app.open(URL(string: Self.link)!)
@@ -103,8 +106,11 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertTrue(back.exists(within: 10))
         back.tap()
 
+        let connectBtn = app.buttons["connect-your-computer"]
+        XCTAssertTrue(connectBtn.exists(within: 10), "Back should show the first screen")
+        connectBtn.tap()
         let scan = app.buttons["Scan pairing code"]
-        XCTAssertTrue(scan.exists(within: 10), "Back should show the machine list")
+        XCTAssertTrue(scan.exists(within: 10), "Connect your computer should show Scan pairing code")
         scan.tap()
         UIPasteboard.general.string = json
         tapPaste(in: app, identifier: "pairing-paste-button")
@@ -139,7 +145,7 @@ final class PairingLinkTests: XCTestCase {
         let json = #"{"v":2,"host":"127.0.0.1","port":\#(daemon.port),"user":"forge","token":"t0k3n","fp":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ssh_port":2222}"#
 
         let app = XCUIApplication.launched(mock: "onboarding")
-        XCTAssertTrue(app.buttons["Scan pairing code"].exists(within: 10))
+        XCTAssertTrue(app.buttons["connect-your-computer"].exists(within: 10))
         app.open(URL(string: Self.pairingLink(json))!)
         let connect = app.buttons["pairing-confirm-connect"]
         XCTAssertTrue(connect.exists(within: 15), "the link should open its confirmation")

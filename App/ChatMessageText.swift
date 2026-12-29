@@ -67,6 +67,56 @@ enum ChatMessageText {
             case .section(let title, let body):
                 if let title { out += strong(inline(title)) }
                 append(body, to: &out)
+            case .chart(let chart):
+                if let title = chart.title {
+                    out += strong(inline(title))
+                    out += AttributedString("\n")
+                }
+                if let unit = chart.unit {
+                    out += inline(unit)
+                    out += AttributedString("\n")
+                }
+                out += strong(row(chart.tableHeader))
+                for cells in chart.tableRows {
+                    out += AttributedString("\n")
+                    out += row(cells)
+                }
+                if let note = chart.note {
+                    out += AttributedString("\n")
+                    out += inline(note)
+                }
+            case .stats(let title, let items):
+                if let title {
+                    out += strong(inline(title))
+                    out += AttributedString("\n")
+                }
+                for (index, item) in items.enumerated() {
+                    if index > 0 { out += AttributedString("\n") }
+                    let val = item.before.map { "\($0) → \(item.value)" } ?? item.value
+                    out += strong(AttributedString(val))
+                    out += AttributedString(" · ")
+                    out += inline(item.label)
+                }
+            case .steps(let title, let items):
+                if let title {
+                    out += strong(inline(title))
+                    out += AttributedString("\n")
+                }
+                for (index, item) in items.enumerated() {
+                    if index > 0 { out += AttributedString("\n") }
+                    let mark = item.status == .done ? "✓ " : (item.status == .failed ? "✗ " : "○ ")
+                    out += AttributedString(String(repeating: "    ", count: item.depth) + mark)
+                    out += inline(item.text)
+                }
+            case .tree(let title, let items):
+                if let title {
+                    out += strong(inline(title))
+                    out += AttributedString("\n")
+                }
+                for (index, item) in items.enumerated() {
+                    if index > 0 { out += AttributedString("\n") }
+                    out += AttributedString(String(repeating: "  ", count: item.depth) + item.name)
+                }
             }
         }
     }

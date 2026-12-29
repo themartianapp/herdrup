@@ -26,6 +26,12 @@ struct AccountNotice: Identifiable, Equatable {
     var action: Action?
 }
 
+/// The account a session reports its end to: the session is made before its account exists.
+@MainActor
+private final class SessionOwner {
+    weak var account: HerdrUpAccount?
+}
+
 /// The HerdrUp account on this device (DESIGN #698 §2, §3.2, §5, §6.1): sign-in with Apple or
 /// Google, this install's guest key enrolled as a device, machine and prompt sync, sign-out and
 /// deletion. Built on HerdrKit's `AccountSession`, `DeviceEnroller`, `StatementCache` and
@@ -123,7 +129,8 @@ final class HerdrUpAccount: ObservableObject {
     /// The signed-in account's id, known from the first sync of this process on. Shares added
     /// here are claimed for it (`AccountShareLedger`).
     private var accountID: String?
-    /// The file the sync state lives in, so a sign-out that couldn't delete it can retry.
+    /// The file the sync state lives in, so a sign-out that couldn't delete it can retry. Stays
+    /// the file even when this launch syncs in memory.
     private let syncStore: SyncStateStore
     /// Where the session's display hint lives: the Keychain item beside the refresh token.
     private let hints: AccountHintStore
@@ -137,40 +144,28 @@ final class HerdrUpAccount: ObservableObject {
     /// an earlier one), so it is never restored, and its delete is retried at each launch.
     private static let hintCleanupKey = "account.hint.cleanupPending"
 
-    private init() {
-        let client: AccountClient
-        let tokens: AccountTokenStore
-        let hints: AccountHintStore
-        var syncStore: SyncStateStore
+    private convenience init() {
         #if DEBUG
         if ScreenshotMock.mode != nil {
             let mock = MockAccountService.shared
-            client = mock.client
-            tokens = mock.tokenStore
-            hints = mock.hintStore
-            syncStore = InMemorySyncStateStore()
-            providers = mock
-            defaults = mock.defaults
-        } else {
-            client = AccountClient()
-            let keychain = KeychainAccountTokenStore()
-            tokens = keychain
-            hints = keychain
-            syncStore = (try? FileSyncStateStore.standard()) ?? InMemorySyncStateStore()
-            providers = NativeProviderSignIn()
-            defaults = .standard
+            self.init(client: mock.client, tokens: mock.tokenStore, hints: mock.hintStore,
+                      syncStore: InMemorySyncStateStore(), providers: mock, defaults: mock.defaults)
+            return
         }
-        #else
-        client = AccountClient()
-        let keychain = KeychainAccountTokenStore()
-        tokens = keychain
-        hints = keychain
-        syncStore = (try? FileSyncStateStore.standard()) ?? InMemorySyncStateStore()
-        providers = NativeProviderSignIn()
-        defaults = .standard
         #endif
+        let keychain = KeychainAccountTokenStore()
+        self.init(client: AccountClient(), tokens: keychain, hints: keychain,
+                  syncStore: (try? FileSyncStateStore.standard()) ?? InMemorySyncStateStore(),
+                  providers: NativeProviderSignIn(), defaults: .standard)
+    }
+
+    init(client: AccountClient, tokens: AccountTokenStore, hints: AccountHintStore,
+         syncStore: SyncStateStore, providers: AccountProviderSignIn, defaults: UserDefaults) {
+        self.providers = providers
+        self.defaults = defaults
+        let owner = SessionOwner()
         session = AccountSession(client: client, store: tokens) { reason in
-            Task { @MainActor in HerdrUpAccount.shared.sessionEnded(reason) }
+            Task { @MainActor in owner.account?.sessionEnded(reason) }
         }
         statements = StatementCache(session: session)
         var profile = defaults.data(forKey: Self.profileKey).flatMap { try? JSONDecoder().decode(AccountProfile.self, from: $0) }
@@ -187,22 +182,24 @@ final class HerdrUpAccount: ObservableObject {
         // No session, or a sign-out that didn't finish: the synced copy belongs to no one, so
         // it is deleted before anything loads it. If that fails, this launch keeps sync state
         // in memory and the delete is tried again.
+        var launchStore = syncStore
         if profile == nil || defaults.bool(forKey: Self.cleanupKey) {
             do {
                 try syncStore.deleteSyncState()
                 defaults.removeObject(forKey: Self.cleanupKey)
             } catch {
                 defaults.set(true, forKey: Self.cleanupKey)
-                syncStore = InMemorySyncStateStore()
+                launchStore = InMemorySyncStateStore()
             }
         }
         self.syncStore = syncStore
         self.hints = hints
-        sync = Self.engine(session: session, store: syncStore)
+        sync = Self.engine(session: session, store: launchStore)
         self.profile = profile
         signedIn = profile != nil
         onboardingDone = defaults.bool(forKey: Self.onboardingKey)
         syncLoop = AccountSyncLoop { [weak self] in await self?.runSync() }
+        owner.account = self
         // The email shown for the session: restored only with a stored token and only when no
         // earlier delete or replace of it failed; otherwise it is deleted (and retried).
         if tokenStored == true, profile != nil, !defaults.bool(forKey: Self.hintCleanupKey) {
@@ -541,6 +538,8 @@ final class HerdrUpAccount: ObservableObject {
         await McpConnectRouter.shared.clearAfterSignOut()
         do {
             try await sync.clear()
+            // The engine may be in memory this launch (`engine`): the file goes too.
+            try syncStore.deleteSyncState()
         } catch {
             // The synced copy is still on disk: the sign-out isn't finished. It is deleted at
             // the next launch (before anything loads it) or the next sign-in, whichever is first.

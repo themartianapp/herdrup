@@ -114,17 +114,8 @@ struct ChatAskFormCard: View {
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum CardPhase: Equatable {
-        case ended, answered, sent, open
-    }
-
-    private var cardPhase: CardPhase {
-        if ask.formStatus == .timedOut || ask.formStatus == .cancelled { return .ended }
-        if ask.formAnswer != nil || ask.formStatus == .answered || ask.answer != nil { return .answered }
-        if ask.sentFormAnswer != nil { return .sent }
-        if ask.formStatus != nil { return .ended }
-        if pending != nil, draft != nil { return .open }
-        return .ended
+    private var cardPhase: AskFormCardPhase {
+        AskFormCardPhase(ask: ask, canFill: pending != nil && draft != nil)
     }
 
     var body: some View {
@@ -153,8 +144,8 @@ struct ChatAskFormCard: View {
             }
         }
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: cardPhase)
-        .onChange(of: cardPhase) { _, new in
-            if new == .answered || new == .sent { AppHaptics.notification(.success) }
+        .onChange(of: cardPhase) { old, new in
+            if new.confirmsAnswer(after: old) { AppHaptics.notification(.success) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ask-form")
@@ -766,7 +757,7 @@ struct AskFormStepper: View {
             if draft.isReviewing {
                 HStack(spacing: DesignTokens.Space.stackSmall) {
                     Button {
-                        AppHaptics.notification(.success)
+                        AppHaptics.impact(.light)
                         onSubmit()
                     } label: {
                         HStack(spacing: DesignTokens.Space.stackSmall) {

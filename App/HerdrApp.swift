@@ -97,6 +97,9 @@ struct RootView: View {
     @State private var transport: CitadelTransport?
     @State private var client: HerdrClient?
     @State private var credentials: SSHCredentials?
+    /// Self-contained offline demo session (`DemoTransport`). Never touches saved hosts,
+    /// Keychain, push, Live Activities, caches, or the network.
+    @State private var demoClient: HerdrClient?
     #if DEBUG
     @State private var mockDisconnected = false
     #endif
@@ -375,6 +378,16 @@ struct RootView: View {
                 onConnectOwnMachine: { connectOwnMachine() },
                 onLeave: { self.openGuest = nil })
             .id(openGuest.id)
+        } else if let demoClient {
+            TerminalHomeView(
+                client: demoClient,
+                onDisconnect: { leaveDemo() },
+                host: DemoTransport.hostLabel,
+                onTrustHostKey: { _ in false },
+                isDemo: true
+            )
+            .id("demo")
+            .transition(reduceMotion ? .opacity : .push(from: .trailing))
         } else if let client, let credentials, homeShown {
             TerminalHomeView(
                 client: client,
@@ -412,8 +425,9 @@ struct RootView: View {
         } else {
             // First launch on a device with nothing set up: sign in (1B) first, or set up
             // without an account, which is this list exactly as before.
-            AccountOnboardingGate {
+            AccountOnboardingGate(onTryDemo: { startDemo() }) {
                 ConnectView(onConnect: { connect($0) }, onOpenShared: { openGuest = $0 },
+                            onTryDemo: { startDemo() },
                             connecting: client == nil ? nil : credentials,
                             ownerSetupRequested: $ownerSetupRequested)
             }
@@ -572,17 +586,26 @@ struct RootView: View {
         switch mode {
         case .resize, .control:
             TerminalInteractionRoot(control: mode == .control)
-        case .account:
-            AccountMockRoot()
-        case .onboarding:
-            ConnectView { _ in }
+        case .account, .onboarding:
+            if let demoClient {
+                TerminalHomeView(
+                    client: demoClient,
+                    onDisconnect: { leaveDemo() },
+                    host: DemoTransport.hostLabel,
+                    onTrustHostKey: { _ in false },
+                    isDemo: true
+                )
+                .id("demo")
+            } else if case .account = mode {
+                AccountMockRoot(onTryDemo: { startDemo() })
+            } else {
+                ConnectView(onConnect: { _ in }, onTryDemo: { startDemo() })
+            }
         case .pairingGuidance:
             ZStack {
                 Palette.ground.ignoresSafeArea()
                 PairingCommandGuidance().padding(24)
             }
-        case .forkNotice:
-            ForkNoticeView(onDismiss: {})
         case .list:
             if mockDisconnected {
                 ConnectView { _ in mockDisconnected = false }
@@ -621,6 +644,9 @@ struct RootView: View {
             TerminalHomeView(client: HerdrClient(transport: ServerUpdateMockTransport()), onDisconnect: {},
                              host: ServerUpdateMock.host, onTrustHostKey: { _ in false },
                              livePaneIDs: MockWireFixtures.demoLivePaneIDs)
+        case .ordinaryHerdr:
+            TerminalHomeView(client: HerdrClient(transport: OrdinaryHerdrMockTransport()), onDisconnect: {},
+                             host: OrdinaryHerdrMock.host, onTrustHostKey: { _ in false })
         case .desktopReference:
             // Herdrup Desktop's reference screenshots (herdrup-desktop#16): no animation, so
             // every capture of a state is the same picture. See DesktopReferenceMock.
@@ -690,6 +716,8 @@ struct RootView: View {
                 // glass, which the gallery's material only approximates. Its last launch passes
                 // HERDR_WIDGET_ACTIVITY=end to clear it, so no later test runs under the banner.
                 .overlay(alignment: .bottom) { WidgetActivityProbe() }
+        case .fileViewers:
+            ChatFileViewerGallery()
         case .scroll:
             // A REAL SwiftTerm pane (not a stub) fed 200 lines of scrollback, so the
             // HerdrUITests swipe exercises the actual library scroll path — the only
@@ -847,6 +875,19 @@ struct RootView: View {
             return ep.host == creds.host && ep.port == creds.port && saved.username == creds.username
         }
         return saved?.label ?? creds.host
+    }
+
+    private func startDemo() {
+        let newClient = HerdrClient(transport: DemoTransport())
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35)) {
+            demoClient = newClient
+        }
+    }
+
+    private func leaveDemo() {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35)) {
+            demoClient = nil
+        }
     }
 
     private func connect(_ picked: SSHCredentials) {
@@ -1103,6 +1144,8 @@ struct ConnectView: View {
     var onConnect: (SSHCredentials) -> Void
     /// Opens the home of a machine someone shared with this phone.
     var onOpenShared: (GuestAccess) -> Void = { _ in }
+    /// Opens the self-contained offline demo without touching saved hosts or the network.
+    var onTryDemo: (() -> Void)? = nil
     /// #377: the machine being connected to while the list is still on screen. Its row reads
     /// "Connecting…" with a spinner, and the other machine rows stop taking taps.
     var connecting: SSHCredentials? = nil
@@ -1135,9 +1178,22 @@ struct ConnectView: View {
     @ObservedObject private var devicePairing = DevicePairing.shared
     @State private var showingPairSheet = false
     @State private var pairChoice: PairChoice?
+    @State private var showingConnectSheet = false
+    @State private var connectChoice: ConnectChoice?
+    @State private var showingInviteChoiceSheet = false
+    @State private var pendingInviteScanFromChoice = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum PairChoice { case approve, qr }
+    private enum ConnectChoice { case scan, addHost }
+
+    private var isFirstRunEmpty: Bool {
+        savedHosts.hosts.isEmpty
+            && sharedMachines.isEmpty
+            && pairedEntries.isEmpty
+            && fromAccountHosts.isEmpty
+            && devicePairing.phase == .idle
+    }
 
     var body: some View {
         ZStack {
@@ -1145,45 +1201,56 @@ struct ConnectView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     header
-                    if devicePairing.phase != .idle {
-                        pairCardSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if !pairedEntries.isEmpty {
-                        pairedSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if !fromAccountHosts.isEmpty {
-                        fromAccountSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if !savedList.isEmpty {
-                        savedHostsSection
-                            .transition(AppMotion.opacityTransition)
-                    }
-                    if sharedMachines.isEmpty {
-                        if savedHosts.hosts.isEmpty {
-                            emptyState
+                    if isFirstRunEmpty {
+                        VStack(spacing: 12) {
+                            connectComputerButton
+                            if let onTryDemo {
+                                tryDemoButton(action: onTryDemo)
+                            }
+                            haveInviteButton
+                        }
+                        .padding(.top, 12)
+                    } else {
+                        if devicePairing.phase != .idle {
+                            pairCardSection
                                 .transition(AppMotion.opacityTransition)
                         }
-                        scanButton
-                        addHostButton
-                    } else {
-                        sharedSection
-                            .transition(AppMotion.opacityTransition)
-                        DisclosureGroup("Connect your own machine", isExpanded: $showingOwnerSetup) {
-                            VStack(spacing: 18) {
-                                emptyState
-                                scanButton
-                                addHostButton
-                            }
-                            .padding(.top, 12)
+                        if !pairedEntries.isEmpty {
+                            pairedSection
+                                .transition(AppMotion.opacityTransition)
                         }
-                        .foregroundStyle(Palette.text)
-                        .accessibilityIdentifier("owner-setup-disclosure")
+                        if !fromAccountHosts.isEmpty {
+                            fromAccountSection
+                                .transition(AppMotion.opacityTransition)
+                        }
+                        if !savedList.isEmpty {
+                            savedHostsSection
+                                .transition(AppMotion.opacityTransition)
+                        }
+                        if sharedMachines.isEmpty {
+                            if savedHosts.hosts.isEmpty {
+                                emptyState
+                                    .transition(AppMotion.opacityTransition)
+                            }
+                            scanButton
+                            addHostButton
+                        } else {
+                            sharedSection
+                                .transition(AppMotion.opacityTransition)
+                            DisclosureGroup("Connect your own machine", isExpanded: $showingOwnerSetup) {
+                                VStack(spacing: 18) {
+                                    emptyState
+                                    scanButton
+                                    addHostButton
+                                }
+                                .padding(.top, 12)
+                            }
+                            .foregroundStyle(Palette.text)
+                            .accessibilityIdentifier("owner-setup-disclosure")
+                        }
+                        // Someone shared an agent: their invite, as a QR code or a link.
+                        inviteButtons
                     }
-                    // Someone shared an agent: their invite, as a QR code or a link.
-                    inviteButtons
                 }
                 .animation(AppMotion.fade(reduceMotion: reduceMotion), value: savedHosts.hosts.map(\.id))
                 .animation(AppMotion.fade(reduceMotion: reduceMotion), value: sharedMachines.groups.map(\.id))
@@ -1216,6 +1283,93 @@ struct ConnectView: View {
             if let group = sharedMachines.groups.first(where: { $0.id == groupID }) {
                 openShared(group)
             }
+        }
+        .sheet(isPresented: $showingConnectSheet, onDismiss: {
+            switch connectChoice {
+            case .scan?: PairingRouter.shared.scan()
+            case .addHost?: editorTarget = .add
+            case nil: break
+            }
+            connectChoice = nil
+        }) {
+            NavigationStack {
+                ZStack {
+                    Palette.ground.ignoresSafeArea()
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            emptyState
+                            Button {
+                                connectChoice = .scan
+                                showingConnectSheet = false
+                            } label: {
+                                scanButtonLabel
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                connectChoice = .addHost
+                                showingConnectSheet = false
+                            } label: {
+                                addHostButtonLabel
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(22)
+                        .readableColumn()
+                    }
+                }
+                .navigationTitle("Connect your computer")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingConnectSheet = false }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showingInviteChoiceSheet, onDismiss: {
+            guard pendingInviteScanFromChoice else { return }
+            pendingInviteScanFromChoice = false
+            showingInviteScan = true
+        }) {
+            NavigationStack {
+                ZStack {
+                    Palette.ground.ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        Button {
+                            pendingInviteScanFromChoice = true
+                            showingInviteChoiceSheet = false
+                        } label: {
+                            scanInviteButtonLabel
+                        }
+                        .buttonStyle(.plain)
+                        PasteButton(payloadType: String.self) { items in
+                            Task { @MainActor in
+                                showingInviteChoiceSheet = false
+                                if let text = items.first { GuestInviteRouter.shared.open(text) }
+                            }
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .tint(Palette.surfaceRaised)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.regular)
+                        .accessibilityLabel("Paste invite link")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(22)
+                    .readableColumn()
+                }
+                .navigationTitle("Open an invite")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingInviteChoiceSheet = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.dark)
         }
         // "Pair this device": what was chosen runs once the sheet is gone (the QR scanner is
         // the root's sheet).
@@ -1380,6 +1534,52 @@ struct ConnectView: View {
         Rectangle().fill(Palette.hairlineQuiet).frame(height: 1).padding(.leading, 54)
     }
 
+    private var connectComputerButton: some View {
+        Button { showingConnectSheet = true } label: {
+            Text("Connect your computer")
+                .font(connectFont(16, .semibold))
+                .foregroundStyle(Palette.ground)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(Palette.text, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("connect-your-computer")
+    }
+
+    private func tryDemoButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text("Try the demo")
+                .font(connectFont(15, .semibold))
+                .foregroundStyle(Palette.text)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(Palette.surface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("try-demo")
+    }
+
+    private var haveInviteButton: some View {
+        Button { showingInviteChoiceSheet = true } label: {
+            Text("I have an invite")
+                .font(connectFont(14, .medium))
+                .foregroundStyle(Palette.textDim)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("have-invite-link")
+    }
+
+    private var scanInviteButtonLabel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "qrcode.viewfinder").font(.system(size: 15, weight: .semibold))
+            Text("Scan invite").font(connectFont(15, .semibold))
+        }
+        .foregroundStyle(Palette.text)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(Palette.surface, in: Capsule())
+    }
+
     /// Someone shared an agent: scan their invite QR, or paste the link. Scan is a
     /// full-width button like Add host so it is easy to find; Paste is the smaller
     /// fallback. The system PasteButton reads the clipboard only when tapped, so there
@@ -1387,13 +1587,7 @@ struct ConnectView: View {
     private var inviteButtons: some View {
         VStack(spacing: 10) {
             Button { showingInviteScan = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "qrcode.viewfinder").font(.system(size: 15, weight: .semibold))
-                    Text("Scan invite").font(connectFont(15, .semibold))
-                }
-                .foregroundStyle(Palette.text)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .background(Palette.surface, in: Capsule())
+                scanInviteButtonLabel
             }
             .buttonStyle(.plain)
             PasteButton(payloadType: String.self) { items in
@@ -1409,15 +1603,19 @@ struct ConnectView: View {
         }
     }
 
+    private var scanButtonLabel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "qrcode.viewfinder").font(.system(size: 16, weight: .semibold))
+            Text("Scan pairing code").font(connectFont(16, .semibold))
+        }
+        .foregroundStyle(Palette.ground)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(Palette.text, in: Capsule())
+    }
+
     private var scanButton: some View {
         Button { PairingRouter.shared.scan() } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "qrcode.viewfinder").font(.system(size: 16, weight: .semibold))
-                Text("Scan pairing code").font(connectFont(16, .semibold))
-            }
-            .foregroundStyle(Palette.ground)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(Palette.text, in: Capsule())
+            scanButtonLabel
         }
         .buttonStyle(.plain)
     }
@@ -1443,7 +1641,7 @@ struct ConnectView: View {
                     .font(connectFont(34, .bold))
                     .foregroundStyle(Palette.text)
                     .accessibilityAddTraits(.isHeader)
-                Text(sharedMachines.isEmpty ? "connect to your machine" : "your shared agents")
+                Text(sharedMachines.isEmpty ? "See and steer the coding agents on your computer" : "your shared agents")
                     .font(connectFont(16))
                     .foregroundStyle(Palette.textDim)
             }
@@ -1511,15 +1709,19 @@ struct ConnectView: View {
         .accessibilityIdentifier(identifier)
     }
 
+    private var addHostButtonLabel: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plus").font(.system(size: 15, weight: .semibold))
+            Text("Add host").font(connectFont(15, .semibold))
+        }
+        .foregroundStyle(Palette.text)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(Palette.surface, in: Capsule())
+    }
+
     private var addHostButton: some View {
         Button { editorTarget = .add } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "plus").font(.system(size: 15, weight: .semibold))
-                Text("Add host").font(connectFont(15, .semibold))
-            }
-            .foregroundStyle(Palette.text)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(Palette.surface, in: Capsule())
+            addHostButtonLabel
         }
         .buttonStyle(.plain)
     }
@@ -2149,6 +2351,10 @@ struct TerminalHomeView: View {
     /// treated as live, the only safe reading. The DEBUG mock passes one so the
     /// stopped section has something to show.
     var livePaneIDs: Set<String>? = nil
+    /// True when backed by the self-contained offline `DemoTransport`: shows the
+    /// demo banner with one-tap exit and skips persistence, Live Activities, fork
+    /// probes, push deep-links, and first-run tutorials.
+    var isDemo: Bool = false
 
     /// How often the connected agent list is re-fetched to stay live. Five seconds is
     /// the production default, and the cadence whenever no live status stream is open
@@ -2202,6 +2408,8 @@ struct TerminalHomeView: View {
     @State private var hibernationSupported = false
     /// Shared hibernation / wake phases across the roster and open panes.
     @State private var wakeStore = PaneWakeStore()
+    /// Shared per-pane live `AgentInfo` across the roster and open panes.
+    @State private var paneAgentStore = PaneAgentStore()
     /// One shared time source for every status-age badge, owned outside `TerminalHomeView`'s
     /// `@State` so advancing it on a backstop poll or scroll-end invalidates only the roster
     /// rows that read it — never `TerminalHomeView.body`, `TabView`, `PaneKeepAliveContainer`,
@@ -2448,7 +2656,6 @@ struct TerminalHomeView: View {
     /// Session-scoped prompt history store; observed only by the clock button and its sheet.
     @State private var promptLog = PromptLogStore()
     @AppStorage(PromptLogPreference.includeGuestsKey) private var promptLogIncludeGuests = false
-    @State private var promptLogSavedMachines: [SavedMachineStatus] = []
     /// Gram's Inbox/Saved selection, owned HERE rather than inside `GramView` because on regular
     /// width the selector is rendered in the split view's sidebar — a sibling column of the page
     /// it drives. Shared by both layouts, so the phone's header toggle and the sidebar rows read
@@ -2479,21 +2686,21 @@ struct TerminalHomeView: View {
     /// product sessions. Suppress the one-time tutorial for every current and future
     /// mock mode so a clean simulator cannot cover the surface a test is measuring.
     private var shouldShowFirstRunGesturesHelp: Bool {
+        if isDemo { return false }
         #if DEBUG
-        ScreenshotMock.mode == nil
+        return ScreenshotMock.mode == nil
         #else
-        true
+        return true
         #endif
     }
-    /// Shown once per connect when the daemon lacks the fork features (probe ==
-    /// .notFork). Advisory, dismissable — the base daemon still lists/controls agents.
-    @State private var showForkNotice = false
-    /// Set when the probe returns .notFork WHILE a cover (e.g. the first-run gestures
-    /// sheet) is up — draining it from the sheet's onDismiss serializes the notice
-    /// with `activeCover`, so the two presentations are never armed at once.
-    @State private var pendingForkNotice = false
-    /// A presentation of this home is up (`coversChat`: its sheets, the fork notice, a roster
-    /// dialog, the section bar's prompt history), so the pane under it shows no reply as seen;
+    /// True when the connected daemon is ordinary `herdrdev/herdr` (`probeFork() == .notFork`).
+    /// No full-screen notice is shown; fork-only tabs, settings and menu actions stay hidden,
+    /// and Settings › Machines offers a single quiet link to the HerdrUp version.
+    @State private var isOrdinaryHerdr = false
+    @State private var probingFork = false
+    @State private var identifiedFork = false
+    /// A presentation of this home is up (`coversChat`: its sheets, a roster dialog,
+    /// the section bar's prompt history), so the pane under it shows no reply as seen;
     /// ORed into the `chatCoveredAbove` it receives (`RootView`'s) and handed down.
     @State private var panesCovered = false
 
@@ -2556,6 +2763,8 @@ struct TerminalHomeView: View {
     // Only the quiet tail (idle) starts collapsed — the model forbids a
     // collapsed group from ever hiding something that wants attention.
     @State private var collapsed: Set<AgentGroup> = Set(AgentGroup.allCases.filter { $0.startsCollapsed })
+    /// The reader opened or closed the idle group; from then on only `collapsed` decides.
+    @State private var idleToggled = false
     /// The Terminals section starts collapsed like the idle agents — a compact header row
     /// (TERMINALS · N) the reader expands on demand, so it never competes with the herd.
     @State private var terminalsCollapsed = true
@@ -2727,6 +2936,7 @@ struct TerminalHomeView: View {
     /// loaded so the swipe roster + identity resolve. Opens best-effort even if the agent has since
     /// gone (the pane then shows its exited state). Consumes the target so it fires once.
     private func applyDeepLink(afterLoad: Bool = false) {
+        guard !isDemo else { return }
         guard let paneID = push.pendingPaneID else { return }
         // The load that just finished may be held in the coalescing window; the push
         // opens against it.
@@ -2753,14 +2963,15 @@ struct TerminalHomeView: View {
                       initialReply: "", siblings: siblings))
     }
 
+    private var visibleTabs: [HomeTab] {
+        isOrdinaryHerdr ? [.agents, .settings] : HomeTab.allCases
+    }
+
     /// A tapped gram push selects the Gram tab. Like `applyDeepLink`, it is consumed on
     /// the onChange path (app already up) AND post-load (a cold-launch tap set the flag
     /// before this view existed). Leaving it armed lets a later trigger re-invoke it.
     private func openGramIfPending() {
-        guard push.pendingGram else { return }
-        // The fork notice (a fullScreenCover) is up: don't switch under it; its
-        // onDismiss re-invokes this once it's gone.
-        if showForkNotice { return }
+        guard !isDemo, push.pendingGram, !isOrdinaryHerdr else { return }
         // A modal sheet is up, OR a spawned pane is queued to open: DEFER, do not
         // consume. Consuming here would dismiss the sheet out from under the user (e.g.
         // mid new-agent entry) and swallow the tap. Leave the push armed; the sheet's
@@ -2794,7 +3005,7 @@ struct TerminalHomeView: View {
         guard hSizeClass == .regular, let frontID else { return nil }
         var previous: String?
         for section in sections {
-            let isCollapsed = collapsed.contains(section.group)
+            let isCollapsed = isFolded(section.group)
             if section.group.startsCollapsed {
                 previous = Self.disclosureKey(section.group)
             }
@@ -3209,7 +3420,8 @@ struct TerminalHomeView: View {
                             toolsMachineScope: toolsMachineScope,
                             // While the sidebar floats over the pane, its leading pull strip owns
                             // the window's left edge, so the front pane must not also run EdgeSwipeBack.
-                            sidebarOwnsLeadingEdge: hSizeClass == .regular && sidebarOverlays)
+                            sidebarOwnsLeadingEdge: hSizeClass == .regular && sidebarOverlays,
+                            ordinaryHerdr: isOrdinaryHerdr)
                             .opacity(frontID != nil ? 1 : 0)
                             .offset(x: frontID != nil || reduceMotion || !AppMotion.allowed ? 0 : 40)
                             .allowsHitTesting(frontID != nil)
@@ -3224,21 +3436,23 @@ struct TerminalHomeView: View {
                     .tabItem { Label(HomeTab.agents.label, systemImage: HomeTab.agents.icon) }
                     .toolbar(hSizeClass == .regular || frontID != nil ? .hidden : .visible, for: .tabBar)
 
-                    GramView(client: client, unread: gramUnread,
-                             showingSaved: $gramShowingSaved,
-                             refreshToken: gramRefreshToken,
-                             readAllToken: gramReadAllToken,
-                             searchText: $gramSearch,
-                             newestToken: gramNewestToken,
-                             roster: orderedSiblings,
-                             promptLog: promptLog,
-                             promptLogOpener: promptLogOpener,
-                             isTabActive: selectedTab == .gram)
-                        .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
-                        .tag(HomeTab.gram)
-                        .tabItem { Label(HomeTab.gram.label, systemImage: HomeTab.gram.icon) }
-                        .modifier(GramUnreadBadge(unread: gramUnread))
-                        .toolbar(hSizeClass == .regular ? .hidden : .visible, for: .tabBar)
+                    if !isOrdinaryHerdr {
+                        GramView(client: client, unread: gramUnread,
+                                 showingSaved: $gramShowingSaved,
+                                 refreshToken: gramRefreshToken,
+                                 readAllToken: gramReadAllToken,
+                                 searchText: $gramSearch,
+                                 newestToken: gramNewestToken,
+                                 roster: orderedSiblings,
+                                 promptLog: promptLog,
+                                 promptLogOpener: promptLogOpener,
+                                 isTabActive: selectedTab == .gram)
+                            .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
+                            .tag(HomeTab.gram)
+                            .tabItem { Label(HomeTab.gram.label, systemImage: HomeTab.gram.icon) }
+                            .modifier(GramUnreadBadge(unread: gramUnread))
+                            .toolbar(hSizeClass == .regular ? .hidden : .visible, for: .tabBar)
+                    }
 
                     SettingsView(
                         mode: .owner(client),
@@ -3251,7 +3465,8 @@ struct TerminalHomeView: View {
                         routeRequest: settingsRoute,
                         serverUpdate: serverUpdate,
                         promptLog: promptLog,
-                        promptLogOpener: promptLogOpener)
+                        promptLogOpener: promptLogOpener,
+                        ordinaryHerdr: isOrdinaryHerdr)
                         .safeAreaInset(edge: .bottom, spacing: 0) { phoneTopicsSwitchNotice }
                         .tag(HomeTab.settings)
                         .badge(settingsBadge)
@@ -3309,7 +3524,8 @@ struct TerminalHomeView: View {
             sidebarSelection: Binding(get: { settingsAnchor }, set: {
                 settingsAnchor = $0
                 setSidebarOverlay(false)
-            }))
+            }),
+            ordinaryHerdr: isOrdinaryHerdr)
     }
 
     /// Gram's sidebar column, as the design draws it: the shared section bar (Back, the small
@@ -3501,7 +3717,7 @@ struct TerminalHomeView: View {
     private var sidebarTabBar: some View {
         GramUnreadContent(unread: gramUnread) { count in
             HStack(spacing: 0) {
-                ForEach(HomeTab.allCases, id: \.self) { tab in
+                ForEach(visibleTabs, id: \.self) { tab in
                     sidebarTabItem(tab, badge: tabBadgeCount(for: tab, gram: count))
                 }
             }
@@ -3731,7 +3947,7 @@ struct TerminalHomeView: View {
         // TabView re-runs a tab's .task / .onAppear every time that tab re-appears, so
         // keeping these here fires load / fork-probe / first-run / deep-links ONCE per
         // connect (this view is .id(session)-scoped) rather than on every tab switch —
-        // which otherwise re-showed the fork notice and cancelled an in-flight load.
+        // which otherwise probed again and cancelled an in-flight load.
         //
         // Load the agent list on connect, then keep it LIVE with a periodic refresh.
         // Without the poll the list was fetched only once per connect (plus after a
@@ -3822,34 +4038,31 @@ struct TerminalHomeView: View {
         // freshly-connected session reflects its agents right away. A no-op when the
         // user has Live Activities off — the controller guards that.
         .onChange(of: fullList, initial: true) { _, list in
+            guard !isDemo else { return }
             LiveActivityController.shared.update(LiveActivityController.state(from: list))
-        }
-        // If the daemon lacks the fork features, surface the advisory notice. Only a
-        // DEFINITIVE not-fork flips it — network/other errors stay quiet (see
-        // probeFork). If a cover is already up (e.g. the first-run gestures sheet the
-        // onAppear below opens), DEFER — the sheet's onDismiss drains it.
-        .task {
-            guard await client.probeFork() == .notFork else { return }
-            if activeCover == nil { showForkNotice = true } else { pendingForkNotice = true }
+            if !list.rows.isEmpty { UsagePingLaunch.firstStep(.agentSeen) }
         }
         .onAppear {
+            guard !isDemo else { return }
             sessionTerminals.attach(hostKey: hostKey, isDefaultSession: session == nil)
         }
         .onAppear {
+            guard !isDemo else { return }
             seedFromSessionCache()
             seedFromContentCache()
         }
-        .task { await watchSessions() }
+        .task {
+            guard !isDemo else { return }
+            await watchSessions()
+        }
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
         .task(id: scenePhase != .background) {
-            guard scenePhase != .background else { return }
-            if let saved = try? await client.machineStatuses() {
-                promptLogSavedMachines = saved
-            }
+            guard !isDemo, scenePhase != .background else { return }
+            await promptLog.readSavedMachines(client: client)
             await refreshPromptLog()
             // A failed capability ping is not a "no": the live loop's backstop asks again.
             guard promptLog.maySupport, !Task.isCancelled else { return }
-            await promptLog.runLiveLoop(client: client)
+            await promptLog.runLiveLoop(client: client) { promptLogMachines() }
         }
         .onChange(of: promptLogIncludeGuests) { _, includeGuests in
             Task {
@@ -3914,12 +4127,6 @@ struct TerminalHomeView: View {
             } else {
                 openGramIfPending()
             }
-            // A fork notice deferred behind this sheet fires now — but only if nothing
-            // else claimed the foreground, so the fullScreenCover never races the sheet.
-            if pendingForkNotice && activeCover == nil {
-                pendingForkNotice = false
-                showForkNotice = true
-            }
         }) { cover in
             Group {
                 switch cover {
@@ -3942,17 +4149,7 @@ struct TerminalHomeView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
-        // Advisory full-screen notice when the daemon lacks the fork features.
-        // Dismissable — it never blocks basic use. onDismiss drains anything that
-        // arrived WHILE it was up (a gram push / pane deep-link deferred against it),
-        // so those never armed a competing presentation over the cover.
-        .fullScreenCover(isPresented: $showForkNotice, onDismiss: {
-            openGramIfPending()
-            applyDeepLink()
-        }) {
-            ForkNoticeView(onDismiss: { showForkNotice = false })
-        }
-        .coversChat(activeCover != nil || showForkNotice)
+        .coversChat(activeCover != nil)
         .onChange(of: agents, initial: true) { _, roster in
             avatars.client = client
             avatars.update(agents: roster)
@@ -3961,10 +4158,12 @@ struct TerminalHomeView: View {
             // re-rendered every hidden pane on every publication.
             promptLog.updateRoster(roster)
             wakeStore.sync(agents: roster)
+            paneAgentStore.sync(agents: roster)
             groups.attach(client: client, host: hostKey)
         }
         .environment(avatars)
         .environment(wakeStore)
+        .environment(paneAgentStore)
         .task { attachServerUpdate() }
         // An update landed: the new server may support what the old one didn't (folders,
         // avatars, …). Ask it again instead of keeping the old answer for this home's life.
@@ -3982,18 +4181,23 @@ struct TerminalHomeView: View {
     private func attachServerUpdate() {
         let key = "\(hostKey)#\(session ?? "")"
         #if DEBUG
-        // Screenshot fixtures are drawn without the card, except the update mock's.
+        // Screenshot fixtures are drawn without the card, except the update and ordinary-herdr mocks.
         if let mock = ScreenshotMock.mode {
-            guard mock == .serverUpdate else { return }
+            guard mock == .serverUpdate || mock == .ordinaryHerdr else { return }
             if serverUpdate == nil { ServerUpdateModel.reset(host: key) }
             let model = ServerUpdateModel.forHost(key, displayName: host)
-            model.follower = ServerUpdateMock.follower
+            if mock == .serverUpdate {
+                model.follower = ServerUpdateMock.follower
+            } else {
+                model.ordinaryHerdr = isOrdinaryHerdr
+            }
             serverUpdate = model
             model.attach(client: client)
             return
         }
         #endif
         let model = ServerUpdateModel.forHost(key, displayName: host)
+        model.ordinaryHerdr = isOrdinaryHerdr
         serverUpdate = model
         model.attach(client: client)
     }
@@ -4394,8 +4598,10 @@ struct TerminalHomeView: View {
                     toggleAgentSearch()
                 }
             }
-            SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
-            promptLogButton(identifier: "prompt-log-button")
+            if !isDemo {
+                SectionBarButton(icon: "plus", label: "New agent") { activeCover = .newAgent }
+                promptLogButton(identifier: "prompt-log-button")
+            }
         }
     }
 
@@ -4420,7 +4626,7 @@ struct TerminalHomeView: View {
     private func promptLogMachines() -> [GuestMachine] {
         GuestMachine.directory(
             localLabel: host.isEmpty ? "This machine" : host,
-            savedMachines: promptLogSavedMachines,
+            savedMachines: promptLog.savedMachines,
             agentPeers: PeerSummary.peerSummaries(from: agents)
         )
     }
@@ -4453,12 +4659,43 @@ struct TerminalHomeView: View {
                          identifier: "agents-back", action: onDisconnect)
     }
 
+    /// Neutral banner shown at the top of the offline demo workspace with a one-tap exit.
+    private var demoBanner: some View {
+        HStack(spacing: 12) {
+            Text("Demo mode · sample data")
+                .font(Typography.app(13, .medium))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button("Leave demo") { onDisconnect() }
+                .font(Typography.app(13, .semibold))
+                .foregroundStyle(Palette.brand)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("demo-exit-button")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .stroke(Palette.hairline, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("demo-banner")
+    }
+
     /// The top of the roster's scroll content: the collapsible search field (toggled from the
     /// floating top bar) and session pills, which scroll away with the list.
     private func rosterTitleBlock(searchFieldIsOpen: Bool) -> some View {
         let showsSessions = runningSessions.count >= 2
         let showsSearch = searchFieldIsOpen
         return VStack(alignment: .leading, spacing: 6) {
+            if isDemo {
+                demoBanner
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 6)
+            }
             VStack(spacing: 0) {
                 if showsSearch {
                     searchField
@@ -4748,6 +4985,7 @@ struct TerminalHomeView: View {
     /// prompts, until Star or × answers it. Only the owner's home draws it, so guests never
     /// see it (their home is `GuestHomeView`, and their sends never reach `submitPrompt`).
     private var showStarPrompt: Bool {
+        if isDemo { return false }
         // Screenshot mocks and UI tests keep their pixels unless they opt in.
         #if DEBUG
         if ScreenshotMock.mode != nil, !GitHubStarPrompt.mockShowsCard(UITestConfig.environment) {
@@ -5044,6 +5282,7 @@ struct TerminalHomeView: View {
         }
         if rosterValidated {
             ChatToolsMemory.store.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
+            SidePanelMemory.prune(machine: toolsMachineScope, livePaneIDs: live, keeping: frontID)
         }
     }
 
@@ -5270,9 +5509,13 @@ struct TerminalHomeView: View {
         }
     }
 
+    private func isFolded(_ group: AgentGroup) -> Bool {
+        collapsed.contains(group) && (idleToggled || !fullList.isOneIdleAgent)
+    }
+
     private func sectionView(_ section: AgentFolderLayout.Section, aboveOpen: String?) -> some View {
         let group = section.group
-        let isCollapsed = collapsed.contains(group)
+        let isCollapsed = isFolded(group)
         // Compute the paging list once per section, not inside the per-row button closure
         // (which SwiftUI evaluates eagerly for every row). `orderedSiblings` now filters
         // the cached roster list and performs no sorting.
@@ -5288,6 +5531,7 @@ struct TerminalHomeView: View {
                               open: !isCollapsed,
                               separator: aboveOpen != Self.disclosureKey(group)) {
                     withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                        idleToggled = true
                         if isCollapsed { collapsed.remove(group) } else { collapsed.insert(group) }
                     }
                 }
@@ -5367,8 +5611,10 @@ struct TerminalHomeView: View {
             // Restart = close the agent's session and reopen it with
             // --resume in place (keeps the pane). It interrupts a busy
             // agent's turn, so it routes through a confirmation.
-            StableMenuItem("Restart agent", systemImage: "arrow.clockwise") {
-                restartCandidate = row
+            if !isOrdinaryHerdr {
+                StableMenuItem("Restart agent", systemImage: "arrow.clockwise") {
+                    restartCandidate = row
+                }
             }
             // The Topics switch (owner only: guests have no agents list), for omp agents on a
             // daemon with `agent_topics_switch`. It restarts the agent, so it confirms first; a
@@ -5452,8 +5698,10 @@ struct TerminalHomeView: View {
             // resumed later (`agent.archive`, issue #173). It confirms first
             // (`archiveCandidate`); the daemon REJECTS archiving a mid-turn agent
             // unless forced, so a working agent surfaces that error.
-            StableMenuItem("Archive", systemImage: "archivebox") {
-                archiveCandidate = row
+            if !isOrdinaryHerdr {
+                StableMenuItem("Archive", systemImage: "archivebox") {
+                    archiveCandidate = row
+                }
             }
             // Stop = close the pane (`pane.close`, the only stop RPC — its
             // inverse is start), then reload. Destructive, so last, and confirmed
@@ -5790,19 +6038,19 @@ struct TerminalHomeView: View {
     private static var herdrInstallCommand: String { HerdrSetup.installCommand }
 
     /// Shown in place of the raw stderr when the connect failed because herdr is not
-    /// installed (`herdrMissing`). Mirrors `ForkNoticeView`'s language and reuses the
+    /// installed (`herdrMissing`). Reuses the
     /// Gram setup card's command-box + Copy idiom, plus the shared install link.
     @ViewBuilder private var herdrInstallGuidance: some View {
         Image(systemName: "arrow.triangle.branch")
             .font(.system(size: 34, weight: .regular))
             .foregroundStyle(Palette.waiting)
         VStack(spacing: 8) {
-            Text(herdrIncompatibleBuild ? "herdr here is too old" : "herdr isn't installed here")
+            Text(herdrIncompatibleBuild ? "herdr here needs an update" : "herdr isn't installed here")
                 .font(Typography.app(20, .bold)).foregroundStyle(Palette.text)
                 .multilineTextAlignment(.center)
             Text(herdrIncompatibleBuild
-                 ? "herdrup runs the herdr daemon on your machine over SSH. The herdr on this host can't run the app bridge. It's too old, or isn't the jerryfane/herdr fork. Update or install the fork, then reconnect."
-                 : "herdrup runs the herdr daemon on your machine over SSH. It isn't installed yet. Install the jerryfane/herdr fork, then reconnect.")
+                 ? "The herdr on this computer can't talk to the app yet. Update it, then reconnect."
+                 : "The app needs herdr on this computer to show your agents. Install it, then reconnect.")
                 .font(Typography.app(14)).foregroundStyle(Palette.textDim)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -5907,6 +6155,22 @@ struct TerminalHomeView: View {
             sessionCache?.store(fetched, session: session)
             if showingCachedRoster { showingCachedRoster = false }   // fresh rows replaced the kept ones
             if !rosterValidated { rosterValidated = true }
+            // Retry an inconclusive probe after the next successful list, including
+            // recovery on this same screen. Never delay publishing the roster.
+            if !isDemo, !identifiedFork, !probingFork {
+                probingFork = true
+                Task {
+                    defer { probingFork = false }
+                    let probe = await client.probeFork()
+                    guard probe != .indeterminate else { return }
+                    identifiedFork = true
+                    let ordinary = probe == .notFork
+                    isOrdinaryHerdr = ordinary
+                    serverUpdate?.ordinaryHerdr = ordinary
+                    if ordinary && selectedTab == .gram { selectedTab = .agents }
+                    UsagePingLaunch.firstStep(.connected(ordinary ? .ordinary : .ours))
+                }
+            }
 
             clearSuccessfulLoadState()
             // Prune keep-mounted panes whose agent is gone (Stopped / vanished) so no dead
@@ -6000,6 +6264,9 @@ struct TerminalHomeView: View {
             // A stale failure must not replace a newer success, clear its deep link,
             // or turn a recovered connection back into an error screen.
             guard rosterLoadGate.accepts(loadToken) else { return }
+            if !isDemo, !rosterValidated, !(error is CancellationError) {
+                UsagePingLaunch.firstStep(.connectFailed(FirstSteps.FailureReason(error: error)))
+            }
             liveEvents.backstop.loadFailed()
             let rejected: String?
             var notInstalled = false
@@ -6553,11 +6820,11 @@ private struct AgentRosterCard: View, Equatable {
             }
     }
 
-    /// "folder · activity": folder is the last path component of `cwd`, activity
+    /// "folder · activity": folder is the last path component of the working folder, activity
     /// is the stripped terminal title. Either may be missing; the pane id is the
     /// last resort so a row is never subtitle-less.
     static func subtitle(_ info: AgentInfo) -> String {
-        let folder = info.cwd
+        let folder = info.workingDirectory
             .map { URL(fileURLWithPath: $0).lastPathComponent }
             .flatMap { $0.isEmpty || $0 == "/" ? nil : $0 }
         switch (folder, info.activityText) {
@@ -7150,6 +7417,7 @@ struct TerminalPaneContent: View {
     private let sessionTerminals: SessionTerminalsStore?
     private let agentGroups: AgentGroupsStore?
     private let toolsMachineScope: String
+    private let ordinaryHerdr: Bool
     /// The reply bar's text. While the page draws, read only by the composer (`ComposerDraftText`).
     @State private var replyDraft: ComposerDraftText
     private var reply: String {
@@ -7167,6 +7435,8 @@ struct TerminalPaneContent: View {
     @Environment(AgentAvatarDirectory.self) private var avatars: AgentAvatarDirectory?
     /// Shared hibernation / wake phases from `TerminalHomeView`, when hosted there.
     @Environment(PaneWakeStore.self) private var wakeStore: PaneWakeStore?
+    /// Shared per-pane live `AgentInfo` from `TerminalHomeView`, when hosted there.
+    @Environment(PaneAgentStore.self) private var paneAgentStore: PaneAgentStore?
     /// Local fallback wake phase when `TerminalPaneContent` is hosted standalone.
     @State private var localWakePhase: AgentWakePhase
     @State private var editingAvatar = false
@@ -7196,12 +7466,20 @@ struct TerminalPaneContent: View {
     @StateObject private var topicsModel: TopicsModel
     /// The switch position: Settings' default, or this agent's last choice this session.
     @State private var mode: ChatPreference.Mode
+    /// Device-wide preference: show every step, command and path in chat (default: simple view).
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     /// The machine answers `agent.transcript` (ping `agent_transcript`), from the client's
     /// capabilities (learned once per connection by the home screen).
     @State private var transcriptCapable = false
     /// The machine serves Antigravity CLI (`agy`) conversations via `agent.transcript`
     /// (ping `transcript_agy`), from the same capabilities.
     @State private var transcriptAgyCapable = false
+    /// The machine serves Claude Code (`claude`) conversations via `agent.transcript`
+    /// (ping `transcript_claude`), from the same capabilities.
+    @State private var transcriptClaudeCapable = false
+    /// The machine serves Codex (`codex`) conversations via `agent.transcript`
+    /// (ping `transcript_codex`), from the same capabilities.
+    @State private var transcriptCodexCapable = false
     /// The machine serves omp agents' topics (ping `agent_topics`), from the same capabilities.
     @State private var topicsCapable = false
     /// `transcriptCapable` has its answer (or the capability check failed).
@@ -7392,10 +7670,35 @@ struct TerminalPaneContent: View {
     private var canDockTools: Bool {
         paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
     }
-    private var toolsVisible: Bool { shownMode == .chat && tools.selection != nil && isForeground }
+    private var toolsVisible: Bool { shownMode == .chat && tools.panel.isOpen && isForeground }
     private var toolsWidth: CGFloat? {
-        guard toolsVisible, canDockTools else { return nil }
-        return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
+        guard toolsVisible, canDockTools, !tools.panel.isFullSize else { return nil }
+        let remembered = tools.panel.width.map { CGFloat($0) } ?? CGFloat(preferredToolsWidth)
+        return resizingTools ?? boundedToolsWidth(remembered)
+    }
+    private var phoneToolsSheetPresented: Bool {
+        toolsVisible && !canDockTools && scenePhase.mountsChat
+    }
+    private var phoneToolsSheetBinding: Binding<Bool> {
+        Binding(
+            get: { phoneToolsSheetPresented },
+            set: { presented in
+                if !presented, tools.panel.isOpen {
+                    showTool(nil)
+                }
+            }
+        )
+    }
+    private var phoneSheetDetentBinding: Binding<PresentationDetent> {
+        Binding(
+            get: { tools.panel.phoneDetent == .full ? .large : .medium },
+            set: { detent in
+                let next: SidePanelSheetDetent = (detent == .large) ? .full : .half
+                tools.panel.phoneDetent = next
+                tools.panel.isFullSize = (next == .full)
+                saveSidePanelMemory()
+            }
+        )
     }
 
     private var dockedToolsTrailingInset: CGFloat {
@@ -7408,10 +7711,16 @@ struct TerminalPaneContent: View {
     }
 
     private var toolsDivider: some View {
-        let start = boundedToolsWidth(CGFloat(preferredToolsWidth))
+        let remembered = tools.panel.width.map { CGFloat($0) } ?? CGFloat(preferredToolsWidth)
+        let start = boundedToolsWidth(remembered)
         let onMac = ProcessInfo.processInfo.isiOSAppOnMac
         let hitWidth = onMac ? DesignTokens.Space.stackSmall : DesignTokens.Size.topBarRow / 2
-        let reset = { preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault) }
+        let reset = {
+            let def = Double(DesignTokens.Size.sidebarDefault)
+            preferredToolsWidth = def
+            tools.panel.width = def
+            saveSidePanelMemory()
+        }
         return Capsule()
             .fill(toolsDividerHovered || resizingTools != nil ? Palette.textDim : Palette.hairline)
             .frame(width: DesignTokens.Size.focusRing, height: DesignTokens.Size.topBarRow)
@@ -7426,7 +7735,10 @@ struct TerminalPaneContent: View {
                         width = boundedToolsWidth(start - drag.translation.width)
                     }
                     .onEnded { drag in
-                        preferredToolsWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                        let finalWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                        preferredToolsWidth = finalWidth
+                        tools.panel.width = finalWidth
+                        saveSidePanelMemory()
                     }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded { reset() })
@@ -7437,11 +7749,45 @@ struct TerminalPaneContent: View {
             .accessibilityLabel("Resize chat tools")
             .accessibilityValue("\(Int(resizingTools ?? start)) points")
             .accessibilityAdjustableAction { direction in
-                preferredToolsWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+                let finalWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+                preferredToolsWidth = finalWidth
+                tools.panel.width = finalWidth
+                saveSidePanelMemory()
             }
             .accessibilityAction { reset() }
     }
     private var toolsCoverChat: Bool { toolsVisible && toolsWidth == nil }
+
+    private func saveSidePanelMemory() {
+        SidePanelMemory.save(tools.panel, for: toolsMemoryKey)
+    }
+
+    private func toggleSidePanel() {
+        if toolsVisible {
+            showTool(nil)
+            return
+        }
+        if findOpen { toggleFind() }
+        replyFocused = false
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+            tools.panel.reopenPanel()
+        }
+        ChatToolsMemory.store.setUserTab(tools.selection, for: toolsMemoryKey)
+        saveSidePanelMemory()
+    }
+
+    private func togglePanelFullSize() {
+        if canDockTools {
+            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+                tools.panel.isFullSize.toggle()
+            }
+        } else {
+            let next: SidePanelSheetDetent = tools.panel.phoneDetent == .full ? .half : .full
+            tools.panel.phoneDetent = next
+            tools.panel.isFullSize = (next == .full)
+        }
+        saveSidePanelMemory()
+    }
 
     private func showTool(_ tool: ChatTool?) {
         if findOpen { toggleFind() }
@@ -7453,20 +7799,30 @@ struct TerminalPaneContent: View {
         ChatToolsMemory.store.setUserTab(tool, for: toolsMemoryKey)
         // Animate only the edge crossing. A tab change, divider drag, pane switch or
         // background teardown must not start another sidebar animation.
-        if (tools.selection == nil) != (tool == nil) {
+        if (tools.panel.isOpen) != (tool != nil) {
             withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
         } else {
             tools.selection = tool
         }
+        saveSidePanelMemory()
     }
 
     private func dismissCoveringTools() {
         terminalInputFocused = false
         sideCtrlArmed = false
-        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.panel.closePanel() }
+        saveSidePanelMemory()
     }
 
     private func restoreToolsIfNeeded() {
+        #if DEBUG
+        if let fixture = SidePanelFixture.current {
+            if !tools.panel.isOpen {
+                fixture.apply(to: tools)
+            }
+            return
+        }
+        #endif
         let plan = ChatToolsMemory.store.restore(
             for: toolsMemoryKey,
             canDockSideBySide: canDockTools,
@@ -7475,11 +7831,16 @@ struct TerminalPaneContent: View {
         if selectedToolTerminal != plan.selectedTerminalPaneID {
             selectedToolTerminal = plan.selectedTerminalPaneID
         }
-        if let lastTab = plan.lastTab, tools.selection == nil {
+        if let lastTab = plan.lastTab, !tools.panel.isOpen {
             tools.restoreLastSelection(lastTab)
         }
-        if tools.selection == nil, let visibleTab = plan.visibleTab {
-            tools.selection = visibleTab
+        if !tools.panel.isOpen {
+            let restored = SidePanelMemory.store.restore(for: toolsMemoryKey, canDockSideBySide: canDockTools)
+            if !restored.state.tabs.isEmpty || restored.state.width != nil || restored.shouldShow {
+                tools.panel = restored.state
+            } else if let visibleTab = plan.visibleTab {
+                tools.selection = visibleTab
+            }
         }
     }
 
@@ -7487,6 +7848,21 @@ struct TerminalPaneContent: View {
         if showingTopics { setMode(.chat) }
         showTool(.preview)
         tools.open(path, agent: agent, client: client)
+    }
+
+    private func openChatFileItem(_ file: ChatFile) {
+        if showingTopics { setMode(.chat) }
+        tools.openChatFile(file)
+        saveSidePanelMemory()
+    }
+
+    private var chatFileSourceProvider: @Sendable (ChatFile) -> (any ChatFileRangeSource)? {
+        let client = self.client
+        let agent = self.agent
+        return { _ in
+            guard let agent else { return nil }
+            return HerdrClientChatFileSource(client: client, agent: agent)
+        }
     }
     /// Whether the per-agent prompt history sheet is currently presented from the More menu
     /// fallback (when the right toolbar is not reachable); held here so it stays mounted across
@@ -7520,7 +7896,8 @@ struct TerminalPaneContent: View {
          sessionTerminals: SessionTerminalsStore? = nil,
          agentGroups: AgentGroupsStore? = nil,
          toolsMachineScope: String = "",
-         sidebarOwnsLeadingEdge: Bool = false) {
+         sidebarOwnsLeadingEdge: Bool = false,
+         ordinaryHerdr: Bool = false) {
         self.client = client
         self.paneID = paneID
         self.title = title
@@ -7534,6 +7911,7 @@ struct TerminalPaneContent: View {
         self.agentGroups = agentGroups
         self.toolsMachineScope = toolsMachineScope
         self.sidebarOwnsLeadingEdge = sidebarOwnsLeadingEdge
+        self.ordinaryHerdr = ordinaryHerdr
         _agent = State(initialValue: agent)
         _localWakePhase = State(initialValue: agent?.isHibernated == true
             ? .sleeping(sinceUnixMs: agent?.hibernatedSinceUnixMs)
@@ -7549,14 +7927,16 @@ struct TerminalPaneContent: View {
     private var wakePhase: AgentWakePhase {
         wakeStore?.phase(for: paneID, fallback: agent) ?? localWakePhase
     }
-    /// The page offers the Chat view: an omp agent on a `agent_transcript` machine, or an agy
-    /// agent on a machine that also advertises `transcript_agy`, unless the server's latest
-    /// answer is that it cannot give this agent a transcript. A hibernated agent keeps Chat
-    /// available across recoverable `transcript_unsupported` refusals so older servers degrade
-    /// to the Sleeping state instead of dropping to Terminal and waking the pane.
+    /// The page offers the Chat view: an omp agent on a `agent_transcript` machine, or an agy,
+    /// claude or codex agent on a machine that also advertises its transcript capability, unless
+    /// the server's latest answer is that it cannot give this agent a transcript. A hibernated
+    /// agent keeps Chat available across recoverable `transcript_unsupported` refusals so older
+    /// servers degrade to the Sleeping state instead of dropping to Terminal and waking the pane.
     private var chatAvailable: Bool {
         ChatPreference.supportsChat(agent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable)
+                                    agyCapable: transcriptAgyCapable,
+                                    claudeCapable: transcriptClaudeCapable,
+                                    codexCapable: transcriptCodexCapable)
             && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// The one prompt-history availability input (#1242): the history button, its popover or
@@ -7576,6 +7956,8 @@ struct TerminalPaneContent: View {
     private var chatRecoveryNeeded: Bool {
         ChatPreference.needsRecovery(agent?.agent, transcriptCapable: transcriptCapable,
                                      agyCapable: transcriptAgyCapable,
+                                     claudeCapable: transcriptClaudeCapable,
+                                     codexCapable: transcriptCodexCapable,
                                      unsupported: chatModel.unsupportedRecoverable)
     }
     /// Gaps between transcript retries while Chat is refused, in seconds. The last one repeats.
@@ -7746,7 +8128,8 @@ struct TerminalPaneContent: View {
         if ScreenshotMock.mode != nil { return false }
         #endif
         // contains("claude") to stay consistent with DesignSystem's agent-kind colour/glyph mapping,
-        // so a claude-family kind is classified uniformly everywhere.
+        // so a claude-family kind is classified uniformly everywhere. Only shown in Terminal mode.
+        guard shownMode == .terminal else { return false }
         return (agent?.agent?.contains("claude") ?? false) && !tuiClassicPrompted
     }
 
@@ -7845,7 +8228,9 @@ struct TerminalPaneContent: View {
             }
     }
 
-    var body: some View {
+    // `page` and `body` are one modifier chain in two properties: as a single expression it is
+    // too long for the compiler to type-check.
+    private var page: some View {
         let _ = HangWatch.trace("page", id: paneID, [
             "front": isForeground, "agent": agent?.agentStatus, "draft": reply, "sending": sending,
             "replyFocus": replyFocused, "termFocus": terminalInputFocused, "findFocus": findFocused,
@@ -7915,28 +8300,17 @@ struct TerminalPaneContent: View {
                         // The rows the composer grew over are not on screen (prompt history's
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
+                        .environment(\.openChatFile, openChatFileItem)
+                        .environment(\.chatFileSourceProvider, chatFileSourceProvider)
                         .padding(.leading, topicsColumnInset)
-                        // An open suggestion shows in the Inbox as soon as the list (or its
-                        // `agent.topics.changed`) has it, before the transcript entry lands.
-                        // Every list answer reaches the chat, so the server's state for a
-                        // suggestion always wins over a local Start / Not now line.
                         .onAppear {
-                            let chat = chatModel
-                            topicsModel.onListed = { open, stale, requestedAt in
-                                chat.setListedSuggestions(open, stale: stale, requestedAt: requestedAt)
-                            }
-                            chat.setListedSuggestions(topicsModel.suggestions, stale: true, requestedAt: .distantPast)
+                            topicsModel.connect(inboxChat: chatModel)
                             // A started topic that ended before its first turn (`start_failed`,
-                            // or gone from a list, which Topics' own follow keeps refreshing):
-                            // back to the Inbox, where its suggestion shows open again.
+                            // or gone from a list): back to the Inbox, where its suggestion
+                            // shows open again.
                             topicsModel.onStartFailed = { _ in
                                 if mode == .topics { setMode(.chat) }
                             }
-                        }
-                        // Topics beside or over the Inbox follows the same model itself.
-                        .task(id: topicsModel.suggestionsServed && !showingTopics) {
-                            guard topicsModel.suggestionsServed, !showingTopics else { return }
-                            await topicsModel.follow(client: client, eventsPaneID: paneID)
                         }
                     }
                 }
@@ -8042,10 +8416,10 @@ struct TerminalPaneContent: View {
             .allowsHitTesting(!toolsCoverChat)
             .accessibilityHidden(toolsCoverChat)
             .overlay {
-                // Keep the slide inside this pane, including on Duo. The phone's chat
-                // stays at its full width; a docked chat makes room on the same curve.
+                // Keep the slide inside this pane, including on Duo. Wide/iPad layouts dock
+                // side-by-side (or expand full size); narrow/iPhone layouts present a sheet.
                 ZStack(alignment: .trailing) {
-                    if toolsVisible, scenePhase.mountsChat {
+                    if toolsVisible, canDockTools, scenePhase.mountsChat {
                         let docked = toolsWidth != nil
                         chatToolsPanel
                             .frame(width: toolsWidth)
@@ -8055,13 +8429,21 @@ struct TerminalPaneContent: View {
                             .padding(docked
                                 ? EdgeInsets(top: DesignTokens.Space.stackTight, leading: 0,
                                              bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
-                                : EdgeInsets(top: topInset, leading: 0, bottom: 0, trailing: 0))
-                            .ignoresSafeArea(.container, edges: docked ? .bottom : [])
+                                : EdgeInsets(top: DesignTokens.Space.stackTight, leading: Self.toolsPanelInset,
+                                             bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset))
+                            .ignoresSafeArea(.container, edges: .bottom)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .clipped()
+            }
+            .sheet(isPresented: phoneToolsSheetBinding) {
+                chatToolsPanel
+                    .presentationDetents([.medium, .large], selection: phoneSheetDetentBinding)
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(Palette.ground)
+                    .presentationCornerRadius(DesignTokens.Radius.group)
             }
             // THE HEADER FLOATS OVER THE CONTENT, as on desktop (owner, 2026-12-06): no band,
             // the chat scrolls on up under its glass controls over a fade of the ground. A
@@ -8115,6 +8497,10 @@ struct TerminalPaneContent: View {
         // so N keep-mounted panes would otherwise stack N recognizers that all fire on one
         // edge swipe, and an overlay pull strip would otherwise also close the open agent.
         .overlay { if isForeground && !sidebarOwnsLeadingEdge { EdgeSwipeBack { onClose() } } }
+    }
+
+    var body: some View {
+        page
         // The chat's sheets hang on the page, not on the chat: it unmounts in the background
         // (`ScenePhase.mountsChat`) and an open note or question must still be open on return.
         .chatSheets(client: client, model: chatModel, viewer: .owner, presents: showingChat && isForeground,
@@ -8161,6 +8547,8 @@ struct TerminalPaneContent: View {
             if client.contentCache?.hasTranscript(target: paneID) == true {
                 transcriptCapable = true
                 if ChatPreference.isAgy(agent?.agent) { transcriptAgyCapable = true }
+                if ChatPreference.isClaude(agent?.agent) { transcriptClaudeCapable = true }
+                if ChatPreference.isCodex(agent?.agent) { transcriptCodexCapable = true }
             }
             // Usually no request: the home screen already learned the capabilities.
             // A failed answer leaves both as they are (a kept chat page stays up).
@@ -8168,6 +8556,8 @@ struct TerminalPaneContent: View {
                 let capabilities = try await client.knownCapabilities()
                 transcriptCapable = capabilities?.agentTranscript ?? false
                 transcriptAgyCapable = capabilities?.transcriptAgy ?? false
+                transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
+                transcriptCodexCapable = capabilities?.transcriptCodex ?? false
                 topicsCapable = capabilities?.agentTopics ?? false
             } catch {}
             capabilitiesResolved = true
@@ -8176,8 +8566,8 @@ struct TerminalPaneContent: View {
         // (`topics_unsupported` stops; `topics_unreachable` backs off 60 s to 10 min). The task
         // restarts, so the schedule starts over, when the pane comes to the front, the agent's
         // status changes, or its session's topic files change (`topic_sessions`, a new or
-        // switched session); an `agent.topics.changed` for this pane restarts it too. The
-        // Topics view keeps the list current after that.
+        // switched session); an `agent.topics.changed` for this pane restarts it too.
+        // `TopicsFollow` keeps the list current after that.
         .task(id: [topicsCapable ? "topics" : "", ChatPreference.isOmp(agent?.agent) ? "omp" : "",
                    isForeground ? "front" : "", agent?.agentStatus ?? "",
                    (agent?.topicSessions ?? []).map(\.topicID).joined(separator: ",")]) {
@@ -8185,6 +8575,9 @@ struct TerminalPaneContent: View {
                   !topicsModel.offered else { return }
             await topicsModel.discover(client: client, eventsPaneID: paneID)
         }
+        .modifier(TopicsFollow(client: client, model: topicsModel, eventsPaneID: paneID,
+                               showsInboxChat: showingChat && isForeground && scenePhase.mountsChat,
+                               showsTopics: showingTopics && isForeground && scenePhase.mountsChat))
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
         .onChange(of: wakePhase.isAwake) { wasAwake, isAwake in
@@ -8228,6 +8621,12 @@ struct TerminalPaneContent: View {
                !chatModel.canRecoverUnsubmitted(actionNoteOutgoingID) {
                 setActionNote(nil)
             }
+        }
+        .onChange(of: paneAgentStore?.agent(for: paneID), initial: true) { _, live in
+            if let live { adoptLiveAgent(live) }
+        }
+        .onChange(of: chatModel.askSettledRevision) { _, _ in
+            Task { await refresh() }
         }
         .onChange(of: isForeground, initial: true) { _, nowFront in composerKeyboard.tracking = nowFront }
         .onChange(of: isForeground) { _, nowFront in
@@ -8342,8 +8741,30 @@ struct TerminalPaneContent: View {
 
     private var chatToolsPanel: some View {
         ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: agent,
+                       paneID: paneID, hostID: toolsMachineScope,
                        isDocked: toolsWidth != nil,
                        isPlaybackAllowed: toolsVisible && isForeground && !replyDictating,
+                       onToggleFullSize: togglePanelFullSize,
+                       onSaveMemory: saveSidePanelMemory,
+                       onSendComment: { text, attachments in
+            guard !sending, !autoDelivering, !loadingReplyAttachment, !replyDictating else { return false }
+            if toolsCoverChat { dismissCoveringTools() }
+            var stagedFiles: [ComposerAttachment] = []
+            for att in attachments {
+                if let staged = GramStaging.stageData(att.pngData, named: att.name, in: ComposerStaging.session, maxBytes: ComposerStaging.maxFileBytes) {
+                    stagedFiles.append(ComposerAttachment(name: att.name, mime: "image/png", isImage: true, staged: staged))
+                }
+            }
+            if !stagedFiles.isEmpty {
+                let remaining = max(0, ComposerStaging.maxAttachments - replyAttachments.count)
+                let accepted = Array(stagedFiles.prefix(remaining))
+                replyAttachments.append(contentsOf: accepted)
+                startReplyUploads(accepted)
+            }
+            reply = reply.isEmpty ? text : reply + "\n\n" + text
+            replyFocused = true
+            return true
+        },
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
@@ -8412,7 +8833,7 @@ struct TerminalPaneContent: View {
                     ChatTerminalSwitch(mode: Binding(get: { shownMode }, set: { selectMode($0) }),
                                        showsTopics: topicsAvailable, showsChat: chatAvailable)
                     if shownMode == .chat {
-                        Button { showTool(toolsVisible ? nil : tools.lastSelection) } label: {
+                        Button { toggleSidePanel() } label: {
                             Image(systemName: "sidebar.right")
                                 .font(.system(size: DesignTokens.Size.icon, weight: .medium))
                                 .foregroundStyle(toolsVisible ? Palette.brand : Palette.text)
@@ -8649,6 +9070,15 @@ struct TerminalPaneContent: View {
                     if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
                     else { terminalFontSize = 12.5 }
                 })
+            if coversTerminal {
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    Label(showDetails ? "Hide details" : "Show details",
+                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+                }
+                .accessibilityIdentifier("chat-toggle-details")
+            }
             if promptHistoryAvailability.offersMenuFallback(
                 rightToolbarReachable: shownMode == .chat,
                 showingTopicChat: showingTopicChat
@@ -8677,7 +9107,7 @@ struct TerminalPaneContent: View {
                 .disabled(creatingMenuTerminal)
                 .accessibilityIdentifier("terminal-new-shell")
             }
-            if agent != nil {
+            if agent != nil, !ordinaryHerdr {
                 Button {
                     guestShare.isSharing = true
                 } label: { Label("Share with someone", systemImage: "person.badge.plus") }
@@ -8686,11 +9116,13 @@ struct TerminalPaneContent: View {
             if agent != nil, avatars?.canEdit == true {
                 AgentAvatarMenuButton { editingAvatar = true }
             }
-            Button {
-                mute.toggle(paneID)
-            } label: {
-                Label(mute.isMuted(paneID) ? "Unmute notifications" : "Mute notifications",
-                      systemImage: mute.isMuted(paneID) ? "bell" : "bell.slash")
+            if !ordinaryHerdr {
+                Button {
+                    mute.toggle(paneID)
+                } label: {
+                    Label(mute.isMuted(paneID) ? "Unmute notifications" : "Mute notifications",
+                          systemImage: mute.isMuted(paneID) ? "bell" : "bell.slash")
+                }
             }
             Button(role: .destructive) {
                 Task {
@@ -9805,9 +10237,11 @@ struct TerminalPaneContent: View {
             let alreadyMatched = isOutgoingMatched(outgoingID, in: outgoingModel)
             switch result {
             case .submitted:
+                if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
                 setActionNote(nil)
                 outgoingModel?.updateOutgoing(outgoingID, state: .submitted)
             case .writtenToPty:
+                if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
                 outgoingModel?.notePromptCallSucceeded(outgoingID)
                 outgoingModel?.updateOutgoing(outgoingID, state: .unconfirmed)
                 setActionNote((hasTrackedBubble || alreadyMatched) ? nil : "Sent to terminal; agent submission not verified",
@@ -9826,6 +10260,7 @@ struct TerminalPaneContent: View {
         // Record every delivered owner prompt (including `.writtenToPty`) once on return,
         // matching `GitHubStarPrompt.swift` and `deliverPrefillOnce` (#1455).
         GitHubStarPrompt.recordPrompt(author: .owner, delivery: receipt.delivery, in: .standard)
+        if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
         // A newer prompt written to this pane supersedes any earlier in-flight verification
         // so a quick second send never surfaces a false warning for the first (#1453).
         for prior in promptVerifyTasks.values { prior.cancel() }
@@ -9949,19 +10384,12 @@ struct TerminalPaneContent: View {
     private func reresolveAgent(listSentAfter: ContinuousClock.Instant) async {
         guard let live = try? await client.agentListing(sentAfter: listSentAfter).agents
             .first(where: { $0.paneID == paneID }) else { return }
-        // Hold the prior agent ONLY when the SAME NAMED agent transiently loses its
-        // composer (a server hiccup) — flipping intent → rawKeys there would
-        // re-expose the raw-send path for a pane promptable a tick ago. Identity is
-        // the agent NAME, not the kind: replacing one claude with another claude
-        // must ADOPT the new one, not inherit stale composer/status. An unnamed or
-        // renamed live entry is a different identity → adopt (fail loud, not sticky).
-        let sameNamedAgent = live.name != nil && live.name == agent?.name
-        let priorWasIntent = agent.map { router.mode(for: $0) == .intent } ?? false
-        let liveLostComposer = sameNamedAgent && router.mode(for: live) != .intent
-        // A genuine MENU/blocked state is NOT a transient composer hiccup — adopt it so
-        // the app can drive the menu with raw keys (answer a plan-approval / AskUserQuestion).
-        // Only hold the prior intent agent for a true composer blip (composer nil, not blocked).
-        if priorWasIntent && liveLostComposer && !live.isAwaitingMenuInput { return }
+        adoptLiveAgent(live)
+        paneAgentStore?.sync(agent: live)
+    }
+
+    private func adoptLiveAgent(_ live: AgentInfo) {
+        guard AgentPaneTracker.shouldAdopt(live: live, over: agent, router: router) else { return }
         agent = live
         localWakePhase = localWakePhase.applying(info: live)
         wakeStore?.sync(agent: live)
@@ -9984,6 +10412,7 @@ struct TerminalPaneContent: View {
                 let delivery = try await client.prompt(pane: paneID, text: reply)
                 // The owner's task from New Agent is a prompt like any other (#602).
                 GitHubStarPrompt.recordPrompt(author: .owner, delivery: delivery, in: .standard)
+                if !client.isDemo { UsagePingLaunch.firstStep(.messageSent) }
                 reply = ""
                 pendingPrefill = false
                 setActionNote(nil)
@@ -10263,6 +10692,9 @@ struct SettingsView: View {
     /// Prompt history store and opener for the compact Settings top bar.
     var promptLog: PromptLogStore? = nil
     var promptLogOpener: PromptLogOpener? = nil
+    /// True when connected to ordinary `herdrdev/herdr`: fork-only sections stay hidden and
+    /// Machines shows one quiet link offering the HerdrUp version as an extra.
+    var ordinaryHerdr: Bool = false
 
     @AppStorage("notify.needsInput") private var notifyNeedsInput = true
     @AppStorage("notify.dies") private var notifyDies = true
@@ -10314,6 +10746,9 @@ struct SettingsView: View {
     /// Saved machines include profiles that have no agents yet; the agent-derived
     /// peer list remains a fallback for an older daemon without `machine.status`.
     @State private var savedMachines: [SavedMachineStatus]?
+    /// Why the last `machine.status` failed, if it did: a machine may be missing from
+    /// `savedMachines`, so Shared access and Federation say so.
+    @State private var savedMachinesFailure: GuestAccessModel.Failure?
     @State private var pendingFederate: SavedMachineStatus?
     @State private var federationBusyID: String?
     @State private var federationError: String?
@@ -10431,12 +10866,7 @@ struct SettingsView: View {
         // `try?` so an older daemon without `accounts.list` (or a transient failure)
         // just leaves the section empty rather than surfacing an error here.
         .task { accounts = (try? await ownerClient?.accountsList()) ?? [] }
-        .task {
-            savedMachines = try? await ownerClient?.machineStatuses()
-            // A saved machine that runs no agents is only known from `machine.status`, and it
-            // can still hold guests: read Shared access again once the profiles arrive.
-            await loadGuestAccess()
-        }
+        .task { await reloadMachines() }
         // Fetch the daemon version. `try?` so an older daemon without `server.staged_update`
         // leaves it nil (the version line is simply absent).
         .task { stagedUpdate = try? await ownerClient?.stagedUpdate() }
@@ -10558,7 +10988,9 @@ struct SettingsView: View {
             } else {
                 machineCard
                 suggestionsGroup
-                herdGroup
+                if !ordinaryHerdr {
+                    herdGroup
+                }
             }
             herdrupAccountGroup
             preferencesGroup
@@ -10656,9 +11088,14 @@ struct SettingsView: View {
                 ServerUpdateCardView(model: serverUpdate, host: host)
             }
             connectionSection
-            federationSection
-            federationFooter
+            if ordinaryHerdr {
+                ordinaryHerdrExtraLine
+            } else {
+                federationSection
+                federationFooter
+            }
         }
+        .refreshable { await pullMachines() }
     }
 
     private func accountsDetail(showBack: Bool) -> some View {
@@ -10783,7 +11220,33 @@ struct SettingsView: View {
             }
         }
         .task { await loadGuestAccess() }
-        .refreshable { await loadGuestAccess() }
+        .refreshable { await pullMachines() }
+    }
+
+    /// Reads the saved machines, then who has access on each: a saved machine that runs no
+    /// agents is only known from `machine.status`, and it can still hold guests. A failed read
+    /// keeps the last machines; a herdr without `machine.status` has none to name.
+    private func reloadMachines() async {
+        guard case .owner(let client) = mode else { return }
+        do {
+            savedMachines = try await client.machineStatuses()
+            savedMachinesFailure = nil
+        } catch {
+            if GuestAccessModel.isMissingFeature(error) {
+                savedMachinesFailure = nil
+            } else if !Task.isCancelled {
+                savedMachinesFailure = GuestAccessModel.Failure(
+                    machine: GuestMachine(alias: nil, label: machineName),
+                    message: GuestAdminError.message(error))
+            }
+        }
+        await loadGuestAccess()
+    }
+
+    /// Pull to refresh, in a task of its own: the machines redraw the page before the guests are
+    /// read, and SwiftUI may cancel a refresh whose view changes.
+    private func pullMachines() async {
+        await Task { await reloadMachines() }.value
     }
 
     /// The connected machine plus every federated peer: each keeps its own guest store,
@@ -10791,9 +11254,9 @@ struct SettingsView: View {
     private func loadGuestAccess() async {
         guard case .owner(let client) = mode else { return }
         let machines = GuestMachine.directory(
-            localLabel: guestMachineLabel.isEmpty ? host : guestMachineLabel,
+            localLabel: machineName,
             savedMachines: savedMachines ?? [], agentPeers: machinePeers)
-        await guestAccess.load(client: client, machines: machines)
+        await guestAccess.load(client: client, machines: machines, savedMachinesFailure: savedMachinesFailure)
     }
 
     /// About › Support the project: the tip jar. Its root row shows only once StoreKit has
@@ -10865,8 +11328,10 @@ struct SettingsView: View {
     /// version in the footer), once `server.staged_update` has answered — nil on a daemon too
     /// old to report it. The version is static across commits, so the sha names the build.
     private var machineVersionLine: String? {
-        guard let running = stagedUpdate?.runningVersion else { return nil }
-        return stagedUpdate?.runningSha.map { "herdr \(running) · \($0)" } ?? "herdr \(running)"
+        if let running = stagedUpdate?.runningVersion {
+            return stagedUpdate?.runningSha.map { "herdr \(running) · \($0)" } ?? "herdr \(running)"
+        }
+        return serverUpdate?.runningVersion.map { "herdr \($0)" }
     }
 
     /// The avatar disc look (`AgentIdentity`) for a machine: `agentGradient.default` and the
@@ -11068,21 +11533,25 @@ struct SettingsView: View {
                                              (label: "Always", value: PredictionEngine.Mode.always.rawValue),
                                              (label: "Off", value: PredictionEngine.Mode.off.rawValue)])
             }
-            glyphDivider
-            // "Agents open in": Chat (default), Topics or Terminal (#481). The page's switch
-            // overrides it per agent for the session; an agent without topics opens Topics as Chat.
-            glyphRow("Agents open in", systemImage: "bubble.left.and.bubble.right",
-                     subtitle: "For omp and Antigravity. Other agents always open in the terminal.") {
-                SettingsMenuPicker("Agents open in", identifier: "settings-omp-opens-in",
-                                   selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
-                                   choices: [(label: "Topics", value: ChatPreference.topics),
-                                             (label: "Chat", value: ChatPreference.chat),
-                                             (label: "Terminal", value: ChatPreference.terminal)])
+            if !ordinaryHerdr {
+                glyphDivider
+                // "Agents open in": Chat (default), Topics or Terminal (#481). The page's switch
+                // overrides it per agent for the session; an agent without topics opens Topics as Chat.
+                glyphRow("Agents open in", systemImage: "bubble.left.and.bubble.right",
+                         subtitle: "Agents without a chat transcript open in the terminal.") {
+                    SettingsMenuPicker("Agents open in", identifier: "settings-omp-opens-in",
+                                       selection: $ompOpensIn, fallback: ChatPreference.defaultValue,
+                                       choices: [(label: "Topics", value: ChatPreference.topics),
+                                                 (label: "Chat", value: ChatPreference.chat),
+                                                 (label: "Terminal", value: ChatPreference.terminal)])
+                }
+                glyphDivider
+                showDetailsRow
+                glyphDivider
+                previewsRow
+                glyphDivider
+                includeGuestPromptsRow
             }
-            glyphDivider
-            previewsRow
-            glyphDivider
-            includeGuestPromptsRow
         }
     }
 
@@ -11142,8 +11611,8 @@ struct SettingsView: View {
             UsagePing.setEnabled(shareUsageCount, in: .standard)
             CrashReportsLaunch.usageCountSwitched(on: shareUsageCount)
         } label: {
-            glyphRow("Share anonymous usage count", systemImage: "chart.bar",
-                     subtitle: "A random ID, the app version, the platform and crashes. Nothing about your agents or machines.") {
+            glyphRow("Share anonymous usage", systemImage: "chart.bar",
+                     subtitle: "Daily usage, first steps like connecting, and crash reports. No names or content.") {
                 SwitchTrack(isOn: shareUsageCount)
             }
         }
@@ -11404,6 +11873,27 @@ struct SettingsView: View {
         }
     }
 
+    /// One quiet line in Machines offering the HerdrUp version of herdr as an extra when
+    /// connected to ordinary `herdrdev/herdr`. Never alters anything on the host; tapping
+    /// opens the existing install link.
+    private var ordinaryHerdrExtraLine: some View {
+        Link(destination: InstallInstructionsLink.url) {
+            HStack(spacing: DesignTokens.Space.stackMedium) {
+                Text("Want Chat, Gram, and push? Get the HerdrUp version of herdr")
+                    .font(Typography.app(13))
+                    .foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: DesignTokens.Space.stackMedium)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.brand)
+            }
+            .padding(.horizontal, DesignTokens.Space.screenInset)
+            .padding(.top, DesignTokens.Space.stackLarge)
+        }
+        .accessibilityIdentifier("settings-ordinary-herdr-link")
+    }
+
     /// The herd's reach under Federation: "2 machines · 14 agents · some slow".
     private var federationFooter: some View {
         let reach = machinesReachability
@@ -11437,7 +11927,11 @@ struct SettingsView: View {
             // One group, as proposal B draws it: the machines, then "How to add a machine".
             VStack(spacing: 0) {
                 if machines.isEmpty && extraPeers.isEmpty {
-                    federationEmpty
+                    // A failed read is not "none": the note below says it.
+                    if savedMachinesFailure == nil {
+                        federationEmpty
+                        rowDivider
+                    }
                 } else {
                     ForEach(Array(machines.enumerated()), id: \.element.id) { index, machine in
                         savedMachineRow(machine, peer: peers.first { $0.alias == machine.profileID })
@@ -11447,14 +11941,19 @@ struct SettingsView: View {
                         peerRow(peer)
                         if index < extraPeers.count - 1 { rowDivider }
                     }
+                    rowDivider
                 }
-                rowDivider
                 actionGlyphRow("How to add a machine", systemImage: "plus.circle") {
                     showFederationSetup = true
                 }
             }
             .settingsGroup()
             .padding(.horizontal, DesignTokens.Space.screenInset)
+            if let savedMachinesFailure {
+                Text(savedMachinesFailure.text)
+                    .font(Typography.app(13)).foregroundStyle(Palette.waiting)
+                    .padding(.horizontal, 32).padding(.top, 8)
+            }
         }
     }
 
@@ -11470,6 +11969,7 @@ struct SettingsView: View {
         }
         do {
             savedMachines = try await client.machineStatuses()
+            savedMachinesFailure = nil
         } catch {
             federationError = "Change applied, but status could not refresh: \(error)"
         }
@@ -12033,6 +12533,7 @@ struct SettingsView: View {
                 #if DEBUG
                 guard ScreenshotMock.mode == nil else { return }
                 #endif
+                UsagePingLaunch.firstStep(.pushAllowed)
                 // (Re)register for APNs so a token actually issues — e.g. the user just
                 // enabled notifications in iOS Settings. registerForRemoteNotifications is
                 // idempotent, so refreshing repeatedly is harmless.
@@ -12049,7 +12550,10 @@ struct SettingsView: View {
         #endif
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             DispatchQueue.main.async {
-                if granted { UIApplication.shared.registerForRemoteNotifications() }
+                if granted {
+                    UsagePingLaunch.firstStep(.pushAllowed)
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
                 refreshNotifyAuth()
             }
         }
@@ -12067,6 +12571,7 @@ struct SettingsView: View {
     /// same key, so a change applies to the next key typed.
     @AppStorage(PredictiveEchoSetting.key) private var predictiveEcho = PredictiveEchoSetting.defaultValue
     @AppStorage(ChatPreference.key) private var ompOpensIn = ChatPreference.defaultValue
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
 
     /// The terminal font size (points), the same app-wide pref the per-agent ⋯ menu
     /// and ⌘± drive. Writing it here live-updates any open terminal (LiveTerminalView
@@ -12083,6 +12588,19 @@ struct SettingsView: View {
     /// `previewsRow` and `HtmlWebView`.
     @AppStorage(WebViewPolicy.javaScriptDefaultsKey) private var previewJavaScript = false
     @AppStorage(PromptLogPreference.includeGuestsKey) private var includeGuestPrompts = false
+
+    private var showDetailsRow: some View {
+        Button { showDetails.toggle() } label: {
+            glyphRow("Show details",
+                     systemImage: "list.bullet",
+                     subtitle: "Show every step, command and path in chat.") {
+                SwitchTrack(isOn: showDetails)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(showDetails ? "on" : "off"))
+        .accessibilityIdentifier("settings-show-details")
+    }
 
     private var includeGuestPromptsRow: some View {
         Button { includeGuestPrompts.toggle() } label: {
@@ -12785,7 +13303,7 @@ struct HtmlPreviewHarness: View {
 /// env `HERDR_SCREENSHOT_MOCK=<mode>` (one of the names `mode` parses; anything else is
 /// `list`), or the `-herdrScreenshotMock` launch argument, which also gives `list`.
 enum ScreenshotMock {
-    case onboarding, pairingGuidance, forkNotice, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets
+    case onboarding, pairingGuidance, list, rosterStress, pane, settings, scroll, ccscroll, busyScroll, paging, backfill, keyframeHistory, keyframeHistoryRead, historyPaging, gram, resize, control, htmlPreview, widgets, ordinaryHerdr, fileViewers
     case guestAccept, guest, guestPane, guestPaused, guestBlocked, guestOldHost
     // A guest's machine with several shared agents, one of them unavailable.
     case guestMachine
@@ -12831,7 +13349,6 @@ enum ScreenshotMock {
         case "control": return .control
         case "onboarding": return .onboarding
         case "pairing-guidance": return .pairingGuidance
-        case "fork-notice": return .forkNotice
         case "rosterstress": return .rosterStress
         case "liveevents": return .liveEvents
         case "archivedclose": return .archivedClose
@@ -12840,6 +13357,7 @@ enum ScreenshotMock {
         case "cachedhome": return .cachedHome
         case "folders": return .folders
         case "serverupdate": return .serverUpdate
+        case "ordinaryherdr": return .ordinaryHerdr
         case "desktopref": return .desktopReference
         case "liveevents-legacy": return .liveEventsLegacy
         case "rosterlive": return .rosterLive
@@ -12857,6 +13375,7 @@ enum ScreenshotMock {
         // widget extension compiles — over a bright and a dark backdrop, so the layout
         // and its contrast can be LOOKED at. XCUITest cannot see a real Live Activity.
         case "widgets": return .widgets
+        case "fileviewers": return .fileViewers
         // `scroll` drives the omp scroll receipt: a real SwiftTerm pane seeded with 200
         // distinct lines of scrollback so a swipe visibly moves the content.
         case "scroll": return .scroll
@@ -13210,6 +13729,7 @@ struct MockTransport: HerdrTransport {
             else if Self.gramImageCount > 0 { list = Self.gramListWithImages }
             else if Self.gramExpiresSaved { list = await Self.gramListExpiringSaved() }
             else if Self.gramHtml { list = Self.gramListWithHtml }
+            else if Self.gramQuote { list = Self.gramListWithQuote }
             else if Self.gramWarmArrival.isEnabled, Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine) {
                 let stage = Self.gramWarmArrival.nextStage()
                 if stage == .delayedArrival {
@@ -13267,6 +13787,9 @@ struct MockTransport: HerdrTransport {
         if requestLine.contains("gram.delete") { return MockWireFixtures.gramOk }
         if requestLine.contains("agent.prompt") { return Self.agentPrompted }
         if requestLine.contains("pane.set_pty_size") { return MockWireFixtures.panePtySize }
+        if requestLine.contains(#""method":"machine.status""#) {
+            return #"{"id":"mock","result":{"type":"machine_status","machines":{}}}"#
+        }
         return #"{"id":"mock","result":{}}"#
     }
 
@@ -13742,6 +14265,16 @@ struct MockTransport: HerdrTransport {
 
     static var gramListWithHtml: String {
         MockWireFixtures.gramList.replacingOccurrences(of: #""messages":["#, with: #""messages":["# + MockWireFixtures.gramHtmlRow + ",")
+    }
+
+    /// `HERDR_MOCK_GRAM_QUOTE=1`: `gram.list` answers `gramList` with `gramQuoteRow` above its
+    /// newest message: a reply whose quoted original was deleted.
+    static var gramQuote: Bool {
+        UITestConfig.environment["HERDR_MOCK_GRAM_QUOTE"] == "1"
+    }
+
+    static var gramListWithQuote: String {
+        MockWireFixtures.gramList.replacingOccurrences(of: #""messages":["#, with: #""messages":["# + MockWireFixtures.gramQuoteRow + ",")
     }
 
     /// `HERDR_MOCK_GRAM_IMAGES=N`: `gram.list` answers `gramList` with N image messages (each

@@ -31,9 +31,17 @@ public indirect enum ChatMarkdownBlock: Equatable, Sendable {
     case callout(kind: String, title: String, blocks: [ChatMarkdownBlock])
     /// A `:::details` directive, collapsed by default; `title` defaults to "Details".
     case details(title: String, blocks: [ChatMarkdownBlock])
-    /// Any other directive (`tabs`/`tab`, `columns`/`column`, `cards`/`card`, `steps`,
-    /// `stats`, `tree`, unknown names): its optional title as a bold line, then its body.
+    /// Any other directive (`tabs`/`tab`, `columns`/`column`, `cards`/`card`, unknown names,
+    /// or a `chart`/`stats`/`steps`/`tree` fallback): its optional title as a bold line, then its body.
     case section(title: String?, blocks: [ChatMarkdownBlock])
+    /// A closed, validated `:::chart` directive (SPEC-charts.md).
+    case chart(ChatChartModel)
+    /// A `:::stats` directive: a row of facts (`value · label` or `before → after · label`).
+    case stats(title: String?, items: [ChatStatItem])
+    /// A `:::steps` directive: a checklist with status icons (`✓`, `✗`, `○`).
+    case steps(title: String?, items: [ChatStepItem])
+    /// A `:::tree` directive: a nested file/directory tree.
+    case tree(title: String?, items: [ChatTreeItem])
 }
 
 public struct ChatMarkdownListItem: Equatable, Sendable {
@@ -92,6 +100,7 @@ public enum ChatMarkdown {
         let name: String
         let title: String?
         let colons: Int
+        var closed: Bool = false
         var items: [DirectiveItem] = []
         init(name: String, title: String?, colons: Int) {
             self.name = name
@@ -173,6 +182,7 @@ public enum ChatMarkdown {
                let index = stack.lastIndex(where: { $0.colons == colons }), index > 0 {
                 sawDirective = true
                 flushRun()
+                stack[index].closed = true
                 stack.removeSubrange(index...)
                 i += 1
                 continue
@@ -210,6 +220,20 @@ public enum ChatMarkdown {
                     blocks.append(.callout(kind: child.name, title: child.title ?? child.name.capitalized, blocks: body))
                 } else if child.name == "details" {
                     blocks.append(.details(title: child.title ?? "Details", blocks: body))
+                } else if child.name == "chart" {
+                    if child.closed, let parsed = ChatChartParser.parseChart(title: child.title, body: body) {
+                        blocks.append(contentsOf: parsed.leading)
+                        blocks.append(.chart(parsed.chart))
+                        blocks.append(contentsOf: parsed.trailing)
+                    } else {
+                        blocks.append(.section(title: child.title, blocks: body))
+                    }
+                } else if child.name == "stats", let items = ChatChartParser.parseStats(body: body) {
+                    blocks.append(.stats(title: child.title, items: items))
+                } else if child.name == "steps", let items = ChatChartParser.parseSteps(body: body) {
+                    blocks.append(.steps(title: child.title, items: items))
+                } else if child.name == "tree", let items = ChatChartParser.parseTree(body: body) {
+                    blocks.append(.tree(title: child.title, items: items))
                 } else {
                     blocks.append(.section(title: child.title, blocks: body))
                 }

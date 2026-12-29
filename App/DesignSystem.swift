@@ -61,6 +61,17 @@ enum Palette {
     static let died = Color(hex: Status.died)                   // red — exited / crashed
     static let working = Color(hex: Status.working)             // blue — running
     static let done = Color(hex: Status.done)                   // green — finished
+
+    // Chart series palette (monochrome violet/indigo scale from design/tokens.json).
+    static let chartSeries: [Color] = DesignTokens.Chart.series.map { Color(hex: $0) }
+    static let chartQuietBar = Color(hex: DesignTokens.Chart.quietBar)
+
+    /// Colour for chart series index `index`: reuses the four-step palette at lower strength
+    /// for series 4+ (SPEC-charts.md).
+    static func chartSeriesColor(at index: Int) -> Color {
+        let base = chartSeries[index % chartSeries.count]
+        return index < chartSeries.count ? base : base.opacity(0.55)
+    }
 }
 
 /// Type roles. The contrast encodes WHO is speaking (brief §6). Both families are
