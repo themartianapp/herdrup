@@ -78,15 +78,25 @@ struct GuestPaneView: View {
     @State private var transcriptCapable = false
     /// The host serves `agy` transcripts to guests (its pong's `transcript_agy`).
     @State private var transcriptAgyCapable = false
+    /// The host serves `claude` transcripts to guests (its pong's `transcript_claude`).
+    @State private var transcriptClaudeCapable = false
+    /// The host serves `codex` transcripts to guests (its pong's `transcript_codex`).
+    @State private var transcriptCodexCapable = false
     /// The Chat tab's first appearance in this mount has set the tab from Settings' "omp
     /// agents open in"; after that the guest's own pick stands.
     @State private var chatDefaulted = false
     /// The host serves omp agents' topics (its pong's `agent_topics`).
     @State private var topicsCapable = false
+    /// Device-wide preference: show every step, command and path in chat (default: simple view).
+    @AppStorage(ChatPreference.showDetailsKey) private var showDetails = ChatPreference.defaultShowDetails
     /// The host advertises `guest_tools`: Chat tools panel (Preview, Terminal, Prompts, Files)
     /// and full transcript details (file links, subagent/review sheets, CI check detail/links,
     /// prompt history) for this granted agent.
-    @State private var guestToolsCapable = false
+    @State private var guestToolsAdvertised = false
+    private var guestToolsCapable: Bool {
+        guestToolsAdvertised && availability != .lost && availability != .removedFromFolder
+            && targetModels.target == displayAccess.agentTarget
+    }
     /// The Topics tab's first appearance in this mount has applied Settings' Topics default.
     @State private var topicsDefaulted = false
     /// The guest picked a tab themselves this mount: a default that arrives later (Chat or
@@ -149,7 +159,7 @@ struct GuestPaneView: View {
     @State private var showingPromptHistory = false
     @State private var paneWidth: CGFloat = 0
     @State private var topChromeHeight: CGFloat = 0
-    @State private var tools = ChatTools()
+    private var tools: ChatTools { targetModels.tools }
     @AppStorage("ui.chatToolsWidth") private var preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault)
     @GestureState private var resizingTools: CGFloat?
     @State private var toolsDividerHovered = false
@@ -160,10 +170,35 @@ struct GuestPaneView: View {
     private var canDockTools: Bool {
         paneWidth >= DesignTokens.Size.sidebarMin + TopicsPane.minimumConversationWidth + Self.toolsPanelInset
     }
-    private var toolsVisible: Bool { guestToolsCapable && showingChat && tools.selection != nil }
+    private var toolsVisible: Bool { guestToolsCapable && showingChat && tools.panel.isOpen }
     private var toolsWidth: CGFloat? {
-        guard toolsVisible, canDockTools else { return nil }
-        return resizingTools ?? boundedToolsWidth(CGFloat(preferredToolsWidth))
+        guard toolsVisible, canDockTools, !tools.panel.isFullSize else { return nil }
+        let remembered = tools.panel.width.map { CGFloat($0) } ?? CGFloat(preferredToolsWidth)
+        return resizingTools ?? boundedToolsWidth(remembered)
+    }
+    private var phoneToolsSheetPresented: Bool {
+        toolsVisible && !canDockTools && scenePhase.mountsChat
+    }
+    private var phoneToolsSheetBinding: Binding<Bool> {
+        Binding(
+            get: { phoneToolsSheetPresented },
+            set: { presented in
+                if !presented, tools.panel.isOpen {
+                    showTool(nil)
+                }
+            }
+        )
+    }
+    private var phoneSheetDetentBinding: Binding<PresentationDetent> {
+        Binding(
+            get: { tools.panel.phoneDetent == .full ? .large : .medium },
+            set: { detent in
+                let next: SidePanelSheetDetent = (detent == .large) ? .full : .half
+                tools.panel.phoneDetent = next
+                tools.panel.isFullSize = (next == .full)
+                saveSidePanelMemory()
+            }
+        )
     }
     private var dockedToolsTrailingInset: CGFloat {
         toolsWidth.map { $0 + Self.toolsPanelInset } ?? 0
@@ -239,22 +274,27 @@ struct GuestPaneView: View {
     /// The owner shares this agent's Gram with the guest (the host's hello says so), and a
     /// Gram inbox is there to open.
     private var showsGram: Bool { features.current?.gram == true && onOpenGram != nil }
-    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy agent
-    /// on a host that also advertises `transcript_agy`, until the host says it cannot. A
-    /// hibernated agent keeps Chat available across recoverable `transcript_unsupported` refusals
-    /// so older servers degrade to the Sleeping state instead of dropping to Terminal and waking it.
+    /// The Chat tab: a shared omp agent on a host with `agent_transcript`, or a shared agy,
+    /// claude or codex agent on a host that also advertises its transcript capability, until
+    /// the host says it cannot. A hibernated agent keeps Chat available across recoverable
+    /// `transcript_unsupported` refusals so older servers degrade to the Sleeping state instead
+    /// of dropping to Terminal and waking it.
     private var showsChat: Bool {
         ChatPreference.supportsChat(matchedAgent?.agent, transcriptCapable: transcriptCapable,
-                                    agyCapable: transcriptAgyCapable)
+                                    agyCapable: transcriptAgyCapable,
+                                    claudeCapable: transcriptClaudeCapable,
+                                    codexCapable: transcriptCodexCapable)
             && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
     }
     /// A chat-capable shared agent whose transcript was refused (`transcript_unsupported`). A
-    /// fresh omp/agy agent can be refused until its session file or conversation DB opens (#881);
-    /// because hiding the Chat tab unmounts `ChatView`, recovery polling lives at pane scope so
-    /// Chat reappears without closing and reopening the share.
+    /// fresh omp/agy/claude/codex agent can be refused until its session file or conversation
+    /// DB opens (#881); because hiding the Chat tab unmounts `ChatView`, recovery polling lives
+    /// at pane scope so Chat reappears without closing and reopening the share.
     private var chatRecoveryNeeded: Bool {
         ChatPreference.needsRecovery(matchedAgent?.agent, transcriptCapable: transcriptCapable,
                                      agyCapable: transcriptAgyCapable,
+                                     claudeCapable: transcriptClaudeCapable,
+                                     codexCapable: transcriptCodexCapable,
                                      unsupported: chatModel.unsupportedRecoverable)
     }
     private var showingChat: Bool { showsChat && tab == .chat }
@@ -275,6 +315,7 @@ struct GuestPaneView: View {
     }
     /// iPhone, a topic open: the topic is its own screen, with its own "‹ Topics" and
     /// "Terminal" header, so the guest page's header, status row and tab strip step aside.
+    /// The status row comes back while the agent can't be reached: it says why the composer is off.
     private var topicFullScreen: Bool {
         sizeClass == .compact && showingTopics && topicsModel.topic(topicsModel.selectedTopicID) != nil
     }
@@ -284,7 +325,116 @@ struct GuestPaneView: View {
     /// The page's ground: the terminal's, as the owner's pages.
     private var pageGround: Color { Palette.groundMachine }
 
-    var body: some View {
+    /// Typed here, not inline: a method-or-nil choice inside the long view chain is more than
+    /// the compiler can resolve.
+    private var guestOpenChatFile: (@MainActor (ChatFile) -> Void)? {
+        guard guestToolsCapable else { return nil }
+        return { file in openChatFileItem(file) }
+    }
+    private var guestChatFileSource: (@Sendable (ChatFile) -> (any ChatFileRangeSource)?)? {
+        guard guestToolsCapable else { return nil }
+        return chatFileSourceProvider
+    }
+    private var guestOpenPath: ((String) -> Void)? {
+        guard guestToolsCapable else { return nil }
+        return { path in openChatFile(path) }
+    }
+
+    private var chatLayer: some View {
+        ChatView(client: client, model: chatModel,
+                 viewer: .guest(name: access.guestName, ownerName: access.ownerName),
+                 eventsPaneID: nil, isActive: true, live: availability == .running,
+                 agentStatus: matchedAgent?.agentStatus,
+                 wakePhase: wakePhase, onWake: wakeSleepingAgent,
+                 agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
+                 onOpenTerminal: { tab = .terminal },
+                 findRequest: findRequest,
+                 onFindResult: { index, total, capped in findMatches = (index, total, capped) },
+                 onOpenTopic: openStartedTopic,
+                 onOpenFile: guestOpenPath,
+                 guestTools: guestToolsCapable)
+        // Typing redraws this page; the chat skips it (`ChatView ==`).
+        .equatable()
+        .environment(\.openChatFile, guestOpenChatFile)
+        .environment(\.chatFileSourceProvider, guestChatFileSource)
+        .onAppear {
+            topicsModel.connect(inboxChat: chatModel)
+            // A started topic that ended before its first turn (gone from the
+            // list: a guest has no events): back to the Inbox and its suggestion.
+            topicsModel.onStartFailed = { _ in
+                if tab == .topics { tab = showsChat ? .chat : .terminal }
+            }
+        }
+        .id(displayAccess.agentTarget)
+    }
+
+    private func openStartedTopic(_ topicID: String) {
+        Task {
+            if await topicsModel.openStarted(topicID: topicID, client: client) {
+                tab = .topics
+            }
+        }
+    }
+
+    private var topicsLayer: some View {
+        TopicsPane(client: client, model: topicsModel,
+                   viewer: .guest(name: access.guestName, ownerName: access.ownerName),
+                   eventsPaneID: nil, isActive: true, live: availability == .running,
+                   isHardwareCovered: isComposerCovered,
+                   inboxPreview: matchedAgent?.activityText,
+                   onOpenInbox: { tab = showsChat ? .chat : .terminal },
+                   onOpenTerminal: { tab = .terminal },
+                   onOpenVoiceSettings: onOpenVoiceSettings)
+            .id(displayAccess.agentTarget)
+            .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
+    }
+
+    private func pushPrompt(gram: Bool) -> some View {
+        GuestPushPrompt(
+            agentName: displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName,
+            ownerName: displayAccess.ownerName, gram: gram,
+            onEnable: {
+                Task { await guestPush.turnOn(displayAccess, client: client) }
+            },
+            onDecline: { guestPush.decline(displayAccess) })
+        .padding(.horizontal, 12).padding(.bottom, 10)
+        .transition(.opacity)
+    }
+
+    private var toolsOverlayInsets: EdgeInsets {
+        EdgeInsets(top: DesignTokens.Space.stackTight,
+                   leading: toolsWidth != nil ? 0 : Self.toolsPanelInset,
+                   bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
+    }
+
+    private var toolsOverlay: some View {
+        ZStack(alignment: .trailing) {
+            if toolsVisible, canDockTools, scenePhase.mountsChat {
+                chatToolsPanel
+                    .frame(width: toolsWidth)
+                    .overlay(alignment: .leading) {
+                        if toolsWidth != nil { toolsDivider }
+                    }
+                    .padding(toolsOverlayInsets)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .clipped()
+    }
+
+    private var phoneToolsSheet: some View {
+        chatToolsPanel
+            .presentationDetents([.medium, .large], selection: phoneSheetDetentBinding)
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Palette.ground)
+            .presentationCornerRadius(DesignTokens.Radius.group)
+    }
+
+    // `page`, `connectedPage` and `body` are one modifier chain in three properties: as a single
+    // expression it is too long for the compiler to type-check.
+    private var page: some View {
         VStack(spacing: 0) {
             if !topicFullScreen {
                 VStack(spacing: 0) {
@@ -293,6 +443,8 @@ struct GuestPaneView: View {
                     if showsGram || showsChat || showsTopics { tabStrip }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
+            } else if centerMessage != nil {
+                statusRow.padding(.top, 6).padding(.bottom, 8)
             }
             VStack(spacing: 0) {
                 ZStack(alignment: .bottom) {
@@ -307,71 +459,16 @@ struct GuestPaneView: View {
                     // Not in the background (`ScenePhase.mountsChat`): the snapshots iOS takes
                     // there would lay the whole chat out again.
                     if showingChat, scenePhase.mountsChat {
-                        ChatView(client: client, model: chatModel,
-                                 viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                                 eventsPaneID: nil, isActive: true, live: availability == .running,
-                                 agentStatus: matchedAgent?.agentStatus,
-                                 wakePhase: wakePhase, onWake: wakeSleepingAgent,
-                                 agentKind: matchedAgent?.agent, ground: Palette.groundMachine,
-                                 onOpenTerminal: { tab = .terminal },
-                                 findRequest: findRequest,
-                                 onFindResult: { index, total, capped in findMatches = (index, total, capped) },
-                                 onOpenTopic: { topicID in
-                                     Task {
-                                         if await topicsModel.openStarted(topicID: topicID, client: client) {
-                                             tab = .topics
-                                         }
-                                     }
-                                 },
-                                 onOpenFile: guestToolsCapable ? openChatFile : nil,
-                                 guestTools: guestToolsCapable)
-                        // Typing redraws this page; the chat skips it (`ChatView ==`).
-                        .equatable()
-                        // Open suggestions show in the chat from the list, before the transcript has them.
-                        // Every list answer reaches the chat: the server's state wins over a local line.
-                        .onAppear {
-                            let chat = chatModel
-                            topicsModel.onListed = { open, requestedAt in
-                                chat.setListedSuggestions(open, requestedAt: requestedAt)
-                            }
-                            chat.setListedSuggestions(topicsModel.suggestions, requestedAt: .distantPast)
-                            // A started topic that ended before its first turn (gone from the
-                            // list: a guest has no events): back to the Inbox and its suggestion.
-                            topicsModel.onStartFailed = { _ in
-                                if tab == .topics { tab = showsChat ? .chat : .terminal }
-                            }
-                        }
-                        .task(id: topicsModel.suggestionsServed && availability == .running) {
-                            guard topicsModel.suggestionsServed, availability == .running else { return }
-                            await topicsModel.follow(client: client, eventsPaneID: nil)
-                        }
-                        .id(displayAccess.agentTarget)
+                        chatLayer
                     }
                     // Topics brings its own composer (a topic's chat sends to that topic only), so
                     // it covers the page's composer too: drawn down over the bottom block, which
                     // keeps its height (so the terminal keeps its size) but hides.
                     if showingTopics, scenePhase.mountsChat {
-                        TopicsPane(client: client, model: topicsModel,
-                                   viewer: .guest(name: access.guestName, ownerName: access.ownerName),
-                                   eventsPaneID: nil, isActive: true, live: availability == .running,
-                                   isHardwareCovered: isComposerCovered,
-                                   inboxPreview: matchedAgent?.activityText,
-                                   onOpenInbox: { tab = showsChat ? .chat : .terminal },
-                                   onOpenTerminal: { tab = .terminal },
-                                   onOpenVoiceSettings: onOpenVoiceSettings)
-                            .id(displayAccess.agentTarget)
-                            .padding(.bottom, -(bottomChromeHeight + ComposerStyle.restingHeight + 8))
+                        topicsLayer
                     }
                     if guestPush.asking == displayAccess.id, let current = features.current {
-                        GuestPushPrompt(
-                            agentName: displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName,
-                            ownerName: displayAccess.ownerName, gram: current.gram,
-                            onEnable: {
-                                Task { await guestPush.turnOn(displayAccess, client: client) }
-                            },
-                            onDecline: { guestPush.decline(displayAccess) })
-                        .padding(.horizontal, 12).padding(.bottom, 10)
-                        .transition(.opacity)
+                        pushPrompt(gram: current.gram)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { terminalHeight = $0 }
@@ -388,32 +485,18 @@ struct GuestPaneView: View {
         }
         .countsPageRenders()
         .padding(.trailing, dockedToolsTrailingInset)
-        .overlay {
-            ZStack(alignment: .trailing) {
-                if toolsVisible, scenePhase.mountsChat {
-                    let docked = toolsWidth != nil
-                    chatToolsPanel
-                        .frame(width: toolsWidth)
-                        .overlay(alignment: .leading) {
-                            if docked { toolsDivider }
-                        }
-                        .padding(docked
-                            ? EdgeInsets(top: DesignTokens.Space.stackTight, leading: 0,
-                                         bottom: Self.toolsPanelInset, trailing: Self.toolsPanelInset)
-                            : EdgeInsets(top: topicFullScreen ? 0 : topChromeHeight, leading: 0, bottom: 0, trailing: 0))
-                        .ignoresSafeArea(.container, edges: docked ? .bottom : [])
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .clipped()
-        }
+        .overlay { toolsOverlay }
+        .sheet(isPresented: phoneToolsSheetBinding) { phoneToolsSheet }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
         .onChange(of: toolsCoverChat) { _, covered in
             if covered { replyFocused = false }
         }
         .background(pageGround.ignoresSafeArea())
         .overlay { EdgeSwipeBack { onClose() } }
+    }
+
+    private var connectedPage: some View {
+        page
         // On the page, not the chat, which unmounts in the background (`chatSheets`).
         .chatSheets(client: client, model: chatModel,
                     viewer: .guest(name: access.guestName, ownerName: access.ownerName),
@@ -432,14 +515,16 @@ struct GuestPaneView: View {
             let capabilities = try? await client.serverCapabilities()
             transcriptCapable = capabilities?.agentTranscript ?? false
             transcriptAgyCapable = capabilities?.transcriptAgy ?? false
+            transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
+            transcriptCodexCapable = capabilities?.transcriptCodex ?? false
             topicsCapable = capabilities?.agentTopics ?? false
-            guestToolsCapable = capabilities?.guestTools ?? false
+            guestToolsAdvertised = capabilities?.guestTools ?? false
         }
         // Whether the shared omp agent offers topics (#758), on `TopicsDiscoveryBackoff`'s
         // schedule (`topics_unsupported` stops; `topics_unreachable` backs off 60 s to 10 min).
         // A guest has no event stream: the task restarts, so the schedule starts over, when the
         // share comes back running after a pause, a reconnect or the host going offline, and
-        // when the agent's status changes. The Topics tab then polls the list every 15 s.
+        // when the agent's status changes. `TopicsFollow` then polls the list every 15 s.
         .task(id: [displayAccess.agentTarget, topicsCapable ? "topics" : "",
                    ChatPreference.isOmp(matchedAgent?.agent) ? "omp" : "",
                    availability == .running ? "running" : "", matchedAgent?.agentStatus ?? "",
@@ -448,6 +533,9 @@ struct GuestPaneView: View {
                   !topicsModel.offered else { return }
             await topicsModel.discover(client: client)
         }
+        .modifier(TopicsFollow(client: client, model: topicsModel, eventsPaneID: nil,
+                               showsInboxChat: showingChat && availability == .running && scenePhase.mountsChat,
+                               showsTopics: showingTopics && availability == .running && scenePhase.mountsChat))
         // The session file's topics fill the list until the agent's first list answers, so a
         // busy or slow agent never leaves Topics with only the Inbox.
         .onChange(of: matchedAgent, initial: true) { _, next in
@@ -461,6 +549,9 @@ struct GuestPaneView: View {
             if !wasAwake && isAwake {
                 Task { await chatModel.refresh(client: client) }
             }
+        }
+        .onChange(of: chatModel.askSettledRevision) { _, _ in
+            Task { await refresh() }
         }
         .onChange(of: matchedAgent?.topicSessions ?? [], initial: true) { _, sessions in
             topicsModel.seed(sessions: sessions)
@@ -502,7 +593,7 @@ struct GuestPaneView: View {
                 await chatModel.refresh(client: client)
             }
         }
-        // A shared chat-capable agent opens where Settings' "omp agents open in" says (#735), once
+        // A shared chat-capable agent opens where Settings' "Agents open in" says (#735), once
         // per mount, as the owner's page opens from it; afterwards the guest's own pick stands. If
         // a temporary refusal hid Chat before the guest picked a tab, re-resolve the default on
         // recovery so Topics stays selected when it became available during the refusal (#881).
@@ -522,7 +613,7 @@ struct GuestPaneView: View {
                 tab = .terminal
             }
         }
-        // Settings' "omp agents open in" Topics opens the Topics tab once it exists, once per
+        // Settings' "Agents open in" Topics opens the Topics tab once it exists, once per
         // mount, like Chat above, unless the guest already picked a tab; without topics that
         // setting opens Chat.
         .onChange(of: showsTopics) { _, available in
@@ -533,6 +624,10 @@ struct GuestPaneView: View {
                 tab = showsChat ? .chat : .terminal
             }
         }
+    }
+
+    var body: some View {
+        connectedPage
         .onChange(of: tab, initial: true) { _, newTab in
             if findOpen { toggleFind() }
             if newTab != .chat {
@@ -549,21 +644,16 @@ struct GuestPaneView: View {
                 ReplyListener.shared.handleChatHidden()
             }
         }
-        .onChange(of: guestToolsCapable) { _, capable in
-            if !capable {
-                tools.selection = nil
-            } else {
+        .onChange(of: guestToolsAdvertised) { _, advertised in
+            if advertised {
                 restoreToolsIfNeeded()
+            } else {
+                discardGuestTools()
             }
         }
         .onChange(of: canDockTools) { _, dockable in
             if dockable {
                 restoreToolsIfNeeded()
-            }
-        }
-        .onChange(of: availability) { _, state in
-            if state == .lost || state == .removedFromFolder {
-                ChatToolsMemory.store.remove(toolsMemoryKey)
             }
         }
         .composerAttachPicker(
@@ -591,10 +681,16 @@ struct GuestPaneView: View {
     }
 
     private var toolsDivider: some View {
-        let start = boundedToolsWidth(CGFloat(preferredToolsWidth))
+        let remembered = tools.panel.width.map { CGFloat($0) } ?? CGFloat(preferredToolsWidth)
+        let start = boundedToolsWidth(remembered)
         let onMac = ProcessInfo.processInfo.isiOSAppOnMac
         let hitWidth = onMac ? DesignTokens.Space.stackSmall : DesignTokens.Size.topBarRow / 2
-        let reset = { preferredToolsWidth = Double(DesignTokens.Size.sidebarDefault) }
+        let reset = {
+            let def = Double(DesignTokens.Size.sidebarDefault)
+            preferredToolsWidth = def
+            tools.panel.width = def
+            saveSidePanelMemory()
+        }
         return Capsule()
             .fill(toolsDividerHovered || resizingTools != nil ? Palette.textDim : Palette.hairline)
             .frame(width: DesignTokens.Size.focusRing, height: DesignTokens.Size.topBarRow)
@@ -609,7 +705,10 @@ struct GuestPaneView: View {
                         width = boundedToolsWidth(start - drag.translation.width)
                     }
                     .onEnded { drag in
-                        preferredToolsWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                        let finalWidth = Double(boundedToolsWidth(start - drag.translation.width))
+                        preferredToolsWidth = finalWidth
+                        tools.panel.width = finalWidth
+                        saveSidePanelMemory()
                     }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded { reset() })
@@ -620,24 +719,69 @@ struct GuestPaneView: View {
             .accessibilityLabel("Resize chat tools")
             .accessibilityValue("\(Int(resizingTools ?? start)) points")
             .accessibilityAdjustableAction { direction in
-                preferredToolsWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+                let finalWidth = Double(boundedToolsWidth(start + (direction == .increment ? 10 : -10)))
+                preferredToolsWidth = finalWidth
+                tools.panel.width = finalWidth
+                saveSidePanelMemory()
             }
             .accessibilityAction { reset() }
     }
 
+    private func discardGuestTools() {
+        targetModels.discardTools()
+        ChatToolsMemory.store.remove(toolsMemoryKey)
+        SidePanelMemory.remove(toolsMemoryKey)
+    }
+
+    private func saveSidePanelMemory() {
+        guard guestToolsCapable else { return }
+        SidePanelMemory.save(tools.panel, for: toolsMemoryKey)
+    }
+
+    private func toggleSidePanel() {
+        guard guestToolsCapable else { return }
+        if toolsVisible {
+            showTool(nil)
+            return
+        }
+        if findOpen { toggleFind() }
+        replyFocused = false
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+            tools.panel.reopenPanel()
+        }
+        ChatToolsMemory.store.setUserTab(tools.selection, for: toolsMemoryKey)
+        saveSidePanelMemory()
+    }
+
+    private func togglePanelFullSize() {
+        if canDockTools {
+            withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) {
+                tools.panel.isFullSize.toggle()
+            }
+        } else {
+            let next: SidePanelSheetDetent = tools.panel.phoneDetent == .full ? .half : .full
+            tools.panel.phoneDetent = next
+            tools.panel.isFullSize = (next == .full)
+        }
+        saveSidePanelMemory()
+    }
+
     private func showTool(_ tool: ChatTool?) {
+        guard guestToolsCapable else { return }
         if findOpen { toggleFind() }
         if tool != nil { replyFocused = false }
         ChatToolsMemory.store.setUserTab(tool, for: toolsMemoryKey)
-        if (tools.selection == nil) != (tool == nil) {
+        if tools.panel.isOpen != (tool != nil) {
             withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = tool }
         } else {
             tools.selection = tool
         }
+        saveSidePanelMemory()
     }
 
     private func dismissCoveringTools() {
-        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.selection = nil }
+        withAnimation(AppMotion.sidebar(reduceMotion: reduceMotion)) { tools.panel.closePanel() }
+        saveSidePanelMemory()
     }
 
     private func restoreToolsIfNeeded() {
@@ -647,11 +791,16 @@ struct GuestPaneView: View {
             canDockSideBySide: canDockTools,
             hasPreviewContent: tools.hasPreviewContent
         )
-        if let lastTab = plan.lastTab, tools.selection == nil {
+        if let lastTab = plan.lastTab, !tools.panel.isOpen {
             tools.restoreLastSelection(lastTab)
         }
-        if tools.selection == nil, let visibleTab = plan.visibleTab {
-            tools.selection = visibleTab
+        if !tools.panel.isOpen {
+            let restored = SidePanelMemory.store.restore(for: toolsMemoryKey, canDockSideBySide: canDockTools)
+            if !restored.state.tabs.isEmpty || restored.state.width != nil || restored.shouldShow {
+                tools.panel = restored.state
+            } else if let visibleTab = plan.visibleTab {
+                tools.selection = visibleTab
+            }
         }
     }
 
@@ -662,11 +811,65 @@ struct GuestPaneView: View {
         tools.open(path, agent: matchedAgent, client: client, isGuest: true)
     }
 
+    private func openChatFileItem(_ file: ChatFile) {
+        guard guestToolsCapable else { return }
+        if showingTopics { tab = .chat }
+        tools.openChatFile(file)
+        saveSidePanelMemory()
+    }
+
+    private var chatFileSourceProvider: @Sendable (ChatFile) -> (any ChatFileRangeSource)? {
+        let client = self.client
+        let agent = self.matchedAgent
+        return { _ in
+            guard let agent else { return nil }
+            return HerdrClientChatFileSource(client: client, agent: agent)
+        }
+    }
+
     private var chatToolsPanel: some View {
         ChatToolsPanel(tools: tools, model: chatModel, client: client, agent: matchedAgent,
+                       paneID: displayAccess.agentTarget, hostID: "guest:\(displayAccess.id)",
                        isDocked: toolsWidth != nil,
                        isPlaybackAllowed: toolsVisible && !dictating,
                        isGuest: true,
+                       onToggleFullSize: togglePanelFullSize,
+                       onSaveMemory: saveSidePanelMemory,
+                       onSendComment: { [panel = tools] text, commentAttachments in
+            guard panel === tools, toolsVisible, targetModels.target == currentAccess.agentTarget,
+                  canAttach, !dictating else { return false }
+            if toolsCoverChat { dismissCoveringTools() }
+            var omittedPictures = false
+            if !commentAttachments.isEmpty {
+                if canAttach {
+                    var stagedFiles: [ComposerAttachment] = []
+                    for att in commentAttachments {
+                        if let staged = GramStaging.stageData(att.pngData, named: att.name, in: ComposerStaging.session, maxBytes: ComposerStaging.maxFileBytes) {
+                            stagedFiles.append(ComposerAttachment(name: att.name, mime: "image/png", isImage: true, staged: staged))
+                        }
+                    }
+                    let remaining = max(0, ComposerStaging.maxAttachments - attachments.count)
+                    let accepted = Array(stagedFiles.prefix(remaining))
+                    if !accepted.isEmpty {
+                        attachments.append(contentsOf: accepted)
+                        uploader.start(accepted, client: client, into: $attachments)
+                    }
+                    if accepted.count < commentAttachments.count {
+                        omittedPictures = true
+                    }
+                } else {
+                    omittedPictures = true
+                }
+            }
+            if omittedPictures {
+                note = commentAttachments.count == 1
+                    ? "The comment picture is not included; only the text was added."
+                    : "Some comment pictures are not included; the comment text was added."
+            }
+            reply = reply.isEmpty ? text : reply + "\n\n" + text
+            replyFocused = true
+            return true
+        },
                        select: showTool,
                        jump: { id in
             guard promptHistoryAvailability.permitsSelection else { return }
@@ -680,6 +883,7 @@ struct GuestPaneView: View {
         }) {
             terminalArea
         }
+        .id(ObjectIdentifier(tools))
     }
 
     // MARK: - Tabs
@@ -712,7 +916,7 @@ struct GuestPaneView: View {
         return HStack(spacing: DesignTokens.Space.stackMedium) {
             capsule
             if guestToolsCapable && showingChat {
-                Button { showTool(toolsVisible ? nil : tools.lastSelection) } label: {
+                Button { toggleSidePanel() } label: {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: DesignTokens.Size.icon, weight: .medium))
                         .foregroundStyle(toolsVisible ? Palette.brand : Palette.text)
@@ -873,6 +1077,15 @@ struct GuestPaneView: View {
                         if showingChat { chatFontSize = ChatTextSize.defaultPoints }
                         else { terminalFontSize = GuestTerminalSize.defaultPoints }
                     })
+            }
+            if showingChat {
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    Label(showDetails ? "Hide details" : "Show details",
+                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
+                }
+                .accessibilityIdentifier("chat-toggle-details")
             }
             if let action = guestPush.status(for: access).action {
                 Button { runPushAction(action) } label: {
@@ -1056,19 +1269,18 @@ struct GuestPaneView: View {
         .clipped()
     }
 
-    private var centerMessage: (icon: String, title: String, detail: String)? {
+    private var centerMessage: (icon: String, title: String, detail: String?)? {
         switch availability {
         case .paused:
             return ("pause.fill", "\(displayAccess.agentName) isn't running",
-                    "The shared agent isn't available in this terminal. Your messages and files so far are still in the transcript.")
+                    "Past messages and files stay in Chat.")
         case .removedFromFolder:
             let title = displayAccess.folderDeleted ? "Folder deleted" : "Removed from folder"
             let detail = folderRemovedReason
                 ?? "\(displayAccess.agentName) is no longer in folder \(displayAccess.displayTitle). Go back to see the remaining agents."
             return ("folder.badge.minus", title, detail)
         case .offline:
-            return ("wifi.slash", "\(displayAccess.machineLabel) is offline",
-                    "HerdrUp will reconnect when \(displayAccess.ownerName)'s machine is back online.")
+            return ("wifi.slash", "\(displayAccess.machineLabel) is offline", nil)
         case .lost:
             return ("lock.fill", "Your access to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) has ended",
                     "\(displayAccess.ownerName) removed your access. Ask \(displayAccess.ownerName) for a new invite to talk to \(displayAccess.isFolder ? "folder \(displayAccess.displayTitle)" : displayAccess.agentName) again.")
@@ -1113,7 +1325,6 @@ struct GuestPaneView: View {
                     ComposerDraftScope {
                         ChatListenComposerSwap(
                             enabled: showingChat,
-                            hasDraft: !reply.isEmpty,
                             cardInsets: EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12),
                             onShow: { replyFocused = false },
                             onOpenVoiceSettings: onOpenVoiceSettings
@@ -1405,7 +1616,6 @@ struct GuestPaneView: View {
         }
         chatDefaulted = false
         topicsDefaulted = false
-        tools.selection = nil
         if findOpen { toggleFind() }
         terminalAtTail = true
         terminalHistoryPaging = .hidden
@@ -1501,6 +1711,7 @@ struct GuestPaneView: View {
         guard availability != .lost, next != availability else { return }
         let resuming = next == .running && availability != .connecting
         availability = next
+        if next == .lost || next == .removedFromFolder { discardGuestTools() }
         if resuming { streamGen += 1 }
     }
 
@@ -1778,12 +1989,13 @@ struct GuestPaneView: View {
     #endif
 }
 
-/// Owns the target-bound `ChatModel` and `TopicsModel` for `GuestPaneView`, replacing them
+/// Owns the target-bound chat, topics and tools for `GuestPaneView`, replacing them
 /// when the shared agent moves to a new `agentTarget` while keeping the pane's unsent draft,
 /// staged attachments, and uploader alive.
 @MainActor
-private final class GuestTargetModels: ObservableObject {
+final class GuestTargetModels: ObservableObject {
     private(set) var target: String
+    @Published private(set) var tools = ChatTools()
     private(set) var chat: ChatModel
     private(set) var topics: TopicsModel
     private var topicsCancellable: AnyCancellable?
@@ -1795,9 +2007,14 @@ private final class GuestTargetModels: ObservableObject {
         observeChildren()
     }
 
+    func discardTools() {
+        tools.cancelDownload()
+        tools = ChatTools()
+    }
+
     func rebind(to nextTarget: String) -> Bool {
         guard nextTarget != target else { return false }
-        objectWillChange.send()
+        discardTools()
         target = nextTarget
         chat = ChatModel(target: nextTarget)
         topics = TopicsModel(target: nextTarget)
@@ -1879,7 +2096,7 @@ struct SharedByChip: View {
 private struct GuestCenterMessage: View {
     let icon: String
     let title: String
-    let detail: String
+    let detail: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1891,10 +2108,12 @@ private struct GuestCenterMessage: View {
                 .padding(.bottom, 12)
             Text(title)
                 .font(Typography.app(17, .semibold)).foregroundStyle(Palette.text)
-                .padding(.bottom, 6)
-            Text(detail)
-                .font(Typography.app(14)).foregroundStyle(Palette.textDim)
-                .lineSpacing(5)
+                .padding(.bottom, detail == nil ? 0 : 6)
+            if let detail {
+                Text(detail)
+                    .font(Typography.app(14)).foregroundStyle(Palette.textDim)
+                    .lineSpacing(5)
+            }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

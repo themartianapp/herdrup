@@ -84,7 +84,7 @@ struct ServerUpdateCardView: View {
             bigButton(restartLater ? "Download now, finish on restart" : "Update herdr") { confirming = true }
             faint(restartLater
                   ? "Restarting herdr closes terminals. Your layout comes back."
-                  : "Takes about a minute. Terminals and agents keep running; the app reconnects by itself.")
+                  : "Takes about a minute. Terminals stay open.")
                 .padding(.top, 4)
         case .updating(let step, let fraction, let phase, let done, let total, let restartLater):
             header("arrow.triangle.2.circlepath", Palette.working, "Updating herdr", spinning: true)
@@ -96,10 +96,12 @@ struct ServerUpdateCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
                 .accessibilityIdentifier("server-update-now")
-            faint("Your terminals stay open. You can leave this screen.")
-        case .done(let new, let panes, let nowOn, let diskStale):
+            faint("You can leave this screen.")
+        case .done(let new, let nowOn, let diskStale):
             header("checkmark.circle.fill", Palette.done, "herdr \(new) is running")
-            dim(Self.doneLine(panes: panes, nowOn: nowOn))
+            if let line = Self.doneLine(nowOn: nowOn) {
+                dim(line)
+            }
             if diskStale {
                 faint("herdr couldn't replace its copy on disk, so a full restart would start the old version.")
             }
@@ -124,18 +126,18 @@ struct ServerUpdateCardView: View {
         switch failure {
         case .needsAttention:
             header("exclamationmark.triangle.fill", Palette.text, "herdr may need a hand on \(host)")
-            dim("Open a terminal there and run herdr status server. Nothing was closed.")
+            dim("Run herdr status server on \(host).")
         case .rolledBack:
             header("exclamationmark.triangle.fill", Palette.text, "Update didn't finish")
-            dim("The new version didn't pass its checks, so herdr switched back to \(old). Your terminals are fine.")
+            dim("Update failed; kept herdr \(old).")
         case .lostTrack:
             header("exclamationmark.triangle.fill", Palette.text, "Lost track of the update")
-            dim("\(host) stopped answering while it switched. Your terminals keep running there.")
+            dim("\(host) stopped answering.")
         case .downloadStopped, .noChange, .refused:
             header("exclamationmark.triangle.fill", Palette.text, "Update didn't finish")
             dim(old.isEmpty
-                ? "Nothing changed. Your terminals are fine."
-                : "Nothing changed. herdr \(old) is still running, and your terminals are fine.")
+                ? "Nothing changed."
+                : "Nothing changed. herdr \(old) is still running.")
         }
         if let why = Self.why(failure) {
             faint(why)
@@ -163,7 +165,7 @@ struct ServerUpdateCardView: View {
         header("terminal", Palette.textDim, "Update herdr once on \(host)")
         dim("herdr\(old.map { " \($0)" } ?? "") can't update itself from the app. Run this once on \(host):")
         CardCommand(command: Self.handoffCommand).padding(.top, 10)
-        faint("It asks before closing any terminal. After this, updates take one tap here.")
+        faint("After this, future updates take one tap.")
             .padding(.top, 2)
         faint("If that doesn't work, reinstall and restart herdr. Restarting closes terminals:")
             .padding(.top, 8)
@@ -301,10 +303,10 @@ struct ServerUpdateCardView: View {
     }
 
     private func confirmMessage(_ card: ServerUpdateCard) -> String {
-        guard case .available(let old, let new, _, _, let restartLater, _) = card else { return "" }
+        guard case .available(_, _, _, _, let restartLater, _) = card else { return "" }
         return restartLater
-            ? "It installs now and starts the next time herdr restarts. Restarting herdr closes terminals; your layout comes back."
-            : "From \(old) to \(new). Terminals and agents keep running; the app reconnects in a few seconds."
+            ? "Starts on next restart. Restarting closes terminals."
+            : "Terminals stay open; app reconnects automatically."
     }
 
     // MARK: Copy
@@ -337,12 +339,9 @@ struct ServerUpdateCardView: View {
         }
     }
 
-    static func doneLine(panes: Int?, nowOn: [ServerFeature]) -> String {
-        var line = panes.map { "All \($0) terminal\($0 == 1 ? "" : "s") stayed open." } ?? "Your terminals stayed open."
-        if !nowOn.isEmpty {
-            line += " \(sentence(nowOn)) \(nowOn.count == 1 ? "is" : "are") on."
-        }
-        return line
+    static func doneLine(nowOn: [ServerFeature]) -> String? {
+        guard !nowOn.isEmpty else { return nil }
+        return "\(sentence(nowOn)) \(nowOn.count == 1 ? "is" : "are") on."
     }
 
     static func why(_ failure: ServerUpdateFailure) -> String? {

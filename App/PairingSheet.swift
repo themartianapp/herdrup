@@ -49,11 +49,15 @@ final class PairingRouter: ObservableObject {
     }
 
     /// Opens the scanner.
-    func scan() { pending = PendingPairing(payload: nil) }
+    func scan() {
+        UsagePingLaunch.firstStep(.connectTried)
+        pending = PendingPairing(payload: nil)
+    }
 
     /// Reads `text` (a link or the raw JSON) and shows its confirmation, or says why not.
     /// Never connects: that takes the Connect on the confirmation.
     func open(_ text: String) {
+        UsagePingLaunch.firstStep(.connectTried)
         do {
             pending = PendingPairing(payload: try Pairing.parse(code: text))
             failure = nil
@@ -172,8 +176,7 @@ struct PairingSheet: View {
             // Pairing only authorises this phone; it doesn't start herdr, so say how.
             message(
                 title: "Connected",
-                body: "\(nickname) is saved on this device. If herdr isn't running on that "
-                    + "computer yet, start it there:"
+                body: "If herdr isn't running there yet, run:"
                     + (activeConnection.map {
                         "\n\nOpening it closes \($0)." } ?? ""),
                 systemImage: "checkmark.seal.fill",
@@ -271,8 +274,7 @@ struct PairingSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12))
                 if let activeConnection {
-                    Text("You're connected to \(activeConnection). Pairing keeps that "
-                         + "connection; you choose whether to switch afterwards.")
+                    Text("Your connection to \(activeConnection) stays open.")
                         .font(Typography.app(13)).foregroundStyle(Palette.textDim)
                         .accessibilityIdentifier("pairing-confirm-active")
                 }
@@ -401,8 +403,12 @@ struct PairingSheet: View {
                     payload: payload, deviceLabel: label)
                 phase = .paired(nickname)
             } catch let failure as PairingCoordinator.Failure {
+                UsagePingLaunch.firstStep(.connectFailed(FirstSteps.FailureReason(error: failure)))
                 phase = .failed(failure.userFacingMessage)
             } catch {
+                if !(error is CancellationError) {
+                    UsagePingLaunch.firstStep(.connectFailed(FirstSteps.FailureReason(error: error)))
+                }
                 phase = .failed(error.localizedDescription)
             }
         }
@@ -428,8 +434,6 @@ struct PairingCommandGuidance: View {
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(Palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-            Text("then point the camera at the code it prints.")
-                .font(Typography.app(13)).foregroundStyle(Palette.textDim)
 
             VStack(spacing: 3) {
                 Text("QR looks distorted? Open a clean version with")

@@ -228,6 +228,14 @@ final class ChatMockConversation: @unchecked Sendable {
     /// directives: a titled warning, an untitled tip around a list and code, a collapsed
     /// details block, and `::::tabs` with two `:::tab` sections.
     static var callouts: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_CALLOUTS"] == "1" }
+    /// `HERDR_MOCK_CHAT_VISUALS=1`: a finished owner turn with invented shop/studio data
+    /// exercising `:::chart` (line, bars, ranking, parts, change, timeline, heatmap, scatter,
+    /// stacked), `:::stats`, `:::steps`, and `:::tree`.
+    static var visuals: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_VISUALS"] == "1" }
+    /// `HERDR_MOCK_CHAT_SIMPLE=1`: an invented 3-turn shop conversation for comparing Simple
+    /// View and Show Details (finished multi-tool work, failed step + question + failed run,
+    /// and a live running step with an agent sentence).
+    static var simpleView: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_SIMPLE"] == "1" }
     /// `HERDR_MOCK_CHAT_IMAGES=1` (or `unsupported`): adds a finished reply turn with inline
     /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
     /// `not_found` fallback chip, and a fenced code block that must not render as an image).
@@ -408,7 +416,24 @@ final class ChatMockConversation: @unchecked Sendable {
         } else if Self.compactingSeconds != nil {
             result["compacting"] = NSNull()
         }
-        if Self.compactingSeconds != nil {
+        if Self.simpleView {
+            result["working"] = [
+                "intent": "Run supplier stock check",
+                "tool": "bash",
+                "since_ms": Self.today(16, 10),
+            ]
+            result["pending_ask"] = [
+                "id": "sv2ask",
+                "questions": [[
+                    "id": "reorder",
+                    "question": "Order 200 large gift boxes from the supplier?",
+                    "options": ["Yes, order 200", "Wait until Monday"],
+                    "multi": false,
+                ]],
+                "answerable": true,
+                "dismissable": false,
+            ]
+        } else if Self.compactingSeconds != nil {
             // Compaction mock keeps `working` null so UI tests verify `chat-compacting`
             // renders even while the agent reports idle.
         } else if lock.withLock({ settled }) {
@@ -984,14 +1009,86 @@ final class ChatMockConversation: @unchecked Sendable {
                 "kind": "step", "tool": "bash", "intent": "Merging #305", "status": "running",
             ]))
         }
+        if Self.simpleView {
+            return Self.simpleViewTurns()
+        }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
+        if Self.visuals { result.append(Self.visualsTurn(at: Self.today(15, 35))) }
         if Self.images { result.append(Self.imagesTurn(at: Self.today(15, 45), author: "owner", authorName: nil)) }
         if Self.attachments { result += Self.attachmentsTurns(at: Self.today(15, 50)) }
         if Self.gitmoot { result.append(Self.gitmootTurn(at: Self.today(16, 0))) }
         result.append(second)
         return result
+    }
+
+    /// Invented 3-turn shop conversation for Simple View vs Show Details comparison shots.
+    private static func simpleViewTurns() -> [[[String: Any]]] {
+        let t1 = Self.today(15, 58)
+        let turn1: [[String: Any]] = [
+            Self.entry("sv1u", t1, [
+                "kind": "user", "author": "owner",
+                "text": "How did the shop do this month? Make me a short report.",
+            ]),
+            Self.entry("sv1t", t1 + 1_000, [
+                "kind": "thinking",
+                "text": "I will check December sales, compare with last year, and draft a short summary.",
+            ]),
+            Self.entry("sv1s1", t1 + 2_000, ["kind": "step", "tool": "edit", "intent": "Update report draft", "status": "ok", "detail": "reports/december.md"]),
+            Self.entry("sv1s2", t1 + 4_000, ["kind": "step", "tool": "read", "intent": "Read December orders", "status": "ok", "detail": "data/orders-dec.csv"]),
+            Self.entry("sv1s3", t1 + 6_000, ["kind": "step", "tool": "fetch", "intent": "Check seasonal benchmarks", "status": "ok", "detail": "https://example.test/retail"]),
+            Self.entry("sv1s4", t1 + 8_000, ["kind": "step", "tool": "read", "intent": "Read November orders", "status": "ok", "detail": "data/orders-nov.csv"]),
+            Self.entry("sv1s5", t1 + 10_000, ["kind": "step", "tool": "edit", "intent": "Add gift box totals", "status": "ok", "detail": "reports/december.md"]),
+            Self.entry("sv1s6", t1 + 12_000, ["kind": "step", "tool": "fetch", "intent": "Check shipping rates", "status": "ok", "detail": "https://example.test/shipping"]),
+            Self.entry("sv1s7", t1 + 14_000, ["kind": "step", "tool": "read", "intent": "Read stock sheet", "status": "ok", "detail": "data/stock.csv"]),
+            Self.entry("sv1s8", t1 + 16_000, ["kind": "step", "tool": "edit", "intent": "Polish summary section", "status": "ok", "detail": "reports/december.md"]),
+            Self.entry("sv1s9", t1 + 18_000, ["kind": "step", "tool": "read", "intent": "Read returns log", "status": "ok", "detail": "data/returns.csv"]),
+            Self.entry("sv1r", t1 + 20_000, [
+                "kind": "reply", "final": true,
+                "text": "## December was your best month\n\nYou sold **39% more** than last December (€12,480 across 312 orders). Gift boxes brought in almost half of sales and sold out twice.",
+            ]),
+            Self.entry("sv1e", t1 + 21_000, ["kind": "turn_end", "status": "done"]),
+        ]
+
+        let t2 = Self.today(16, 4)
+        let turn2: [[String: Any]] = [
+            Self.entry("sv2u", t2, [
+                "kind": "user", "author": "owner",
+                "text": "Check stock levels and ask me before placing a box reorder.",
+            ]),
+            Self.entry("sv2s1", t2 + 2_000, ["kind": "step", "tool": "read", "intent": "Read warehouse counts", "status": "ok", "detail": "data/warehouse.csv"]),
+            Self.entry("sv2s2", t2 + 8_000, ["kind": "step", "tool": "bash", "intent": "Check local stock cache", "status": "ok", "detail": "python3 scripts/check_stock.py"]),
+            Self.entry("sv2s3", t2 + 16_000, ["kind": "step", "tool": "bash", "intent": "Sync supplier catalog", "status": "error", "detail": "exit 1: supplier timeout"]),
+            Self.entry("sv2ask", t2 + 20_000, [
+                "kind": "ask",
+                "questions": [[
+                    "id": "reorder",
+                    "question": "Order 200 large gift boxes from the supplier?",
+                    "options": ["Yes, order 200", "Wait until Monday"],
+                    "multi": false,
+                ]],
+            ]),
+            Self.entry("sv2e", t2 + 21_000, [
+                "kind": "turn_end", "status": "error",
+                "error": "Supplier sync failed before checkout",
+            ]),
+        ]
+
+        let t3 = Self.today(16, 10)
+        let turn3: [[String: Any]] = [
+            Self.entry("sv3u", t3, [
+                "kind": "user", "author": "owner",
+                "text": "Try the supplier check again now.",
+            ]),
+            Self.entry("sv3s1", t3 + 2_000, [
+                "kind": "step", "tool": "bash",
+                "intent": "Run supplier stock check",
+                "status": "running",
+                "detail": "python3 scripts/sync_stock.py",
+            ]),
+        ]
+        return [turn1, turn2, turn3]
     }
 
     private static func attachmentsTurns(at ts: UInt64) -> [[[String: Any]]] {
@@ -1122,6 +1219,209 @@ final class ChatMockConversation: @unchecked Sendable {
                 """,
             ]),
             Self.entry("oc1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
+        ]
+    }
+
+    private static func visualsTurn(at ts: UInt64) -> [[String: Any]] {
+        let sixtyRows = (1...60).map { day in
+            let v = 18.0 + sin(Double(day) * 0.25) * 6.0 + Double(day) * 0.18
+            return "| D\(day) | \(String(format: "%.1f", v)) |"
+        }.joined(separator: "\n")
+
+        return [
+            Self.entry("ov1u", ts, ["kind": "user", "author": "owner",
+                                    "text": "How did the studio shop do this month?"]),
+            Self.entry("ov1r", ts + 30_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                December was your best month. You sold 39% more than last December.
+
+                :::chart Sales per month
+                type: line; unit: thousand euros; highlight: Dec
+                | Month | 2026 | 2025 |
+                |---|---:|---:|
+                | Jan | 5.2 | 4.1 |
+                | Feb | 5.8 | 4.4 |
+                | Mar | 6.1 | 4.9 |
+                | Apr | 6.6 | 5.0 |
+                | May | 6.9 | 5.6 |
+                | Jun | 7.4 | 5.9 |
+                | Jul | 7.1 | 5.7 |
+                | Aug | 8.0 | 6.2 |
+                | Sep | 7.4 | 6.1 |
+                | Oct | 9.1 | 7.0 |
+                | Nov | 10.6 | 8.2 |
+                | Dec | 12.5 | 9.0 |
+                :::
+
+                :::stats
+                - €12,480 · Sales in December
+                - 312 · Orders
+                - 4.2s → 1.1s · Home load
+                - 98.4% · On-time dispatch
+                - 0 · Refund disputes
+                :::
+
+                :::chart Sunday is the busiest day
+                type: bars; unit: orders
+                | Day | Orders |
+                |---|---:|
+                | Mon | 31 |
+                | Tue | 28 |
+                | Wed | 34 |
+                | Thu | 38 |
+                | Fri | 41 |
+                | Sat | 52 |
+                | Sun | 88 |
+                :::
+
+                :::chart Quarterly revenue mix
+                type: stacked; unit: thousand euros
+                | Quarter | Boxes | Candles | Mugs |
+                |---|---:|---:|---:|
+                | Q1 | 8.2 | 3.1 | 1.9 |
+                | Q2 | 9.4 | 3.6 | 2.1 |
+                | Q3 | 10.1 | 4.0 | 2.4 |
+                | Q4 | 14.8 | 5.2 | 3.1 |
+                :::
+
+                :::chart Gift boxes sell best
+                type: ranking; unit: euros
+                | Product | Sales |
+                |---|---:|
+                | Gift box, large | €4,320 |
+                | Gift box, small | €1,775 |
+                | Candle set | €1,600 |
+                | Ceramic mug | €1,044 |
+                :::
+
+                :::chart Half the orders come from Instagram
+                type: parts; note: Where 312 orders came from
+                | Channel | Orders |
+                |---|---:|
+                | Instagram | 156 |
+                | Google | 75 |
+                | Friends | 50 |
+                | Market stand | 31 |
+                :::
+
+                :::chart Every page opens faster now
+                type: change; unit: seconds
+                | Page | Before | Now |
+                |---|---:|---:|
+                | Home | 4.2 | 1.1 |
+                | Product | 5.6 | 1.6 |
+                | Cart | 3.8 | 0.9 |
+                | Checkout | 6.4 | 1.8 |
+                :::
+
+                :::chart Ready before Valentine's Day
+                type: timeline; highlight: Order material
+                | Task | Start | End |
+                |---|---|---|
+                | Design the box | 4 Jan 2027 | 16 Jan 2027 |
+                | Order material | 12 Jan 2027 | 24 Jan 2027 |
+                | Make 200 boxes | 24 Jan 2027 | 7 Feb 2027 |
+                | Photos and page | 1 Feb 2027 | 10 Feb 2027 |
+                | On sale | 11 Feb 2027 | |
+                :::
+
+                :::chart Orders by day and time
+                type: heatmap; unit: darker is quiet, brighter is busy
+                | Day | 8:00 | 10:00 | 12:00 | 14:00 | 16:00 | 18:00 | 20:00 | 22:00 |
+                |---|---:|---:|---:|---:|---:|---:|---:|---:|
+                | Mon | 1 | 2 | 3 | 2 | 2 | 5 | 6 | 2 |
+                | Tue | 1 | 2 | 3 | 2 | 2 | 4 | 5 | 2 |
+                | Wed | 1 | 2 | 3 | 3 | 3 | 6 | 6 | 2 |
+                | Thu | 1 | 2 | 4 | 3 | 3 | 6 | 7 | 2 |
+                | Fri | 2 | 2 | 4 | 3 | 3 | 7 | 8 | 2 |
+                | Sat | 2 | 3 | 5 | 4 | 4 | 9 | 10 | 3 |
+                | Sun | 3 | 5 | 8 | 6 | 6 | 14 | 16 | 5 |
+                :::
+
+                :::chart Price vs units sold
+                type: scatter; highlight: Gift box
+                | Item | Price | Sold |
+                |---|---:|---:|
+                | Ceramic mug | 18 | 58 |
+                | Candle set | 25 | 64 |
+                | Gift box | 45 | 96 |
+                | Linen wrap | 12 | 41 |
+                | Vase | 38 | 29 |
+                | Tray | 32 | 47 |
+                :::
+
+                :::chart Hostile long labels
+                type: bars; unit: euros
+                | Item | Revenue |
+                |---|---:|
+                | Handcrafted stoneware ceramic gift box with seasonal lavender candle | €4,320 |
+                | Small studio ceramic espresso cup set with handmade linen coasters | €1,775 |
+                | Winter solstice beeswax taper bundle | €980 |
+                :::
+
+                :::chart Hostile all zeros
+                type: bars; unit: errors
+                | Day | Errors |
+                |---|---:|
+                | Mon | 0 |
+                | Tue | 0 |
+                | Wed | 0 |
+                | Thu | 0 |
+                :::
+
+                :::chart Hostile single row
+                type: bars; unit: orders
+                | Day | Orders |
+                |---|---:|
+                | Today | 42 |
+                :::
+
+                :::chart Hostile 60 rows
+                type: line; unit: orders
+                | Day | Orders |
+                |---|---:|
+                \(sixtyRows)
+                :::
+
+                :::chart Hostile negatives
+                type: bars; unit: %
+                | Month | Change |
+                |---|---:|
+                | Aug | -6.4% |
+                | Sep | -2.1% |
+                | Oct | 3.5% |
+                | Nov | 7.8% |
+                | Dec | 14.2% |
+                :::
+
+                :::chart Hostile gaps
+                type: line; unit: visits
+                | Month | Visits |
+                |---|---:|
+                | Jul | 120 |
+                | Aug | 145 |
+                | Sep | - |
+                | Oct | n/a |
+                | Nov | 168 |
+                | Dec | 210 |
+                :::
+
+                :::steps Launch checklist
+                - ✓ Inventory counted
+                - ✗ Gift ribbon restock delayed
+                - ○ Send Sunday evening email
+                :::
+
+                :::tree Report files
+                - report/
+                  - december-2026.pdf
+                  - orders.csv
+                - summary.txt
+                :::
+                """,
+            ]),
+            Self.entry("ov1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
         ]
     }
 
@@ -1341,7 +1641,8 @@ struct ChatMockTransport: HerdrTransport {
             // A host that keeps turn origins whenever the conversation carries them.
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)}}}"#
+            let transcriptClaude = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1" ? #","transcript_claude":true"# : ""
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -1360,8 +1661,10 @@ struct ChatMockTransport: HerdrTransport {
             // Under `HERDR_MOCK_CHAT_GROWTH` or `HERDR_CHAT_UX_TOOLS`, llm-opt (w9:p3) also
             // serves the conversation so tests can switch between two Chat-capable agents.
             let toolsMode = UITestConfig.environment["HERDR_CHAT_UX_TOOLS"] == "1"
+            let claudeMode = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1"
             let served = target == Self.paneID || target == "herdr-app"
                 || ((ChatMockConversation.grows || toolsMode) && (target == "w9:p3" || target == "llm-opt"))
+                || (claudeMode && (target == "w9:p2" || target == "keephair"))
             guard served else {
                 return ChatMockConversation.error(id: id, code: "transcript_unsupported", message: "not an omp agent")
             }

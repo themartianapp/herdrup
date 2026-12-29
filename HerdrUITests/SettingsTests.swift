@@ -160,16 +160,14 @@ final class SettingsTests: XCTestCase {
 
         let willRun = app.staticTexts.containing(
             NSPredicate(format: "label CONTAINS[c] %@", "will run")).firstMatch
-        let ignored = app.staticTexts.containing(
-            NSPredicate(format: "label CONTAINS[c] %@", "are ignored")).firstMatch
 
         if !willRun.exists { row.tap() }
         XCTAssertTrue(willRun.exists(within: 5),
                       "turning the switch on must say scripts will run")
 
         row.tap()
-        XCTAssertTrue(ignored.exists(within: 5),
-                      "and turning it off must say they are ignored")
+        XCTAssertTrue(willRun.waitForNonExistence(timeout: 5),
+                      "and the warning must go when it is off")
     }
 
     /// THE BEHAVIOUR, not the copy: a received document whose script rewrites the page
@@ -939,6 +937,23 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(notice.exists(within: 10), "pressing the shortcut again should finish the capture")
         XCTAssertEqual(notice.label, "Didn't catch a command")
         XCTAssertTrue(listening.gone(within: 5), "the finished capture stops listening")
+    }
+
+    /// A command capture that runs into the two-minute limit (`HERDR_DICTATION_LIMIT`) acts on
+    /// what it heard and says that recording stopped.
+    func testVoiceCommandStoppedAtTheLimitActsAndSaysSo() {
+        let app = XCUIApplication.launched(
+            mock: "chatview",
+            environment: ["HERDR_MOCK_STILL": "1", "HERDR_STEADY_CARET": "1",
+                          "HERDR_DICTATION_LIMIT": "open herdr app"]
+        )
+        XCTAssertTrue(app.staticTexts["herdr-app"].firstMatch.exists(within: 15), "the home should list its agents")
+        pressVoiceShortcut(app)
+        XCTAssertTrue(app.otherElements["chat-view"].firstMatch.exists(within: 15), "the command should still run")
+        let notice = app.staticTexts["voice-command-notice"].firstMatch
+        XCTAssertTrue(notice.exists(within: 5), "the island should say that recording stopped")
+        XCTAssertEqual(notice.label, "Recording stopped at the two-minute limit.")
+        attach(app, "voice-command-two-minute-limit")
     }
 
     private func pressVoiceShortcut(_ app: XCUIApplication) {

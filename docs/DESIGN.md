@@ -61,7 +61,7 @@ herdr's JSON API exposes both, so panes and agents become real UI objects instea
   your prompts as bubbles, its replies in rendered markdown, its thinking and tool steps folded
   into one expandable line, notes, the current checklist and questions you answer with a tap
   ("Answer in Terminal" when the server cannot). The Chat | Terminal switch under the header
-  flips to the live terminal; Settings → Preferences → omp agents open in sets which one opens first. Older turns load
+  flips to the live terminal; Settings → Preferences → Agents open in sets which one opens first. Older turns load
   as you scroll up. Needs a herdr that serves `agent.transcript`; other agents keep the terminal.
   Sending adds a local bubble immediately. Its receipt distinguishes sending, agent acceptance,
   uncertain delivery and definite refusal; a matching new transcript prompt replaces it once.
@@ -224,11 +224,11 @@ job builds the app for itself, so there are few, long shards:
 
 | Check | macserve template, device | What it runs |
 |---|---|---|
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-terminal` | UI test, iPhone 18 Pro | The terminal classes, `PagingTests`, `GramTests`, `CachedHomeTests`, `AccountSharesTests`, `PromptLogTests` |
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-app` | UI test, iPhone 18 Pro | `ChatViewTests` and every other iPhone class |
-| `mac-evidence/org-ios-sim-uitest-v1/iphone-3` | UI test, iPhone 18 Pro | The Topics, guest and pairing classes, `HerdrUpAccountTests`, `WebAccessApprovalUITests`, `ServerUpdateUITests`, `GitHubStarPromptTests`, `ScrollTests` |
-| `mac-evidence/org-ios-sim-uitest-v1/ipad` | UI test, iPad Pro 13-inch | iPad layout/sidebar/split-view rounds: `AgentListChromeTests`, `DuoTransitionTests`, `GramColumnTests`, `SelectAgentFieldTests`, `TopicsDesignShotsTests`, plus iPad-specific cases of resize, chat/tools, topics, Gram sidebar, guest rotation/sidebar, and account |
-| `mac-evidence/org-ios-sim-script-v1/settings-stack` | script, iPhone 18 Pro + its own iPad | `Tools/ci/macserve-settings-stack.sh`: the built-version check, the optimized Settings stack regression (#416) and its crash check, the SwiftTerm UIKit API tests on iPad and iPhone |
+| `mac-evidence/full/iphone-terminal` | UI test, iPhone 18 Pro | The terminal classes, `PagingTests`, `GramTests`, `CachedHomeTests`, `AccountSharesTests`, `PromptLogTests` |
+| `mac-evidence/full/iphone-app` | UI test, iPhone 18 Pro | `ChatViewTests` and every other iPhone class |
+| `mac-evidence/full/iphone-3` | UI test, iPhone 18 Pro | The Topics, guest and pairing classes, `HerdrUpAccountTests`, `WebAccessApprovalUITests`, `ServerUpdateUITests`, `GitHubStarPromptTests`, `ScrollTests` |
+| `mac-evidence/full/ipad` | UI test, iPad Pro 13-inch | iPad layout/sidebar/split-view rounds: `AgentListChromeTests`, `DuoTransitionTests`, `GramColumnTests`, `SelectAgentFieldTests`, `TopicsDesignShotsTests`, plus iPad-specific cases of resize, chat/tools, topics, Gram sidebar, guest rotation/sidebar, and account |
+| `mac-evidence/full/settings-stack` | script, iPhone 18 Pro + its own iPad | `Tools/ci/macserve-settings-stack.sh`: the built-version check, the optimized Settings stack regression (#416) and its crash check, the SwiftTerm UIKit API tests on iPad and iPhone |
 | `mac-evidence/org-ios-sim-script-v1/desktop-refs` | script, iPhone 18 Pro + its own two iPads | `Tools/ci/macserve-desktop-refs.sh`: Herdrup Desktop's references (`DESKTOP_REFERENCE_CLASSES`, 58 tests) on the 13-inch and the 1180x820 pt iPad |
 
 The three iPhone shards are balanced by measured test time (one passing full run, 2026-12-26):
@@ -246,7 +246,9 @@ runs it with `iphone-terminal`.
 app's insides ("No UI original" in their comment), that run inside the app and send
 touches and keys with [Hammer](../Vendor/Hammer/VENDORED.md), in about half the test time. Its
 check is not required to merge. The originals keep running until `in-app` has had 20 clean full
-runs. A test that leaves the app (home screen, links, a relaunch, launch arguments) stays in
+runs. On a pull request, Scope warns if an original test method changes but its in-app copy
+does not. Check whether the copy needs the same change; the warning does not block a merge.
+A test that leaves the app (home screen, links, a relaunch, launch arguments) stays in
 `HerdrUITests`. Two rules for new in-app tests: do not set `continueAfterFailure = false`, which
 hangs an async test at its first failure, and plant the bug a test is for before trusting it.
 Hammer uses private APIs, so only this bundle links it.
@@ -301,6 +303,14 @@ classes that usually changed together with the files of the pull request (at mos
 about 10 minutes), and uploads the answer as the artifact `ui-tests-for-push`. macserve's
 submitter can run that list when the Mac is free. It is a quick answer that misses failures: it
 is not required to merge and replaces none of the `mac-evidence/full/*` checks.
+
+**The same tests on Linux.** [`Tools/ci/quince_ui.py`](../Tools/ci/quince_ui.py) runs a push's UI
+tests on Quince, which runs iOS apps on Linux, and posts the result as the status `quince/ui`: the
+classes picked above for a pull request, every test of the full iPhone and iPad UI shards for a
+merge train targeting `main`. Pull requests sharing a commit share one result. A new push cancels
+the older run if no pull request still needs it. The status names the tests
+that failed. It is an error, never a success, when a test has no result. It is not required to
+merge and replaces none of the `mac-evidence/full/*` checks.
 
 **Merge trains.** [`Tools/ci/train.py`](../Tools/ci/train.py)
 puts up to four ready pull requests on one branch, so they share one full run. The members stay

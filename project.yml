@@ -143,9 +143,13 @@ targets:
       # only when the user enables DJI Mic in Settings › Voice). Linked explicitly like
       # the other Apple frameworks below.
       - sdk: CoreBluetooth.framework
-      # QuickLook backs the Gram page's file preview (`.quickLookPreview`). Linked
-      # explicitly so the SwiftUI modifier resolves regardless of auto-linking.
+      # QuickLook backs the Gram page's file preview (`.quickLookPreview`) and Office
+      # document previews in `ChatFileQuickLookView`. Linked explicitly so the SwiftUI
+      # modifier and UIViewControllerRepresentable resolve regardless of auto-linking.
       - sdk: QuickLook.framework
+      # PDFKit backs the in-panel PDF viewer (`ChatFilePDFView`) and PDF thumbnails
+      # (`ChatFileThumbnail`). Linked explicitly like the other Apple frameworks.
+      - sdk: PDFKit.framework
       # PhotosUI backs the Gram attachment picker's Photo/Video source (`PhotosPicker`
       # / `.photosPicker`). Linked explicitly for the same reason as QuickLook above.
       - sdk: PhotosUI.framework
@@ -207,6 +211,7 @@ targets:
         # train after 1.0 was approved (altool 90186/90062) and every upload started
         # failing. Both targets must carry the SAME value or the upload is rejected.
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # The name is "herdrup" — all lowercase, everywhere: home-screen label, App
         # Store / TestFlight, and the in-app title (ConnectView) + version footer.
         # CFBundleName is set explicitly too (it otherwise resolves to the target
@@ -381,6 +386,10 @@ targets:
       - path: HerdrFontTests
       # Brings a host that Xcode started in the background to the front; shared, one copy.
       - path: HerdrInAppTests/HostApp.swift
+      # Shared invented attack pages + sample calculator for InteractivePageSandboxTests.
+      - path: test/attack-pages
+        buildPhase: resources
+        type: folder
     dependencies:
       - target: Herdr
     settings:
@@ -478,6 +487,7 @@ targets:
         # Must MATCH the app target's, or the App Store rejects the upload. Same
         # reason as the app's: without this, xcodegen writes a default "1.0".
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIAppFonts:
           - Geist-Regular.ttf
           - Geist-SemiBold.ttf
@@ -531,6 +541,7 @@ targets:
         CFBundleDisplayName: herdrup
         # Must MATCH the app's, like the widget's (see the app target).
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).NotificationService"
@@ -571,6 +582,7 @@ targets:
       properties:
         CFBundleDisplayName: Herdrup
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"

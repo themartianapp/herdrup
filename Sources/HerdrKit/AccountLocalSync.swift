@@ -173,7 +173,8 @@ public struct AccountSyncSummary: Equatable, Sendable {
 ///    (`SyncHostMerge`): a local machine matching an account machine takes the account's id,
 ///    of two account items for one machine the lower rev is kept, a second local copy is merged
 ///    into the first. Local machines the account doesn't know are staged and pushed by a second
-///    `sync()`. On a first sign-in that is "pull first, adopt, then push the rest".
+///    `sync()`. On a first sign-in that is "pull first, adopt, then push the rest". Merge any
+///    further changes that second pull saw too, leaving follow-up writes for the next run.
 ///
 /// - **Secrets stay reachable.** A machine keeps the auth kind whose secret this device holds;
 ///   when the account names a kind whose store is empty here, the local kind stays and is
@@ -208,43 +209,84 @@ public struct AccountLocalSync {
     public func run() async throws -> AccountSyncSummary {
         var summary = AccountSyncSummary()
         await engine.setEnabledOptInSettingKeys(syncedSettingKeys)
+        // Left when the app ended before the last run could.
+        try await adoptAgreedSettings()
         let before = await engine.currentState
-        let knownHosts = Set(before.items.filter { $0.key.collection == .hosts }.map(\.key.id))
-        let knownPrompts = Set(before.items.filter { $0.key.collection == .prompts }.map(\.key.id))
-        let machinesBefore = store.machines
-        let promptsBefore = store.prompts
-        let settingsBaseline = syncedSettingKeys.isEmpty
-            ? [:]
-            : store.syncedSettingsBaseline.filter { syncedSettingKeys.contains($0.key) }
-        let retainedSettings = syncedSettingKeys.isEmpty
-            ? [:]
-            : store.retainedSyncedSettings.filter { syncedSettingKeys.contains($0.key) }
-        let settingsBefore = syncedSettingKeys.isEmpty
-            ? [:]
-            : store.settings.filter { syncedSettingKeys.contains($0.key) }
-
-        try await stageMachineEdits(machinesBefore, into: &summary)
-        try await stagePromptEdits(promptsBefore, into: &summary)
-        let stagedResult = try await stageSettingEdits(
-            settingsBefore,
-            baseline: settingsBaseline,
-            retained: retainedSettings,
-            into: &summary
+        var local = snapshot()
+        try await stageMachineEdits(local.machines, held: store.heldMachineIDs.union(await engine.landedMachines()),
+                                    into: &summary)
+        let heldPrompts = store.heldPromptIDs.union(await engine.landedPrompts().keys)
+        try await stagePromptEdits(local.prompts, held: heldPrompts, refused: before.refusedPrompts,
+                                   into: &summary)
+        var edits = Edits()
+        edits.refusedSettings = try await stageSettingEdits(
+            local.settings, baseline: local.baseline, retained: local.retained, into: &summary
         )
-        var refusedSettings = stagedResult.refused
-        let firstReport: SyncReport
-        do {
-            firstReport = try await engine.sync()
-        } catch {
-            // If POST committed a staged setting before a subsequent GET failed, advance the
-            // baseline for those committed keys so a newer local revert still pushes next round.
-            await recordCommittedSettings(stagedResult.staged)
-            throw error
+        let first = try await syncEngine()
+        summary.absorb(first.report)
+        let staged = try await merge(
+            first,
+            knownHosts: Set(before.items.lazy.filter { $0.key.collection == .hosts }.map(\.key.id)),
+            knownPrompts: Set(before.items.lazy.filter { $0.key.collection == .prompts }.map(\.key.id)),
+            local: &local, edits: &edits, into: &summary
+        )
+        if staged {
+            // A second pull advances the same cursor. Leaving its changes only in the mirror
+            // would make the next run push the old local copies as fresh edits.
+            let second = try await syncEngine()
+            summary.absorb(second.report)
+            if !second.report.changed.isEmpty || !second.report.removed.isEmpty || !second.report.conflicts.isEmpty {
+                _ = try await merge(second, knownHosts: store.heldMachineIDs, knownPrompts: store.heldPromptIDs,
+                                    local: &local, edits: &edits, into: &summary)
+            }
         }
-        summary.absorb(firstReport)
-        for rejection in firstReport.rejected where rejection.change.key.collection == .settings {
-            refusedSettings.insert(rejection.change.key.id)
+        return summary
+    }
+
+    private struct Snapshot {
+        let machines: [LocalMachine]
+        let prompts: [LocalPrompt]
+        let settings: [String: SyncValue]
+        let baseline: [String: SyncValue]
+        let retained: [String: SyncValue]
+    }
+
+    private func snapshot() -> Snapshot {
+        Snapshot(machines: store.machines, prompts: store.prompts,
+                 settings: syncedSettingKeys.isEmpty ? [:] : store.settings.filter { syncedSettingKeys.contains($0.key) },
+                 baseline: syncedSettingKeys.isEmpty ? [:] : store.syncedSettingsBaseline,
+                 retained: syncedSettingKeys.isEmpty ? [:] : store.retainedSyncedSettings)
+    }
+
+    /// Keep edits made during either network wait, including deletions made before the first merge.
+    private struct Edits {
+        var machines: Set<UUID> = []
+        var prompts: Set<UUID> = []
+        var settings: Set<String> = []
+        var refusedSettings: Set<String> = []
+    }
+
+    private func merge(_ result: (report: SyncReport, agreed: [String: AgreedSetting]),
+                       knownHosts: Set<String>, knownPrompts: Set<String>, local: inout Snapshot,
+                       edits: inout Edits, into summary: inout AccountSyncSummary) async throws -> Bool {
+        // A refused local create disappearing from the pending overlay is not a remote deletion.
+        for rejection in result.report.rejected {
+            let key = rejection.change.key
+            switch key.collection {
+            case .settings: edits.refusedSettings.insert(key.id)
+            case .hosts: if let id = UUID(uuidString: key.id) { edits.machines.insert(id) }
+            case .prompts: if let id = UUID(uuidString: key.id) { edits.prompts.insert(id) }
+            case .shares, .agentPrefs: break
+            }
         }
+        // An earlier push without an answer landed only now: what is here since is newer.
+        let landed = await engine.landedMachines()
+        var staged = try await stageMachineEdits(store.machines.filter { landed.contains(Self.id($0.id)) },
+                                                 held: landed, into: &summary)
+        let landedPrompts = await engine.landedPrompts()
+        if !landedPrompts.isEmpty,
+           try await stagePromptEdits(store.prompts.filter { landedPrompts[Self.id($0.id)] != nil },
+                                      held: Set(landedPrompts.keys), refused: nil, into: &summary) { staged = true }
 
         let hostMirror = await engine.items(in: .hosts)
         let promptMirror = await engine.items(in: .prompts)
@@ -258,50 +300,90 @@ public struct AccountLocalSync {
             : Set(afterState.items.filter { $0.deleted && $0.key.collection == .settings }.map(\.key.id))
         // No await from here to the end of the merge: what was edited meanwhile is known, and
         // nothing more can be edited before the merge has written.
-        let dirtyMachines = Self.dirty(before: machinesBefore, now: store.machines, id: \.id)
-        let dirtyPrompts = Self.dirty(before: promptsBefore, now: store.prompts, id: \.id)
-        let settingsNow = syncedSettingKeys.isEmpty
-            ? [:]
-            : store.settings.filter { syncedSettingKeys.contains($0.key) }
-        let dirtySettings = Set(settingsBefore.keys).union(settingsNow.keys).filter {
-            settingsBefore[$0] != settingsNow[$0]
-        }
+        let now = snapshot()
+        edits.machines.formUnion(Self.dirty(before: local.machines, now: now.machines, id: \.id))
+        edits.prompts.formUnion(Self.dirty(before: local.prompts, now: now.prompts, id: \.id))
+        edits.settings.formUnion(Set(local.settings.keys).union(now.settings.keys).filter {
+            local.settings[$0] != now.settings[$0]
+        })
         applying(true)
-        var changes = mergeMachines(hostMirror, known: knownHosts, dirty: dirtyMachines, into: &summary)
-        changes += mergePrompts(promptMirror, known: knownPrompts, dirty: dirtyPrompts, into: &summary)
-        mergeSettings(
+        var changes = mergeMachines(hostMirror, known: knownHosts, dirty: edits.machines, into: &summary)
+        let creates = mergePrompts(promptMirror, known: knownPrompts, refused: afterState.refusedPrompts,
+                                   dirty: edits.prompts, into: &summary)
+        changes += mergeSettings(
             settingMirror,
-            baseline: settingsBaseline,
-            retained: retainedSettings,
+            agreed: result.agreed,
+            baseline: local.baseline,
+            retained: local.retained,
             tombstoned: tombstonedSettings,
-            dirty: dirtySettings,
-            refused: refusedSettings,
+            dirty: edits.settings,
+            refused: edits.refusedSettings,
             pending: pendingSettings,
-            local: settingsNow,
+            local: now.settings,
             into: &summary
         )
         applying(false)
-        let mergedMachineIDs = Set(store.machines.map { Self.id($0.id) })
-        let mergedPromptIDs = Set(store.prompts.map { Self.id($0.id) })
+        local = snapshot()
 
-        var staged = false
+        if let refused = afterState.refusedPrompts { try await engine.forgetRefusedPrompts(refused) }
+        for (key, body) in creates {
+            if try await stage(key, body, baseRev: await engine.serverRev(key), into: &summary) { staged = true }
+        }
         for (key, body) in changes {
             if try await stage(key, body, into: &summary) { staged = true }
         }
-        if staged { summary.absorb(try await engine.sync()) }
 
-        // In step: what the merge left here and the account holds, plus what was deleted here
-        // during the sync (still to be deleted there by the next run).
+        // In step: what the merge left here and the account holds, or will once the changes just
+        // staged arrive, plus what was deleted here during the sync (still to be deleted there by
+        // the next run). Kept before the push: its answer can be lost.
         let accountHosts = Set(await engine.items(in: .hosts).map(\.key.id))
         let accountPrompts = Set(await engine.items(in: .prompts).map(\.key.id))
-        store.heldMachineIDs = mergedMachineIDs.union(dirtyMachines.map(Self.id)).intersection(accountHosts)
-        store.heldPromptIDs = mergedPromptIDs.union(dirtyPrompts.map(Self.id)).intersection(accountPrompts)
-        return summary
+        store.heldMachineIDs = Set(local.machines.map { Self.id($0.id) })
+            .union(edits.machines.map(Self.id)).intersection(accountHosts)
+        store.heldPromptIDs = Set(local.prompts.map { Self.id($0.id) })
+            .union(edits.prompts.map(Self.id)).intersection(accountPrompts)
+        return staged
+    }
+
+    /// One `engine.sync()`. What it learned about the agreed settings is in the store's baseline
+    /// afterwards, also when it failed: a push may have been written before the pull failed, or
+    /// have had no answer.
+    private func syncEngine() async throws -> (report: SyncReport, agreed: [String: AgreedSetting]) {
+        let report: SyncReport
+        do {
+            report = try await engine.sync()
+        } catch {
+            try? await adoptAgreedSettings()
+            throw error
+        }
+        return (report, try await adoptAgreedSettings())
+    }
+
+    /// Moves `SyncState.agreedSettings` into the store's baseline, and returns it.
+    @discardableResult
+    private func adoptAgreedSettings() async throws -> [String: AgreedSetting] {
+        let agreed = await engine.settledAgreedSettings()
+        guard !agreed.isEmpty else { return [:] }
+        var baseline = store.syncedSettingsBaseline
+        var retained = store.retainedSyncedSettings
+        for (key, setting) in agreed {
+            baseline[key] = setting.value
+            retained.removeValue(forKey: key)
+        }
+        store.syncedSettingsBaseline = baseline
+        store.retainedSyncedSettings = retained
+        try await engine.forgetAgreedSettings(agreed)
+        return agreed
     }
 
     // MARK: Machines
 
-    private func stageMachineEdits(_ machines: [LocalMachine], into summary: inout AccountSyncSummary) async throws {
+    /// Stages the `machines` that differ from the account's copy, and a delete of each one in
+    /// `held` that is not among them. Returns whether anything was staged.
+    @discardableResult
+    private func stageMachineEdits(_ machines: [LocalMachine], held: Set<String>,
+                                   into summary: inout AccountSyncSummary) async throws -> Bool {
+        var staged = false
         let mirror = Dictionary(await engine.items(in: .hosts).map { ($0.key.id, $0) }) { first, _ in first }
         var local: Set<String> = []
         for machine in machines {
@@ -309,11 +391,12 @@ public struct AccountLocalSync {
             local.insert(id)
             guard case .host(let remote)? = mirror[id]?.body, !Self.sameFields(machine, remote),
                   let body = Self.syncBody(machine, label: remote.label) else { continue }
-            try await stage(SyncKey(.hosts, id), .host(body), into: &summary)
+            if try await stage(SyncKey(.hosts, id), .host(body), into: &summary) { staged = true }
         }
-        for id in store.heldMachineIDs where !local.contains(id) && mirror[id] != nil {
-            try await stage(SyncKey(.hosts, id), nil, into: &summary)
+        for id in held where !local.contains(id) && mirror[id] != nil {
+            if try await stage(SyncKey(.hosts, id), nil, into: &summary) { staged = true }
         }
+        return staged
     }
 
     /// Writes the account's machines into the store; returns the changes to push.
@@ -393,22 +476,37 @@ public struct AccountLocalSync {
 
     // MARK: Prompts
 
-    private func stagePromptEdits(_ prompts: [LocalPrompt], into summary: inout AccountSyncSummary) async throws {
+    /// Stages the `prompts` that differ from the account's copy, and a delete of each one in `held`
+    /// that is not among them. Returns whether anything was staged.
+    @discardableResult
+    private func stagePromptEdits(_ prompts: [LocalPrompt], held: Set<String>, refused: [String: SyncPrompt]?,
+                                  into summary: inout AccountSyncSummary) async throws -> Bool {
+        var staged = false
         let mirror = Dictionary(await engine.items(in: .prompts).map { ($0.key.id, $0) }) { first, _ in first }
         var local: Set<String> = []
         for prompt in prompts {
             let id = Self.id(prompt.id)
             local.insert(id)
-            guard case .prompt(let remote)? = mirror[id]?.body, !Self.sameFields(prompt, remote) else { continue }
-            try await stage(SyncKey(.prompts, id), .prompt(Self.syncBody(prompt, order: remote.order)), into: &summary)
+            if let rejected = refused?[id], Self.sameFields(prompt, rejected) {
+                // A previous run ended before the merge. Show its notice on recovery.
+                summary.conflicts += 1
+                continue
+            }
+            guard let item = mirror[id], case .prompt(let remote)? = item.body,
+                  !Self.sameFields(prompt, remote) else { continue }
+            if try await stage(item.key, .prompt(Self.syncBody(prompt, order: remote.order)),
+                               baseRev: item.rev, into: &summary) {
+                staged = true
+            }
         }
-        for id in store.heldPromptIDs where !local.contains(id) && mirror[id] != nil {
-            try await stage(SyncKey(.prompts, id), nil, into: &summary)
+        for id in held where !local.contains(id) && mirror[id] != nil {
+            if try await stage(SyncKey(.prompts, id), nil, into: &summary) { staged = true }
         }
+        return staged
     }
 
-    private func mergePrompts(_ mirror: [SyncItem], known: Set<String>, dirty: Set<UUID>,
-                              into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
+    private func mergePrompts(_ mirror: [SyncItem], known: Set<String>, refused: [String: SyncPrompt]?,
+                              dirty: Set<UUID>, into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
         let dirtyIDs = Set(dirty.map(Self.id))
         var remote: [String: SyncPrompt] = [:]
         for item in mirror where !dirtyIDs.contains(item.key.id) {
@@ -425,7 +523,8 @@ public struct AccountLocalSync {
                 let merged = Self.localPrompt(id: prompt.id, body)
                 if merged != prompt { changed += 1 }
                 next.append(merged)
-            } else if known.contains(id) {
+            } else if refused?[id].map({ Self.sameFields(prompt, $0) }) ?? known.contains(id) {
+                // Even a pruned deletion wins against the refused text, but not a subsequent edit.
                 changed += 1
             } else {
                 next.append(prompt)
@@ -450,15 +549,14 @@ public struct AccountLocalSync {
     /// Stages explicit local settings that differ from the last applied baseline and retained
     /// pre-sign-out values. Also unstages any stale queued write when the user reverted a setting
     /// back to its baseline (or when a newer local edit is refused), preventing an obsolete queued
-    /// write from overriding the current local selection.
+    /// write from overriding the current local selection. Returns the keys whose value was refused.
     private func stageSettingEdits(
         _ settings: [String: SyncValue],
         baseline: [String: SyncValue],
         retained: [String: SyncValue],
         into summary: inout AccountSyncSummary
-    ) async throws -> (staged: Set<String>, refused: Set<String>) {
-        guard !syncedSettingKeys.isEmpty else { return ([], []) }
-        var staged: Set<String> = []
+    ) async throws -> Set<String> {
+        guard !syncedSettingKeys.isEmpty else { return [] }
         var refused: Set<String> = []
         for key in syncedSettingKeys.sorted() {
             let syncKey = SyncKey(.settings, key)
@@ -470,47 +568,19 @@ public struct AccountLocalSync {
                 try await engine.unstage(syncKey)
                 continue
             }
-            if try await stage(syncKey, .setting(value), into: &summary) {
-                staged.insert(key)
-            } else {
+            if try await !stage(syncKey, .setting(value), into: &summary) {
                 try await engine.unstage(syncKey)
                 refused.insert(key)
             }
         }
-        return (staged, refused)
+        return refused
     }
 
-    /// Advances the local baseline for any setting writes whose POST already committed before a
-    /// subsequent pull failure threw out of `sync()`, so a newer local edit (including reverting
-    /// back to the previous baseline) is still detected and pushed on retry.
-    private func recordCommittedSettings(_ keys: Set<String>) async {
-        guard !keys.isEmpty else { return }
-        let state = await engine.currentState
-        let stillPending = Set(state.pending.filter { $0.key.collection == .settings }.map(\.key.id))
-        var committedByKey: [String: SyncValue] = [:]
-        for item in state.items where item.key.collection == .settings && keys.contains(item.key.id) {
-            if case .setting(let value)? = item.body {
-                committedByKey[item.key.id] = value
-            }
-        }
-        var nextBaseline = store.syncedSettingsBaseline
-        var nextRetained = store.retainedSyncedSettings
-        var changed = false
-        for key in keys where !stillPending.contains(key) {
-            if let confirmed = committedByKey[key], nextBaseline[key] != confirmed {
-                nextBaseline[key] = confirmed
-                nextRetained.removeValue(forKey: key)
-                changed = true
-            }
-        }
-        if changed {
-            store.syncedSettingsBaseline = nextBaseline
-            store.retainedSyncedSettings = nextRetained
-        }
-    }
-
+    /// Writes the account's settings into the store; returns the changes to push. `agreed` is
+    /// what the sync just before learned (`SyncState.agreedSettings`).
     private func mergeSettings(
         _ mirror: [SyncItem],
+        agreed: [String: AgreedSetting],
         baseline: [String: SyncValue],
         retained: [String: SyncValue],
         tombstoned: Set<String>,
@@ -519,8 +589,9 @@ public struct AccountLocalSync {
         pending: Set<String>,
         local: [String: SyncValue],
         into summary: inout AccountSyncSummary
-    ) {
-        guard !syncedSettingKeys.isEmpty else { return }
+    ) -> [(SyncKey, SyncBody?)] {
+        guard !syncedSettingKeys.isEmpty else { return [] }
+        var changes: [(SyncKey, SyncBody?)] = []
         var remote: [String: SyncValue] = [:]
         for item in mirror where syncedSettingKeys.contains(item.key.id) {
             if case .setting(let value)? = item.body {
@@ -544,7 +615,10 @@ public struct AccountLocalSync {
                 continue
             }
             if let remoteValue = remote[key] {
-                if local[key] != remoteValue {
+                if let mine = local[key], mine != remoteValue, agreed[key]?.value == remoteValue {
+                    // This device's own earlier send, landed late: what is set here since is newer.
+                    changes.append((SyncKey(.settings, key), .setting(mine)))
+                } else if local[key] != remoteValue {
                     store.setSetting(key, value: remoteValue)
                     changed += 1
                 }
@@ -568,6 +642,7 @@ public struct AccountLocalSync {
         store.syncedSettingsBaseline = nextBaseline
         store.retainedSyncedSettings = nextRetained
         summary.settingsChanged += changed
+        return changes
     }
 
     // MARK: Staging
@@ -575,9 +650,10 @@ public struct AccountLocalSync {
     /// Stages one change (`body` nil: a delete). A change the account would refuse, or one that
     /// looks like it holds a secret, is left out and named in the summary; the rest goes on.
     @discardableResult
-    private func stage(_ key: SyncKey, _ body: SyncBody?, into summary: inout AccountSyncSummary) async throws -> Bool {
+    private func stage(_ key: SyncKey, _ body: SyncBody?, baseRev: Int? = nil,
+                       into summary: inout AccountSyncSummary) async throws -> Bool {
         do {
-            let change = try body.map { try SyncChange.upsert(key, $0) } ?? (try SyncChange.delete(key))
+            let change = try body.map { try SyncChange.upsert(key, $0, baseRev: baseRev) } ?? (try SyncChange.delete(key))
             try await engine.stage(change)
             return true
         } catch let error as SyncError {

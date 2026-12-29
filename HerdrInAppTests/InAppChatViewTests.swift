@@ -280,7 +280,12 @@ final class InAppChatViewTests: InAppTestCase {
         assertFound(await waitForID("chat-tools-panel", timeout: 5), "the tools panel should open")
 
         if !hasSidebar {
-            try await tap(try XCTUnwrap(button(label: "Back")))
+            // The phone sheet covers Back until its dismissal finishes.
+            let close = await waitForNode(timeout: 5) { $0.identifier == "chat-tools-close" && $0.isHittable }
+            try await tap(try require(close))
+            assertHolds(await waitUntilGone(id: "chat-tools-panel", timeout: 5))
+            let back = await waitForNode(timeout: 5) { $0.label == "Back" && $0.traits.contains(.button) && $0.isHittable }
+            try await tap(try require(back))
         }
         try await openAgent("keephair")
         assertFound(await waitForID("terminal-surface", timeout: 10), "keephair should open")

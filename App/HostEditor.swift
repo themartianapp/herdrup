@@ -115,9 +115,9 @@ struct HostEditor: View {
                 ScrollView {
                     VStack(spacing: 10) {
                         if secretMissing {
-                            caption("This phone doesn't have the \(authKind == .key ? "key" : "password") "
-                                    + "for this host. Keys and passwords stay on the phone they were "
-                                    + "added on, so add it here to connect.", color: Palette.textDim)
+                            caption(authKind == .key
+                                    ? "Keys stay on each device. Add it here."
+                                    : "Passwords stay on each device. Add it here.", color: Palette.textDim)
                                 .padding(.bottom, 4)
                         }
                         fieldRow("Nickname", text: $nickname, placeholder: "My Mac", field: .nickname)
@@ -146,6 +146,11 @@ struct HostEditor: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.foregroundStyle(Palette.textDim)
                 }
+            }
+        }
+        .onAppear {
+            if case .add = target {
+                UsagePingLaunch.firstStep(.connectTried)
             }
         }
         .sheet(isPresented: $showingKeySheet) { keySheet }
@@ -265,7 +270,7 @@ struct HostEditor: View {
                         // and the paste field shows the key while it is being pasted. A
                         // security claim left standing after the property it described is gone
                         // is worse than no claim, so it says what is actually true instead.
-                        Text("Pick your ed25519 private key file, or paste the key below. It is stored in the Keychain on this device only, and sent over the SSH connection.")
+                        Text("Stored in this device's Keychain only.")
                             .font(Typography.app(13)).foregroundStyle(Palette.textDim)
 
                         // FILE FIRST, and deliberately so. herdrup runs on macOS as a
@@ -282,9 +287,15 @@ struct HostEditor: View {
                         }
                         .buttonStyle(.capsule(.filled, .large, fullWidth: true))
 
-                        caption("Your key is usually at ~/.ssh/id_ed25519. That folder is "
-                                + "hidden — in the file picker press ⇧⌘. to show hidden files, "
-                                + "or ⇧⌘G and type the path.", color: Palette.textFaint)
+                        if ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp {
+                            caption("Your key is usually at ~/.ssh/id_ed25519. That folder is "
+                                    + "hidden — in the file picker press ⇧⌘. to show hidden files, "
+                                    + "or ⇧⌘G and type the path.", color: Palette.textFaint)
+                        } else {
+                            // The key is on the computer, not on this device.
+                            caption("Easier: run herdr pair on the computer and scan the code.",
+                                    color: Palette.textFaint)
+                        }
 
                         // System PasteButton, NOT a programmatic UIPasteboard read: the tap
                         // itself is the paste consent, so it never shows the "Allow Paste"

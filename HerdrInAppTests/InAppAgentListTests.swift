@@ -61,7 +61,7 @@ final class InAppAgentListTests: InAppTestCase {
 
         assertFound(await waitForLabel("Close huurjacht?", timeout: 6),
                         "Close should ask for confirmation, naming the agent")
-        XCTAssertNotNil(node(label: "It leaves the Archived list. Its transcript stays on the machine."))
+        XCTAssertNotNil(node(label: "Removes from Archived; transcript stays."))
         let bounds = hammer.window.bounds
         try await hammer.fingerTap(at: CGPoint(x: bounds.midX, y: bounds.height * 0.12))
         assertHolds(await waitUntilGone(label: "Close huurjacht?", timeout: 6),

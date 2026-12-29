@@ -495,11 +495,11 @@ final class AgentPromptHistoryTests: XCTestCase {
                 promptCount: 0,
                 hasLoadedInitial: store.hasSnapshot,
                 isLoadingInitial: false,
-                initialFailure: "omp's session file can't be read right now.",
+                initialFailure: "The agent's conversation can't be read right now.",
                 availability: .chat,
                 hasOlder: store.hasOlder
             ),
-            .failed(message: "omp's session file can't be read right now.")
+            .failed(message: "The agent's conversation can't be read right now.")
         )
 
         // While retry is in flight, state transitions back to .loading.
@@ -508,7 +508,7 @@ final class AgentPromptHistoryTests: XCTestCase {
                 promptCount: 0,
                 hasLoadedInitial: false,
                 isLoadingInitial: true,
-                initialFailure: "omp's session file can't be read right now.",
+                initialFailure: "The agent's conversation can't be read right now.",
                 availability: .chat,
                 hasOlder: false
             ),
@@ -606,9 +606,9 @@ final class AgentPromptHistoryTests: XCTestCase {
                 hasOlder: store.hasOlder,
                 loadingOlder: store.loadingOlder,
                 olderFailed: true,
-                failureMessage: "omp's session file can't be read right now."
+                failureMessage: "The agent's conversation can't be read right now."
             ),
-            .failed(message: "omp's session file can't be read right now.")
+            .failed(message: "The agent's conversation can't be read right now.")
         )
 
         // Loading state takes precedence while retry is in flight.

@@ -363,11 +363,30 @@ final class TerminalControlTests: TerminalInteractionTestCase {
         attach("explicit-key-and-keyboard-dismissal-no-leak")
     }
 
-func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
+    func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
+        let start = ProcessInfo.processInfo.systemUptime
+        func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+        // Unlike cap(), a snapshot never scrolls to recover a missing control.
+        func ctrlState() -> Int? {
+            guard let ctrl = try? app.buttons.matching(identifier: "terminal-ctrl").firstMatch.snapshot() else { return nil }
+            switch ctrl.label {
+            case "control armed": return 1
+            case "control": return 0
+            default: return nil
+            }
+        }
+
         launch("control"); focusTerminal()
         cap("terminal-ctrl").tap()
         XCTAssertTrue(armed)
-        onscreen("Dictate", timeout: 5)?.tap()
+        let dictate = onscreen("Dictate", timeout: 5)
+        let enabled = dictate.map { $0.isEnabled ? 1 : 0 }
+        let hittable = dictate.map { $0.isHittableOnScreen ? 1 : 0 }
+        let before = ctrlState()
+        let beforeMS = elapsed()
+        dictate?.tap()
+        let after = dictate == nil ? nil : ctrlState()
+        let afterMS = elapsed()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         // Permissions may already be settled by another case on this simulator.
         // Refuse recording when prompted; starting alone must consume armed Ctrl.
@@ -385,6 +404,13 @@ func testDictationStartDisarmsEvenIfPermissionIsDenied() throws {
         // starts it, and asserting the disarm there would fail on a state the app was
         // never in.
         let started = poll(5, every: 0.25) { !reply.isEnabled }
+        let atGuard = ctrlState()
+        attachMeasurements("dictation-control", [
+            "before_ms": beforeMS, "dictate_enabled": enabled, "dictate_hittable": hittable,
+            "ctrl_armed_before": before, "after_ms": dictate == nil ? nil : afterMS,
+            "ctrl_armed_after_tap": after, "guard_ms": elapsed(),
+            "reply_disabled_seen": started ? 1 : 0, "ctrl_armed_at_guard": atGuard
+        ])
         guard started || !armed else {
             throw XCTSkip("dictation never started in this environment (no audio input), so no disarm is owed. \(elementDump())")
         }
