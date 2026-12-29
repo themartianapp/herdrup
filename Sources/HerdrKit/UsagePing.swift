@@ -70,14 +70,14 @@ public actor UsagePing {
                 _ = installID(in: defaults)
             } else {
                 defaults.removeObject(forKey: Key.install)
-                defaults.removeObject(forKey: FirstSteps.Key.pending)
+                FirstSteps.clearPending(in: defaults)
             }
         }
     }
 
     /// Guards the switch and the install ID together. Process-wide: the switch is flipped
     /// on the main actor while a ping runs on the `UsagePing` actor.
-    private static let switchLock = NSLock()
+    static let switchLock = NSLock()
 
     /// The install ID to send, or nil when the switch is off: one step under `switchLock`.
     static func enabledInstallID(in defaults: UserDefaults) -> String? {

@@ -2695,6 +2695,8 @@ struct TerminalHomeView: View {
     /// No full-screen notice is shown; fork-only tabs, settings and menu actions stay hidden,
     /// and Settings › Machines offers a single quiet link to the HerdrUp version.
     @State private var isOrdinaryHerdr = false
+    @State private var probingFork = false
+    @State private var identifiedFork = false
     /// A presentation of this home is up (`coversChat`: its sheets, a roster dialog,
     /// the section bar's prompt history), so the pane under it shows no reply as seen;
     /// ORed into the `chatCoveredAbove` it receives (`RootView`'s) and handed down.
@@ -4037,26 +4039,6 @@ struct TerminalHomeView: View {
             guard !isDemo else { return }
             LiveActivityController.shared.update(LiveActivityController.state(from: list))
             if !list.rows.isEmpty { UsagePingLaunch.firstStep(.agentSeen) }
-        }
-        // Detect ordinary `herdrdev/herdr` quietly: no full-screen notice. What ordinary
-        // herdr lacks stays hidden, and Settings › Machines offers a single quiet link.
-        .task {
-            guard !isDemo else { return }
-            let probe = await client.probeFork()
-            let ordinary = probe == .notFork
-            isOrdinaryHerdr = ordinary
-            serverUpdate?.ordinaryHerdr = ordinary
-            if ordinary && selectedTab == .gram {
-                selectedTab = .agents
-            }
-            switch probe {
-            case .notFork:
-                UsagePingLaunch.firstStep(.connected(.ordinary))
-            case .isFork:
-                UsagePingLaunch.firstStep(.connected(.ours))
-            case .indeterminate:
-                break
-            }
         }
         .onAppear {
             guard !isDemo else { return }
@@ -6170,6 +6152,22 @@ struct TerminalHomeView: View {
             sessionCache?.store(fetched, session: session)
             if showingCachedRoster { showingCachedRoster = false }   // fresh rows replaced the kept ones
             if !rosterValidated { rosterValidated = true }
+            // Retry an inconclusive probe after the next successful list, including
+            // recovery on this same screen. Never delay publishing the roster.
+            if !isDemo, !identifiedFork, !probingFork {
+                probingFork = true
+                Task {
+                    defer { probingFork = false }
+                    let probe = await client.probeFork()
+                    guard probe != .indeterminate else { return }
+                    identifiedFork = true
+                    let ordinary = probe == .notFork
+                    isOrdinaryHerdr = ordinary
+                    serverUpdate?.ordinaryHerdr = ordinary
+                    if ordinary && selectedTab == .gram { selectedTab = .agents }
+                    UsagePingLaunch.firstStep(.connected(ordinary ? .ordinary : .ours))
+                }
+            }
 
             clearSuccessfulLoadState()
             // Prune keep-mounted panes whose agent is gone (Stopped / vanished) so no dead
@@ -6263,7 +6261,7 @@ struct TerminalHomeView: View {
             // A stale failure must not replace a newer success, clear its deep link,
             // or turn a recovered connection back into an error screen.
             guard rosterLoadGate.accepts(loadToken) else { return }
-            if !isDemo, !(error is CancellationError) {
+            if !isDemo, !rosterValidated, !(error is CancellationError) {
                 UsagePingLaunch.firstStep(.connectFailed(FirstSteps.FailureReason(error: error)))
             }
             liveEvents.backstop.loadFailed()

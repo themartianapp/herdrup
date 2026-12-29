@@ -315,8 +315,8 @@ final class FirstStepsTests: XCTestCase {
 
         relay.status = 500
         for _ in 1..<FirstSteps.maxAttempts {
-            let ok = await tracker.record(.opened, platform: .ios, version: "1.4.0", build: "231")
-            XCTAssertFalse(ok)
+            let accepted = await tracker.foregrounded(platform: .ios, version: "1.4.0", build: "231")
+            XCTAssertEqual(accepted, 0)
         }
         XCTAssertEqual(relay.requests.count, FirstSteps.maxAttempts)
 
@@ -349,10 +349,13 @@ final class FirstStepsTests: XCTestCase {
         let tracker = makeNewInstall(relay: relay, clock: clock)
 
         _ = await tracker.record(.connectFailed(.herdrMissing), platform: .ios, version: "1.4.0", build: "231")
+        for _ in 0...FirstSteps.maxAttempts {
+            _ = await tracker.record(.connectFailed(.loginRefused), platform: .ios, version: "1.4.0", build: "231")
+        }
+        XCTAssertEqual(relay.requests.count, 1, "polling must not spend the retry budget")
         relay.status = 204
-        // Second failure with a different reason must keep the FIRST reason (`herdr_missing`)
-        let retrySent = await tracker.record(.connectFailed(.loginRefused), platform: .ios, version: "1.4.0", build: "231")
-        XCTAssertTrue(retrySent)
+        let accepted = await tracker.flushPending(platform: .ios, version: "1.4.0", build: "231")
+        XCTAssertEqual(accepted, 1)
         let obj = try jsonObject(try XCTUnwrap(relay.requests.last))
         XCTAssertEqual(obj["step"] as? String, "connect_failed")
         XCTAssertEqual(obj["reason"] as? String, "herdr_missing")
@@ -588,6 +591,32 @@ final class FirstStepsTests: XCTestCase {
         XCTAssertEqual(attempts.filter { $0 == "opened" }.count, 1)
         XCTAssertEqual(Set(defaults.stringArray(forKey: FirstSteps.Key.sent) ?? []),
                        ["connected", "opened"])
+    }
+
+    func testTurningOffAndOnDuringSendCannotReplayAnOldFailure() async {
+        let clock = Clock(t0)
+        XCTAssertTrue(FirstSteps.decideEligibility(hasPriorData: false, in: defaults, now: clock.now))
+        let gate = Gate()
+        let tracker = FirstSteps(defaults: defaults, now: { clock.now }) { _ in
+            await gate.arriveAndWait()
+            return nil
+        }
+        let pending = Task {
+            await tracker.record(.connectTried, platform: .ios, version: "1.4.0", build: "231")
+        }
+        await gate.waitUntilArrived()
+        UsagePing.setEnabled(false, in: defaults)
+        UsagePing.setEnabled(true, in: defaults)
+        gate.release()
+        _ = await pending.value
+
+        let relay = Relay(status: 204)
+        let reopened = FirstSteps(defaults: defaults, now: { clock.now }, send: relay.send)
+        let replayed = await reopened.flushPending(platform: .ios, version: "1.4.0", build: "231")
+        XCTAssertEqual(replayed, 0)
+        XCTAssertTrue(relay.requests.isEmpty)
+        let later = await reopened.record(.connectTried, platform: .ios, version: "1.4.0", build: "231")
+        XCTAssertTrue(later)
     }
 
     func testTurningSwitchOffMidFlushStopsRemainingSteps() async {

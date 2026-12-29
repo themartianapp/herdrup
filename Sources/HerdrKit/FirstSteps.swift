@@ -11,7 +11,7 @@ import FoundationNetworking
 ///   install data exists; an update never becomes new; if undecided, sends nothing).
 /// - Stops for good 14 days after that first start (a clock set back never reopens it).
 /// - Each step is sent at most once per install and marked sent only after HTTP 204.
-/// - Failed sends are retried on later app starts or when the step happens again, up to
+/// - Failed sends are retried on later foregrounds, not on repeated observations, up to
 ///   `maxAttempts` times (never in a loop), so offline steps catch up within the 14 days.
 /// - `connect_failed` is recorded only for the first failed attempt and only when no
 ///   computer has connected yet.
@@ -307,7 +307,7 @@ public actor FirstSteps {
         build: String
     ) async -> Int {
         guard isActiveWindow(), UsagePing.isEnabled(in: defaults) else { return 0 }
-        enqueueIfEligible(.opened)
+        _ = enqueueIfEligible(.opened)
         return await flushPending(platform: platform, version: version, build: build)
     }
 
@@ -323,10 +323,8 @@ public actor FirstSteps {
     ) async -> Bool {
         guard !isDemo else { return false }
         guard isActiveWindow(), UsagePing.isEnabled(in: defaults) else { return false }
-        let name = step.wireName
-        enqueueIfEligible(step)
-        guard loadPending()[name] != nil else { return false }
-        return await sendOne(stepName: name, platform: platform, version: version, build: build)
+        guard enqueueIfEligible(step) else { return false }
+        return await sendOne(stepName: step.wireName, platform: platform, version: version, build: build)
     }
 
     /// Attempts once to send each currently pending step, and if new steps become pending
@@ -423,14 +421,17 @@ public actor FirstSteps {
         }
     }
 
-    private func enqueueIfEligible(_ step: Step) {
+    private func enqueueIfEligible(_ step: Step) -> Bool {
+        UsagePing.switchLock.lock()
+        defer { UsagePing.switchLock.unlock() }
+        guard UsagePing.isEnabled(in: defaults) else { return false }
         let name = step.wireName
         let sent = sentSet()
         let exhausted = exhaustedSet()
         var pending = loadPending()
 
         if sent.contains(name) || exhausted.contains(name) || pending[name] != nil {
-            return
+            return false
         }
         // `connect_failed` is only recorded for the first failed attempt and only when no
         // computer has connected yet.
@@ -440,11 +441,12 @@ public actor FirstSteps {
                 || exhausted.contains(connectedName)
                 || pending[connectedName] != nil
             {
-                return
+                return false
             }
         }
         pending[name] = PendingEntry(step: step)
         savePending(pending)
+        return true
     }
 
     private func sendOne(
@@ -453,16 +455,9 @@ public actor FirstSteps {
         version: String,
         build: String
     ) async -> Bool {
-        guard !inFlight.contains(stepName) else { return false }
-        guard var entry = loadPending()[stepName], let step = entry.asStep else { return false }
-        guard entry.attempts < Self.maxAttempts else {
-            var pending = loadPending()
-            pending.removeValue(forKey: stepName)
-            savePending(pending)
-            markExhausted(stepName)
-            return false
-        }
-        guard let install = UsagePing.enabledInstallID(in: defaults),
+        guard !inFlight.contains(stepName),
+              let install = UsagePing.enabledInstallID(in: defaults),
+              let entry = loadPending()[stepName], let step = entry.asStep,
               let body = Self.body(
                 install: install,
                 platform: platform,
@@ -478,18 +473,22 @@ public actor FirstSteps {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
 
-        guard UsagePing.isEnabled(in: defaults) else { return false }
+        guard UsagePing.enabledInstallID(in: defaults) == install else { return false }
         inFlight.insert(stepName)
         let status = await send(request)
         inFlight.remove(stepName)
+        return finishSend(stepName, install: install, status: status)
+    }
 
-        // If the switch was turned off while the request was in flight, leave no pending state.
-        guard UsagePing.isEnabled(in: defaults) else {
-            defaults.removeObject(forKey: Key.pending)
-            return false
-        }
-
+    private func finishSend(_ stepName: String, install: String, status: Int?) -> Bool {
+        // Off deletes the ID and queue together. An old reply must never restore a
+        // deleted entry or consume a new one recorded after sharing was re-enabled.
+        UsagePing.switchLock.lock()
+        defer { UsagePing.switchLock.unlock() }
+        guard UsagePing.isEnabled(in: defaults),
+              defaults.string(forKey: UsagePing.Key.install) == install else { return false }
         var pending = loadPending()
+        guard var entry = pending[stepName] else { return false }
         if status == 204 {
             pending.removeValue(forKey: stepName)
             savePending(pending)
