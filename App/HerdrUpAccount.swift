@@ -617,11 +617,11 @@ final class HerdrUpAccount: ObservableObject {
             self?.applying = active
         }
         do {
-            var summary = try await run.run()
-            // The shares after the machines and prompts, on the mirror that run just pulled.
-            let account = try await session.requireAccountID()
-            accountID = account
-            summary.absorb(try await AccountShareSync(engine: sync, store: SharedMachinesStore.shared, account: account).run())
+            let summary = try await run.run {
+                let account = try await self.session.requireAccountID()
+                self.accountID = account
+                return try await AccountShareSync(engine: self.sync, store: SharedMachinesStore.shared, account: account).run()
+            }
             lastSync = summary
             syncFailed = summary.overQuota
             let hosts = await sync.items(in: .hosts).count
