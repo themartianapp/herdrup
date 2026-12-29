@@ -94,6 +94,7 @@ jobs:
   herdrkit:
     name: HerdrKit and SwiftTerm (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: swift:6.1
     steps:
       - name: Checkout
@@ -104,6 +105,7 @@ jobs:
       # account broke every channel (herdrup#276). The container has only sh, bash
       # and dash; without these the test skips the shells that actually broke.
       - name: Install login shells
+        timeout-minutes: 5
         run: |
           # GitHub ubuntu-latest runners run on Azure; prefer the Azure Ubuntu mirror
           # inside swift:6.1 so archive.ubuntu.com / security.ubuntu.com outages do not
@@ -149,11 +151,13 @@ jobs:
   symbol-font-subset:
     name: Symbol font is the upstream subset
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Verify the symbol font is the upstream subset
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           python3 -m venv /tmp/fontenv
@@ -190,6 +194,7 @@ jobs:
   guest-relay:
     name: Guest relay (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: GuestRelay
@@ -203,6 +208,7 @@ jobs:
           node-version: 22
 
       - name: Install
+        timeout-minutes: 5
         run: npm ci
 
       - name: Test
@@ -225,6 +231,7 @@ jobs:
   account-service:
     name: Account service (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: AccountService
@@ -238,6 +245,7 @@ jobs:
           node-version: 22
 
       - name: Install
+        timeout-minutes: 5
         run: npm ci
 
       - name: Test
@@ -252,6 +260,7 @@ jobs:
   mcp-gateway:
     name: MCP gateway (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: McpGateway
@@ -265,6 +274,7 @@ jobs:
           node-version: 22
 
       - name: Install
+        timeout-minutes: 5
         run: npm ci
 
       - name: Test
