@@ -197,9 +197,14 @@ final class ReplyListenTests: XCTestCase {
             .withOffset(CGVector(dx: target.frame.midX - origin.x, dy: target.frame.midY - origin.y)).tap()
         let player = app.descendants(matching: .any)["listen-player"].firstMatch
         XCTAssertFalse(player.exists(within: 3), "Listen must not start over a dictation")
-        XCTAssertTrue(stop.waitForHittable(timeout: 5), "Dictation must still be stoppable")
+        // XCTest can report no hit point for the visible recording control.
+        // Tap its on-screen center and require the upload alert to prove Stop worked.
+        guard let stopFrame = stop.frameOnScreen else {
+            return XCTFail("Stop dictation must still be on screen: \(app.debugDescription)")
+        }
         record(app, "Listen - off while dictating")
-        stop.tap()
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: stopFrame.midX - origin.x, dy: stopFrame.midY - origin.y)).tap()
         // This dictation's upload fails, so its end shows as the alert.
         let later = app.alerts["Dictation"].buttons["Later"]
         XCTAssertTrue(later.exists(within: 5), app.debugDescription)
