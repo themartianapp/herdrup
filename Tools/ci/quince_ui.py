@@ -14,7 +14,6 @@ It exits zero for a complete run (even with failing tests), nonzero for an incom
 import argparse
 import io
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -188,18 +187,6 @@ def picked_file(artifact):
             return f.read(MAX_FILE)
 
 
-def submission_dir(name):
-    """Fleet creates the directory before starting the worker, then writes job.json."""
-    root = Path(os.environ.get("FLEETJOB_STATE") or Path.home() / ".local/state/fleet-job/jobs")
-    try:
-        matches = [p for p in root.iterdir() if p.name.startswith(f"isim-{name}-")]
-    except FileNotFoundError:
-        return None
-    if len(matches) > 1:
-        raise RuntimeError(f"multiple submissions for {name}")
-    return matches[0] if matches else None
-
-
 class Runner:
     def __init__(self, state, job, live):
         self.dir, self.job, self.live = state, job, live
@@ -238,8 +225,8 @@ class Runner:
             shutil.rmtree(work)
             raise
 
-        # A detached worker can start before submit writes its receipt. Give this attempt
-        # a unique name and persist it before crossing that boundary.
+        # Fleetup records the job before launching it, but the client can die before
+        # returning its id. Persist a unique lookup key before crossing that boundary.
         name = "quince-ui-" + work.name.replace("_", "-")
         item = self.heads[head]
         item.update(submitting=name, work=str(work))
@@ -247,18 +234,33 @@ class Runner:
         try:
             done = run("fleet-job", "submit", "--role", "isim", "--name", name, "--cpu", "4", "--mem", "11",
                        "--needs", "docker", "--wait-max", "8h", "--dir", str(work), "--out", "out", "--", "bash", "./go.sh", text=True)
+            if not done.strip():
+                raise subprocess.SubprocessError(f"no submission receipt for {name}")
         except (OSError, subprocess.SubprocessError) as exc:
-            # Exit 2 is a refusal. Other failures, including 125 and timeout, can
-            # follow acceptance. Only check for absence after the client has exited.
-            if (isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 2) or not submission_dir(name):
-                del self.heads[head]
-                self.save()
-                shutil.rmtree(work)
+            # Only a reaped submit client plus a successful empty lookup proves
+            # absence. Preserve that distinction if the lookup itself fails.
+            item["reaped"] = True
+            self.save()
+            if (isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 2) or self.by_name(name) is None:
+                self.discard_unstarted(head)
             raise
-        if not done.strip():
-            raise RuntimeError(f"no submission receipt for {name}")
         del item["submitting"]
         return done.strip(), str(work)
+
+    def discard_unstarted(self, head):
+        work = self.heads.pop(head)["work"]
+        self.save()
+        shutil.rmtree(work)
+
+    @staticmethod
+    def by_name(name):
+        jobs = json.loads(run("fleet-job", "status", "--json", "--name", name))
+        if jobs == []:
+            return None
+        job, = jobs
+        if job["role"] != "isim":
+            raise RuntimeError(f"unexpected owner for {name}")
+        return job
 
     def start(self, head, train, artifact):
         try:
@@ -309,17 +311,17 @@ class Runner:
         for head, item in list(self.heads.items()):
             job = None
             if "submitting" in item:
-                folder = submission_dir(item["submitting"])
-                if not folder:
+                job = self.by_name(item["submitting"])
+                if job is None:
+                    if item.get("reaped") and self.live:
+                        self.discard_unstarted(head)
+                        continue
+                    # An interrupted pass may have left its submit client alive.
                     raise RuntimeError(f"unconfirmed submission: {item['submitting']}")
-                # A detached worker writes exit even if its parent failed to write job.json.
-                if (folder / "exit").is_file():
-                    job = {"state": "exited", "exit": int((folder / "exit").read_text())}
-                else:
-                    job = json.loads(run("fleet-job", "status", "--json", folder.name))
-                item["job"] = folder.name
+                item["job"] = job["id"]
                 del item["submitting"]
-                if job["state"] == "running":
+                item.pop("reaped", None)
+                if job["state"] not in ("exited", "lost"):
                     self.save()
                     if head in active and self.live:
                         self.post(head, "pending", f"{len(item['rows'])} tests")
@@ -327,18 +329,24 @@ class Runner:
                 # The fleet-wide list omits old or unreadable records. Lookup errors
                 # for our one outstanding id must leave the archive intact.
                 job = json.loads(run("fleet-job", "status", "--json", item["job"]))
-            if head not in active or (active[head] and not item["train"]):
-                if item["job"] and self.live:
-                    if job["state"] == "running":
-                        self.cancel(item["job"])
+            superseded = head not in active or (active[head] and not item["train"])
+            state = job["state"] if job else None
+            if job and state not in ("exited", "lost"):
+                # Only a running worker can be cancelled. A starting worker or a
+                # new Fleetup state still owns its slot and archive.
+                if not (superseded and self.live and state == "running"):
+                    continue
+                self.cancel(item["job"])
+                state = "exited"
+            if superseded:
+                if job and self.live:
                     self.post(head, "error", "cancelled: superseded or closed")
                 del self.heads[head]
-            elif item["job"] and job["state"] != "running":
+            elif job:
                 self.finish(head, item, job)
             else:
                 continue
-            # The worker may still need the archive while waiting for a slot. Keep results for Mac comparisons.
-            if self.live and job and job["state"] != "lost" and "work" in item:
+            if self.live and state == "exited":
                 (Path(item.pop("work")) / "head.tar").unlink(missing_ok=True)
             self.save()
         if any(item["job"] for item in self.heads.values()):
