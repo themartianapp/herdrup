@@ -357,6 +357,36 @@ final class ChatUXSmokeTests: XCTestCase {
         button.tap()
     }
 
+    /// The button beside Chat | Terminal brings the panel out on iPad in either orientation, with
+    /// the agent list shown or put away, with the app's real motion, more than once (owner
+    /// 2026-12-29: "pressing the right toolbar icon in chatview does nothing").
+    func testRightToolbarComesOutInEveryIPadLayout() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
+        rotated = true
+        var missing: [String] = []
+        for (orientation, name) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape")] {
+            XCUIDevice.shared.orientation = orientation
+            let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
+            let panel = element(app, "chat-tools-panel")
+            for list in ["list as opened", "list toggled"] {
+                if list == "list toggled" {
+                    if let hide = app.sidebarToggle("Hide sidebar") { hide.tap() } else { app.showSidebarIfHidden() }
+                    app.dismissOverlaySidebar()
+                }
+                for press in 1...2 {
+                    let place = "\(name), \(list), press \(press)"
+                    tapFrontToolsToggle(in: app)
+                    let out = poll(5, every: 0.2) { panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true }
+                    record(app, "Right toolbar - \(place)", fullScreen: true)
+                    guard out else { missing.append(place + ": " + (panel.exists ? "\(panel.frame)" : "no panel")); continue }
+                    app.buttons["chat-tools-close"].firstMatch.tap()
+                    if !panel.gone(within: 5) { missing.append(place + ": does not close") }
+                }
+            }
+        }
+        XCTAssertEqual(missing, [])
+    }
+
     func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
         let wide = UIDevice.current.userInterfaceIdiom == .pad
         if wide {
