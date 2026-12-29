@@ -314,8 +314,10 @@ how many commits main gained since the train was built; the full run did not inc
 train may land on them only when they change no file it changes, and neither side changes the
 project file, a package manifest or CI; otherwise close it and build it again. One exception: a
 train changing `.macserve.json` alone or with Swift sources in build directories may land over
-unrelated changes outside the app build, such as the relay or docs. Project files, package
-manifests, scripts and workflows still require a fresh run. If main's own build goes red
+regular files under `GuestRelay/src/` or `GuestRelay/test/`, or Markdown under `GuestRelay/`
+or `docs/` except this file. Linux Swift tests read this layout and the account service's
+test vectors. Those inputs, links, project files, package manifests, CI scripts and
+workflows still require a fresh run. If main's own build goes red
 after a landing, suspect the train first: separate files can still break each other.
 Pull requests at review level 3, version bumps and CI changes ride alone.
 
