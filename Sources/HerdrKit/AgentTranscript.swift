@@ -224,18 +224,119 @@ public enum TranscriptTurnEndStatus: String, Sendable, Equatable {
     case done, error, aborted
 }
 
+/// One Gitmoot message an agent sent during a step (`step.messages_sent`).
+public struct TranscriptSentMessage: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let to: String
+    public let replyTo: String?
+    public let text: String?
+    public let textTruncated: Bool
+
+    public init(
+        id: String,
+        to: String,
+        replyTo: String? = nil,
+        text: String? = nil,
+        textTruncated: Bool = false
+    ) {
+        self.id = id
+        self.to = to
+        self.replyTo = replyTo
+        self.text = text
+        self.textTruncated = textTruncated
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, to, text
+        case replyTo = "reply_to"
+        case textTruncated = "text_truncated"
+    }
+
+    static func decodeLossyArray(
+        from container: KeyedDecodingContainer<TranscriptEntry.CodingKeys>,
+        forKey key: TranscriptEntry.CodingKeys
+    ) -> [TranscriptSentMessage] {
+        guard var array = try? container.nestedUnkeyedContainer(forKey: key) else { return [] }
+        var result: [TranscriptSentMessage] = []
+        while !array.isAtEnd {
+            guard let item = try? array.nestedContainer(keyedBy: CodingKeys.self) else {
+                _ = try? array.decode(IgnoredJSONValue.self)
+                continue
+            }
+            guard let id = decodeFlexibleID(from: item, forKey: .id), !id.isEmpty else {
+                continue
+            }
+            let to = (try? item.decodeIfPresent(String.self, forKey: .to)) ?? ""
+            let replyTo = decodeFlexibleID(from: item, forKey: .replyTo)
+            let text = (try? item.decodeIfPresent(String.self, forKey: .text)) ?? nil
+            let textTruncated = (try? item.decodeIfPresent(Bool.self, forKey: .textTruncated)) ?? false
+            result.append(TranscriptSentMessage(
+                id: id,
+                to: to,
+                replyTo: replyTo,
+                text: text,
+                textTruncated: textTruncated
+            ))
+        }
+        return result
+    }
+
+    private static func decodeFlexibleID(
+        from c: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) -> String? {
+        if (try? c.decodeNil(forKey: key)) == true { return nil }
+        if let s = try? c.decodeIfPresent(String.self, forKey: key) {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let n = try? c.decodeIfPresent(UInt64.self, forKey: key) { return String(n) }
+        if let n = try? c.decodeIfPresent(Int64.self, forKey: key) { return String(n) }
+        return nil
+    }
+}
+
+/// Discards any single malformed JSON element so an unkeyed container can advance past it.
+private struct IgnoredJSONValue: Decodable {
+    init(from decoder: Decoder) throws {
+        if var array = try? decoder.unkeyedContainer() {
+            while !array.isAtEnd { _ = try? array.decode(IgnoredJSONValue.self) }
+        } else if let dict = try? decoder.container(keyedBy: AnyKey.self) {
+            for key in dict.allKeys { _ = try? dict.decode(IgnoredJSONValue.self, forKey: key) }
+        } else if let single = try? decoder.singleValueContainer() {
+            _ = single.decodeNil()
+        }
+    }
+
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int?
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
+    }
+}
+
 public struct TranscriptStep: Sendable, Equatable {
     public let tool: String
     public let intent: String
     public let status: TranscriptStepStatus
     /// Owner only; at most 300 characters.
     public let detail: String?
+    /// Gitmoot messages sent during this step (`messages_sent`).
+    public let messagesSent: [TranscriptSentMessage]
 
-    public init(tool: String, intent: String, status: TranscriptStepStatus, detail: String? = nil) {
+    public init(
+        tool: String,
+        intent: String,
+        status: TranscriptStepStatus,
+        detail: String? = nil,
+        messagesSent: [TranscriptSentMessage] = []
+    ) {
         self.tool = tool
         self.intent = intent
         self.status = status
         self.detail = detail
+        self.messagesSent = messagesSent
     }
 }
 
@@ -724,6 +825,7 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
         case formAnswer = "form_answer"
         case formStatus = "form_status"
         case messageIDs = "message_ids"
+        case messagesSent = "messages_sent"
         case messageCount = "message_count"
         case topicID = "topic_id"
         case tokensBefore = "tokens_before"
@@ -757,8 +859,10 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
             // "running" would keep a blue dot on forever.
             let status = (try c.decodeIfPresent(String.self, forKey: .status))
                 .flatMap(TranscriptStepStatus.init(rawValue:)) ?? .ok
+            let messagesSent = TranscriptSentMessage.decodeLossyArray(from: c, forKey: .messagesSent)
             kind = .step(TranscriptStep(tool: tool, intent: intent, status: status,
-                                        detail: try c.decodeIfPresent(String.self, forKey: .detail)))
+                                        detail: try c.decodeIfPresent(String.self, forKey: .detail),
+                                        messagesSent: messagesSent))
         case "note":
             let source = (try c.decodeIfPresent(String.self, forKey: .source))
                 .flatMap(TranscriptNoteSource.init(rawValue:)) ?? .other

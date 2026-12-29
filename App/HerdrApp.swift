@@ -8270,6 +8270,7 @@ struct TerminalPaneContent: View {
                                  isActive: isForeground, live: true, agentStatus: agent?.agentStatus,
                                  wakePhase: wakePhase, onWake: wakeSleepingAgent,
                                  agentKind: agent?.agent,
+                                 agentName: agent?.name,
                                  ground: Palette.groundMachine,
                                  onOpenTerminal: { setMode(.terminal) },
                                  findRequest: findRequest,

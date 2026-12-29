@@ -456,10 +456,10 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let note = app.buttons["chat-note"].firstMatch
+        let note = app.buttons["chat-agent-sender"].firstMatch
         XCTAssertTrue(note.exists(within: 8), app.debugDescription)
         for _ in 0..<8 where !note.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(note.isHittableOnScreen, "the newest turn's note card should come into view")
+        XCTAssertTrue(note.isHittableOnScreen, "the newest turn's agent message sender should come into view")
         note.tap()
         let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
         let done = app.buttons["chat-note-done"]
@@ -1832,13 +1832,13 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let countBadge = app.staticTexts["chat-note-count"].firstMatch
-        for _ in 0..<12 where !countBadge.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(countBadge.exists(within: 5), "multi-message Gitmoot note should show count badge")
-        countBadge.waitForSettledFrame()
+        let sender = app.buttons["chat-agent-sender"].matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
+        for _ in 0..<12 where !sender.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(sender.exists(within: 5), "multi-message Gitmoot note should show sender header")
+        sender.waitForSettledFrame()
         attach(app, "chat-8b-card-\(device)")
 
-        countBadge.tap()
+        sender.tap()
         let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
         XCTAssertTrue(sheet.exists(within: 5), "tapping the Gitmoot note card should open the sheet")
         XCTAssertTrue(app.staticTexts["Gitmoot · 3 messages"].exists(within: 5),
@@ -1877,10 +1877,10 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(chat.exists(within: 10))
         XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
 
-        let countBadge = app.staticTexts["chat-note-count"].firstMatch
-        for _ in 0..<12 where !countBadge.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
-        XCTAssertTrue(countBadge.exists(within: 5))
-        countBadge.tap()
+        let sender = app.buttons["chat-agent-sender"].matching(NSPredicate(format: "label BEGINSWITH %@", "herdrup-ci")).firstMatch
+        for _ in 0..<12 where !sender.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(sender.exists(within: 5))
+        sender.tap()
 
         let sheet = app.descendants(matching: .any)["chat-note-sheet"].firstMatch
         XCTAssertTrue(sheet.exists(within: 5))
