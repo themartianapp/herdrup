@@ -343,7 +343,12 @@ final class ChatViewTests: XCTestCase {
         openAgent("herdr-app", in: app)
         XCTAssertTrue(page.staticTexts["Added 2"].exists(within: 15), "the page should be as it was left")
         page.buttons["Add gift box"].tap()
-        XCTAssertTrue(page.staticTexts["Added 3"].exists(within: 5), "and still work")
+        if !page.staticTexts["Added 3"].exists(within: 5) {
+            // Seen once in 132 returns, for a press 0.15 s after the page was back (#1786).
+            page.buttons["Add gift box"].tap()
+            let answers = page.staticTexts["Added 3"].exists(within: 5)
+            XCTFail("the press after the return was lost; the next one \(answers ? "counts" : "is lost too")")
+        }
     }
 
     /// A Claude agent has no Chat: no switch, the terminal as before.
