@@ -327,13 +327,25 @@ final class JobTimelineTests: XCTestCase {
             names([bashStep("s1", at: 1, "Testing the relay", long), bashStep("s2", at: 2, "Testing the relay", long), report("a", at: 3, body: "built", label: "job-1", command: long)]),
             ["Testing the relay"]
         )
-        // Exact match wins over a rival; without any whole match, the only first-line match wins.
+        // Started from a script, which counts as the very command: the newest start, not an earlier plain run.
+        let script = bashStep("s2", at: 20, "Second run", "cd /work\n(bun run test) &\necho started")
+        XCTAssertEqual(names([short, script, report("a", at: 21, body: "built", label: "job-1", command: "bun run test")]), ["Second run"])
+        XCTAssertEqual(
+            names([short, report("a", at: 2, body: "built", label: "job-1", command: "bun run test"), script, report("b", at: 21, body: "built", label: "job-2", command: "bun run test")]),
+            ["Running all tests", "Second run"]
+        )
+        // The only step that fits started another job: no guess.
+        XCTAssertEqual(
+            names([short, report("a", at: 2, body: "built", label: "job-1", command: "bun run test"), report("b", at: 21, body: "built", label: "job-2", command: "bun run test")]),
+            ["Running all tests", "job-2"]
+        )
+        // Exact match wins over a rival; only the first line is the same: no guess.
         let exact = bashStep("s1", at: 1, "Running exact", long)
         XCTAssertEqual(names([exact, chat, report("a", at: 3, body: "built", label: "job-1", command: long)]), ["Running exact"])
         let firstLineOnly = bashStep("s1", at: 1, "Running deploy", "cd /work/app-release\n./deploy.sh --prod")
         XCTAssertEqual(
             names([firstLineOnly, report("a", at: 2, body: "ok", label: "job-1", command: "cd /work/app-release\\n./other.sh")]),
-            ["Running deploy"]
+            ["job-1"]
         )
         // Cache re-evaluates when an older page brings a rival, and preserves claimed steps on hit.
         let cache = JobTimelineStartCache()
