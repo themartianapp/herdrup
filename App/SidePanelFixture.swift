@@ -11,6 +11,8 @@ enum SidePanelFixture {
     case start
     case browser
     case browserComment
+    /// herdr-app's panel with a page that counts taps, beside a report.
+    case page
 
     static var current: SidePanelFixture? {
         switch UITestConfig.environment["HERDR_SIDE_PANEL_FIXTURE"]?.lowercased() {
@@ -18,6 +20,7 @@ enum SidePanelFixture {
         case "start": return .start
         case "browser": return .browser
         case "browser-comment": return .browserComment
+        case "page": return .page
         default: return nil
         }
     }
@@ -91,6 +94,11 @@ enum SidePanelFixture {
             <html><head><meta charset="utf-8"><title>Shop</title></head>
             <body style="font-family:-apple-system,sans-serif;padding:24px;background:#13162A;color:#F5F5FA;">
             <h1>December shop</h1><p>Gift boxes and winter collection.</p>
+            <p id="count">Not added yet</p>
+            <button id="add" style="font:inherit;padding:12px 20px">Add gift box</button>
+            <script>let n = 0; document.getElementById("add").onclick = () => {
+              document.getElementById("count").textContent = "Added " + ++n;
+            };</script>
             </body></html>
             """.utf8)
         default:
@@ -123,6 +131,15 @@ enum SidePanelFixture {
                 isOpen: true,
                 tabs: [.file(sample[0]), .browser],
                 selection: .tab(SidePanelTab.browser.id),
+                isFullSize: false,
+                phoneDetent: .full
+            )
+        case .page:
+            let sample = files
+            tools.panel = SidePanelState(
+                isOpen: true,
+                tabs: [.file(sample[0]), .file(sample[1])],
+                selection: .tab(SidePanelTab.file(sample[1]).id),
                 isFullSize: false,
                 phoneDetent: .full
             )
