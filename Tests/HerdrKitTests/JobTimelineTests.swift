@@ -311,6 +311,17 @@ final class JobTimelineTests: XCTestCase {
                 kind: .note(TranscriptNote(
                     source: .other, title: "Background job \(label) (\(command)) is still running.", body: "built")))
         }
+        // The very command is taken by job-1: a later, longer one that holds it names no second job.
+        let veryCommand = bashStep("s1", at: 1, "Running all tests", "bun run test")
+        let holdsIt = bashStep("s2", at: 20, "Testing the timeline only", "bun run test test/jobTimeline.test.ts")
+        XCTAssertEqual(
+            names([veryCommand, told("a", at: 2), holdsIt, told("b", at: 21, "job-2")]), ["Running all tests", "job-2"])
+        // The first line of a command that goes on in the next one is not that command.
+        for detail in ["bun run test \\\n  test/jobTimeline.test.ts", "bun run test &&\n  git push"] {
+            XCTAssertEqual(
+                names([veryCommand, bashStep("s2", at: 20, "Something longer", detail), told("a", at: 21)]),
+                ["Running all tests"], detail)
+        }
         // The same first line in another command: the whole command decides.
         let testStep = bashStep("s1", at: 1, "Testing the app", "cd /work/herdrup-desktop\nbun test --all")
         let statusStep = bashStep("s2", at: 2, "Checking the status", "cd /work/herdrup-desktop\ngit status")
