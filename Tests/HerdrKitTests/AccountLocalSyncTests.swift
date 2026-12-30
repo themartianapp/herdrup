@@ -926,6 +926,63 @@ final class AccountLocalSyncTests: XCTestCase {
         }
     }
 
+    func testMachineEditedAfterRefusedRestoreUsesLatestDeletionOnRelaunch() async throws {
+        let id = localID.uuidString.lowercased()
+        let key = SyncKey(.hosts, id)
+        for pruned in [false, true] {
+            for recreated in [false, true] {
+                useNewAccount()
+                let service = self.service!
+                let states = InMemorySyncStateStore()
+                let engine = try SyncEngine(session: makeStubSession(), store: states)
+                let store = FakeLocalStore(machines: [machine("sent")], keys: [localID])
+                accountHost(localID, authKind: "key")
+                service.write("hosts", id, body: nil)
+                _ = try await engine.sync()
+                let sent = try XCTUnwrap(AccountLocalSync.syncBody(machine("sent"), label: nil))
+                try await engine.stage(.upsert(key, .host(sent), baseRev: await engine.serverRev(key)))
+
+                // Another device restores and deletes it again before this queued restore arrives.
+                accountHost(localID, authKind: "key")
+                service.write("hosts", id, body: nil)
+                let deletion = try XCTUnwrap(service.rev("hosts", id))
+                AccountServiceStub.handler = { request in
+                    if request.method == "GET", request.path == "/v1/sync" { return .error(503, "unavailable") }
+                    return service.handle(request)
+                }
+                do {
+                    _ = try await AccountLocalSync(engine: engine, store: store).run()
+                    XCTFail("expected the pull after the conflict to fail")
+                } catch AccountError.refused(503, _, _, _, _) {}
+                let refused = try XCTUnwrap(states.loadSyncState())
+                XCTAssertEqual(refused.refusedMachines?[id], sent)
+                store.putMachine(machine("later"))
+                if pruned { service.pruneTombstones() }
+                let saved = try JSONEncoder().encode(refused)
+                let disk = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: saved))
+                let retry = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: disk), store: store)
+                AccountServiceStub.handler = { request in
+                    if recreated, request.path == "/v1/sync", request.method == "POST" {
+                        service.write("hosts", id, body: ["host": "pi.local", "username": "jerry",
+                                                          "nickname": "web", "auth_kind": "key"])
+                    }
+                    return service.handle(request)
+                }
+                let summary = try await retry.run()
+                let changes = try XCTUnwrap(lastPush().json["changes"] as? [[String: Any]])
+                XCTAssertEqual(changes.first { $0["id"] as? String == id }?["base_rev"] as? Int, pruned ? 0 : deletion)
+                let expected = recreated ? "web" : "later"
+                XCTAssertEqual(accountNickname, expected)
+                XCTAssertEqual(store.machines, [machine(expected)])
+                XCTAssertEqual(summary.conflicts, recreated ? 1 : 0)
+                AccountServiceStub.handler = { service.handle($0) }
+                let settled = try await retry.run()
+                XCTAssertNil(settled.problems)
+                XCTAssertEqual(accountNickname, expected)
+            }
+        }
+    }
+
     func testConflictNoticeSurvivesFailedSecondPush() async throws {
         let service = self.service!
         let states = InMemorySyncStateStore()
