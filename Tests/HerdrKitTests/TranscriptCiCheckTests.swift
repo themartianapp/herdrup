@@ -315,13 +315,13 @@ final class TranscriptCiCheckTests: XCTestCase {
         let card = TranscriptCiCardModel(checks, activeColdIDs: ["pr:o/r#7"])
         XCTAssertEqual(card.active.map(\.id), ["pr:o/r#1", "pr:o/r#3", "pr:o/r#6", "pr:o/r#7"])
         XCTAssertEqual(card.finished.map(\.id), ["pr:o/r#2", "pr:o/r#4", "pr:o/r#5"])
-        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 RUNNING · 1 QUEUED · 1 CHECKING · 1 UNKNOWN")
+        XCTAssertEqual(card.counts.headerSummary, "1 running · 1 queued · 1 checking · 1 unknown")
         XCTAssertEqual(card.accessibilityHeaderLabel, "CI checks, 1 running, 1 queued, 1 checking, 1 unknown")
         XCTAssertEqual(card.counts.finishedDisclosureLabel, "3 finished · 1 failed")
 
         // When pr:o/r#7 is no longer actively cold-polling (e.g. settled 404), it counts under UNKNOWN.
         let settledCard = TranscriptCiCardModel(checks)
-        XCTAssertEqual(settledCard.headerTitle, "CI CHECKS · 1 RUNNING · 1 QUEUED · 2 UNKNOWN")
+        XCTAssertEqual(settledCard.counts.headerSummary, "1 running · 1 queued · 2 unknown")
         XCTAssertEqual(settledCard.counts.checking, 0)
         XCTAssertEqual(settledCard.counts.unknown, 2)
 
@@ -330,7 +330,7 @@ final class TranscriptCiCheckTests: XCTestCase {
             TranscriptCiCheck(id: "pr:o/r#11", kind: .pullRequest, repo: "o/r", pullRequest: 11, status: .passed),
         ])
         XCTAssertTrue(allPassed.active.isEmpty)
-        XCTAssertEqual(allPassed.headerTitle, "CI CHECKS · 2 PASSED")
+        XCTAssertEqual(allPassed.counts.headerSummary, "2 passed")
         XCTAssertEqual(allPassed.counts.finishedDisclosureLabel, "2 finished")
     }
 
@@ -434,7 +434,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertTrue(card.finished.isEmpty, "failed rollup with running > 0 must not fold into finished")
         XCTAssertEqual(card.counts.finished, 0)
         XCTAssertEqual(card.counts.failing, 1)
-        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 FAILING")
+        XCTAssertEqual(card.counts.headerSummary, "1 failing")
         XCTAssertEqual(
             TranscriptCiCheckPresentation.countsSummary(for: failingInProgress),
             "1 failed · 2 pending · 1/4 passed",
@@ -487,7 +487,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(card.counts.finished, 0, "unconfirmed unknown check must not increment finished count")
         XCTAssertEqual(card.counts.checking, 0)
         XCTAssertEqual(card.counts.unknown, 1)
-        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(card.counts.headerSummary, "1 unknown")
     }
 
     func testQueuedRollupUsesQueuedWordingInsteadOfPending() {
@@ -536,7 +536,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(card.counts.running, 0)
         XCTAssertEqual(card.counts.failing, 0)
         XCTAssertEqual(card.counts.finished, 0)
-        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(card.counts.headerSummary, "1 unknown")
 
         XCTAssertEqual(
             TranscriptCiCheckPresentation.rowSubtitle(for: stale),
@@ -767,7 +767,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(TranscriptCiCheckPresentation.rowSpokenLabel(for: cold, isActivelyChecking: true),
                        "PR #401 · r, Cold PR, Checking…")
         let activeCard = TranscriptCiCardModel([cold], activeColdIDs: [cold.id])
-        XCTAssertEqual(activeCard.headerTitle, "CI CHECKS · 1 CHECKING")
+        XCTAssertEqual(activeCard.counts.headerSummary, "1 checking")
         XCTAssertEqual(activeCard.counts.checking, 1)
         XCTAssertEqual(activeCard.counts.unknown, 0)
         XCTAssertTrue(activeCard.isActivelyChecking(cold))
@@ -796,7 +796,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(fetchedLive.summaryText, "Status unknown")
         XCTAssertEqual(fetchedLive.jobsHeader, "LAST-KNOWN CHECKS · 0")
         XCTAssertEqual(fetchedLive.emptyJobsMessage, "No individual checks reported yet.")
-        XCTAssertEqual(TranscriptCiCardModel([fetchedUnknown], activeColdIDs: [fetchedUnknown.id]).headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(TranscriptCiCardModel([fetchedUnknown], activeColdIDs: [fetchedUnknown.id]).counts.headerSummary, "1 unknown")
 
         // Rate-limited cold check with 0 jobs is paused, not actively checking, and never shows waiting copy.
         let rateLimitedCold = TranscriptCiCheck(
@@ -847,7 +847,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(TranscriptCiCheckPresentation.finishedOutcome(for: settled404), "status unknown")
         XCTAssertEqual(TranscriptCiCheckPresentation.sheetStatusSummary(for: live(settled404)), "Status unknown")
         XCTAssertEqual(TranscriptCiCheckPresentation.sheetJobsHeader(for: live(settled404), rowCount: 0), "LAST-KNOWN CHECKS · 0")
-        XCTAssertEqual(TranscriptCiCardModel([settled404]).headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(TranscriptCiCardModel([settled404]).counts.headerSummary, "1 unknown")
     }
 
     func testSettled404TransitionsFromCheckingToStatusUnknownAfterFastPollsExhaust() {
@@ -871,7 +871,7 @@ final class TranscriptCiCheckTests: XCTestCase {
             let activeIDs = schedule.checkingIDs(for: [settled404])
             XCTAssertEqual(activeIDs, [settled404.id], "attempt \(attempt) should still be actively checking")
             XCTAssertEqual(settled404.displayState(activeColdIDs: activeIDs).rowLabel, "Checking…")
-            XCTAssertEqual(TranscriptCiCardModel([settled404], activeColdIDs: activeIDs).headerTitle, "CI CHECKS · 1 CHECKING")
+            XCTAssertEqual(TranscriptCiCardModel([settled404], activeColdIDs: activeIDs).counts.headerSummary, "1 checking")
             let liveBefore = TranscriptCiCheckPresentation.resolveLiveCheck(
                 id: settled404.id, in: [settled404], lastKnown: settled404, activeColdIDs: activeIDs
             )
@@ -894,7 +894,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(settled404.displayState(activeColdIDs: exhaustedIDs).kind, .unknown)
         XCTAssertEqual(settled404.displayState(activeColdIDs: exhaustedIDs).rowLabel, "status unknown")
         XCTAssertEqual(settled404.displayState(activeColdIDs: exhaustedIDs).sheetHeadline, "Status unknown")
-        XCTAssertEqual(TranscriptCiCardModel([settled404], activeColdIDs: exhaustedIDs).headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(TranscriptCiCardModel([settled404], activeColdIDs: exhaustedIDs).counts.headerSummary, "1 unknown")
         XCTAssertEqual(TranscriptCiCheckPresentation.rowSpokenLabel(for: settled404, isActivelyChecking: false),
                        "PR #404 · r, Private PR, status unknown")
         let liveAfter = TranscriptCiCheckPresentation.resolveLiveCheck(
@@ -918,7 +918,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(schedule.attempts(for: settled404.id), 0)
         XCTAssertTrue(schedule.isActivelyChecking(settled404))
         let initialCard = TranscriptCiCardModel([settled404], activeColdIDs: schedule.checkingIDs(for: [settled404]))
-        XCTAssertEqual(initialCard.headerTitle, "CI CHECKS · 1 CHECKING")
+        XCTAssertEqual(initialCard.counts.headerSummary, "1 checking")
         XCTAssertEqual(initialCard.accessibilityHeaderLabel, "CI checks, 1 checking")
 
         // 3 subsequent live refreshes driven by working/SSE cadence (no .fastCold decision needed).
@@ -934,7 +934,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertEqual(settled404.displayState(activeColdIDs: activeIDs).rowLabel, "status unknown")
         XCTAssertEqual(settled404.displayState(activeColdIDs: activeIDs).sheetHeadline, "Status unknown")
         let card = TranscriptCiCardModel([settled404], activeColdIDs: activeIDs)
-        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(card.counts.headerSummary, "1 unknown")
         XCTAssertEqual(card.accessibilityHeaderLabel, "CI checks, 1 unknown")
         XCTAssertEqual(card.counts.checking, 0)
         XCTAssertEqual(card.counts.unknown, 1)
@@ -1029,7 +1029,7 @@ final class TranscriptCiCheckTests: XCTestCase {
         XCTAssertTrue(activeColdIDs.isEmpty)
 
         let settledCard = TranscriptCiCardModel(store.ciChecks, activeColdIDs: activeColdIDs)
-        XCTAssertEqual(settledCard.headerTitle, "CI CHECKS · 1 UNKNOWN")
+        XCTAssertEqual(settledCard.counts.headerSummary, "1 unknown")
         XCTAssertEqual(settledCard.accessibilityHeaderLabel, "CI checks, 1 unknown")
         XCTAssertEqual(settledCard.counts.checking, 0)
         XCTAssertEqual(settledCard.counts.unknown, 1)
@@ -1084,7 +1084,7 @@ final class TranscriptCiCheckTests: XCTestCase {
                        .fastCold(delayMs: TranscriptCiColdPollSchedule.fastIntervalMs, coldIDs: [freshCold.id]))
 
         let card = TranscriptCiCardModel([settled404, freshCold], activeColdIDs: activeIDs)
-        XCTAssertEqual(card.headerTitle, "CI CHECKS · 1 CHECKING · 1 UNKNOWN")
+        XCTAssertEqual(card.counts.headerSummary, "1 checking · 1 unknown")
         XCTAssertFalse(card.isActivelyChecking(settled404))
         XCTAssertTrue(card.isActivelyChecking(freshCold))
         XCTAssertEqual(card.displayState(for: settled404).rowLabel, "status unknown")
@@ -1291,7 +1291,7 @@ final class TranscriptCiCheckTests: XCTestCase {
             XCTAssertTrue(card.finished.allSatisfy(\.isFinished))
             XCTAssertTrue(card.finished.allSatisfy { $0.running == 0 && $0.status != .unknown },
                           "finished section must contain only confirmed terminal targets with 0 pending jobs")
-            XCTAssertTrue(card.headerTitle.hasPrefix("CI CHECKS · "))
+            XCTAssertFalse(card.counts.headerSummary.isEmpty)
 
             let nowMs: UInt64 = 1_750_000_000_000
             for check in checks {

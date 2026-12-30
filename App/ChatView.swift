@@ -1198,6 +1198,7 @@ private enum ChatRow: Identifiable, Equatable {
         case .agentGroup(let group): return group.rows.flatMap(\.rowIDs).map { "item:" + $0 }
         case .agentQuiet(let group): return group.rowIDs.map { "item:" + $0 }
         case .item(.job(let job)): return job.joinedIDs.map { "item:" + $0 }
+        case .item(.team(let team)): return team.joinedIDs.map { "item:" + $0 }
         default: return []
         }
     }
@@ -1253,7 +1254,7 @@ private enum ChatRow: Identifiable, Equatable {
             switch row {
             case .item(.job(let job)): return .job(job)
             case .item(.work(let work)): return .work(work)
-            case .item(.note), .item(.plan): return .passing
+            case .item(.note), .item(.plan), .item(.team): return .passing
             default: return .other
             }
         }
@@ -1328,6 +1329,7 @@ private enum ChatRow: Identifiable, Equatable {
                 return TranscriptTokens.summaryLabel(text: text, tokensBefore: tokensBefore, tokensAfter: tokensAfter)
             case .note(_, _, let note): return note.title + "\n" + note.body
             case .job(let job): return job.searchText
+            case .team(let team): return team.searchText
             case .plan(_, let items):
                 return items.map { [$0.phase, $0.text].compactMap { $0 }.joined(separator: "\n") }.joined(separator: "\n")
             case .ask(_, let ask, _):
@@ -2015,6 +2017,8 @@ struct ChatView: View {
                       !job.isFoldOpen(in: expanded),
                       job.foldedContainsMatch(query: key.query) {
                 job.setFoldOpen(true, in: &expanded)
+            } else if case .item(.team(let team)) = model.rows[position] {
+                team.openMatches(query: key.query, in: &expanded)
             }
         }
         guard moved || step || reveal || widened else { return }
@@ -2805,7 +2809,13 @@ struct ChatView: View {
             }
         } else if case .item(.job(let job)) = row {
             keys.formUnion(job.openFoldKeys(in: expanded))
+        } else if case .item(.team(let team)) = row {
+            keys.formUnion(team.openKeys(in: expanded))
         }
+        let helperStates: [String: TranscriptSubagentStatus] = {
+            guard case .item(.team(let team)) = row else { return [:] }
+            return team.states(model.subagents)
+        }()
         for id in rowAgentMessageIDs where !id.isEmpty {
             let msgKey = "msg:\(id)"
             if expanded.contains(msgKey) { keys.insert(msgKey) }
@@ -2840,7 +2850,7 @@ struct ChatView: View {
             gitmootMessages: rowGitmootMessages,
             gitmootLoading: rowGitmootLoading,
             gitmootErrors: rowGitmootErrors,
-            expanded: keys, recorded: recorded,
+            expanded: keys, helperStates: helperStates, ownHelpers: model.subagent == nil, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
             problem: askID != nil && model.answerProblem?.askID == askID ? model.answerProblem : nil,
             answersRefused: model.answersRefused,
@@ -2907,6 +2917,13 @@ struct ChatView: View {
                 holdChatForBubbleResize(opening: opening, settle: true)
                 withAnimation(ChatBubbleMotion.height(opening: opening, reduceMotion: reduceMotion)) {
                     job.toggleFold(in: &expanded)
+                }
+            },
+            toggleHelper: { helper in
+                let opening = !helper.isOpen(in: expanded)
+                holdChatForBubbleResize(opening: opening, settle: true)
+                withAnimation(ChatBubbleMotion.height(opening: opening, reduceMotion: reduceMotion)) {
+                    helper.setOpen(opening, in: &expanded)
                 }
             },
             readingTop: topInset,
@@ -3553,96 +3570,17 @@ struct ChatView: View {
         #endif
     }
 
-    /// Collapsed (the default for the session) the card shows the work at hand: at most three
-    /// rows from `TranscriptPlanWindow`, then "+N more"; a finished plan shows only its header.
-    private func planCard(_ items: [TranscriptPlanItem]) -> some View {
-        let done = items.filter(\.done).count
-        let allDone = done == items.count
-        let fraction = items.isEmpty ? 0.0 : Double(done) / Double(items.count)
-        let percent = Int((fraction * 100).rounded())
-        let open = expanded.contains("plan")
-        let shown = open ? Array(items.indices) : TranscriptPlanWindow.visible(items)
-        let hidden = items.count - shown.count
-        return VStack(alignment: .leading, spacing: 8) {
-            Button(action: togglePlan) {
-                HStack(spacing: 6) {
-                    ChatRowView.chevron(open: open, color: Palette.textFaint)
-                    Text("TODO · \(done) OF \(items.count)")
-                        .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
-                        .monospacedDigit()
-                        .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
-                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: done)
-                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: items.count)
-                    Spacer(minLength: 8)
-                    if !open, allDone {
-                        Text("✓ All done").font(Typography.app(12 * textScale, .semibold)).foregroundStyle(ChatStyle.ok)
-                            .transition(AppMotion.badgeTransition(reduceMotion: reduceMotion))
-                    } else {
-                        Text("\(percent)%")
-                            .font(Typography.machine(10.5 * textScale, .semibold))
-                            .monospacedDigit()
-                            .contentTransition(AppMotion.numericText(reduceMotion: reduceMotion))
-                            .foregroundStyle(Palette.textFaint)
-                            .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: percent)
-                    }
-                }
-                .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: allDone)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("To-do, \(done) of \(items.count) done")
-            .accessibilityValue(!open && allDone ? "All done" : "")
-            .accessibilityHint(open ? "Shows fewer items" : "Shows all items")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityIdentifier("chat-plan-toggle")
-            ProgressBar(label: "To-do progress", fraction: fraction)
-                .accessibilityHidden(true)
-            ForEach(Array(shown.enumerated()), id: \.element) { position, index in
-                let item = items[index]
-                if let phase = item.phase, position == 0 || items[shown[position - 1]].phase != phase {
-                    Text(phase).font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textDim)
-                        .padding(.top, position == 0 ? 0 : 4)
-                }
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: item.done ? "checkmark" :
-                            item.status == .inProgress ? "arrow.right.circle.fill" :
-                            item.status == .blocked ? "pause.circle" : "circle")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(item.done ? ChatStyle.ok :
-                            item.status == .inProgress ? Palette.working : Palette.textDim)
-                        .contentTransition(AppMotion.symbolReplaceDownUp(reduceMotion: reduceMotion))
-                        .guardedSymbolBounce(value: item.done, reduceMotion: reduceMotion)
-                        .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: item.done)
-                        .frame(width: 15).padding(.top, 3)
-                    Text(item.text).font(Typography.app(14 * textScale, item.status == .inProgress ? .semibold : .regular))
-                        .strikethrough(item.done, color: Palette.textFaint.opacity(0.6))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .foregroundStyle(item.done ? Palette.textFaint : Palette.textDim)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(item.done ? "Done" : item.status == .inProgress ? "In progress" :
-                                    item.status == .blocked ? "Blocked" : item.status == .pending ? "Pending" : "Not completed")
-            }
-            if hidden > 0, !allDone {
-                Button(action: togglePlan) {
-                    Text("+\(hidden) more").font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
-                        .padding(.leading, 23)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Shows all items")
-                .accessibilityIdentifier("chat-plan-more")
-            }
+    /// A board card's heading: what it is, then what it says in short.
+    private func boardHeading(_ name: String, _ summary: String, open: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
+            ChatFoldChevron(open: open).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+            Text(name).font(Typography.app(14 * textScale, .semibold)).foregroundStyle(Palette.text)
+            Text(summary).font(Typography.app(14 * textScale)).foregroundStyle(Palette.textDim)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-plan")
+        .contentShape(Rectangle())
     }
 
     private func toggle(_ key: String) {
@@ -3706,10 +3644,6 @@ struct ChatView: View {
         if atBottom != bottom { atBottom = bottom }
     }
 
-    private func togglePlan() {
-        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) { toggle("plan") }
-    }
-
     /// omp's `task` subagents, like the terminal's Subagents box: each running one with what
     /// it does now and for how long, the finished ones folded into one line. An owner's row
     /// with a transcript opens that conversation read-only; a guest's rows do not open.
@@ -3721,18 +3655,11 @@ struct ChatView: View {
         let summary = running.isEmpty ? "\(finished.count) finished" : "\(running.count) running"
         return VStack(alignment: .leading, spacing: 8) {
             Button { toggleCard("subagents-closed") } label: {
-                HStack(spacing: 6) {
-                    ChatRowView.chevron(open: open, color: Palette.textFaint)
-                    Text("SUBAGENTS · \(summary.uppercased())")
-                        .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
-                    Spacer(minLength: 8)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                boardHeading("Helpers", summary, open: open)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Subagents, \(summary)")
-            .accessibilityHint(open ? "Hides the subagents" : "Shows the subagents")
+            .accessibilityLabel("Helpers, \(summary)")
+            .accessibilityHint(open ? "Hides the helpers" : "Shows the helpers")
             .accessibilityIdentifier("chat-subagents-toggle")
             if open {
                 ForEach(running) { subagentRow($0) }
@@ -3748,7 +3675,7 @@ struct ChatView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(finished.count) finished")
-                    .accessibilityHint(showsFinished ? "Hides the finished subagents" : "Shows the finished subagents")
+                    .accessibilityHint(showsFinished ? "Hides the finished helpers" : "Shows the finished helpers")
                     .accessibilityIdentifier("chat-subagents-finished")
                     if showsFinished {
                         ForEach(finished) { subagentRow($0) }
@@ -3789,17 +3716,10 @@ struct ChatView: View {
                tally.unconfirmed > 0 ? "\(tally.unconfirmed) pending" : nil].compactMap { $0 }
         return VStack(alignment: .leading, spacing: 8) {
             Button { toggleCard("reviews-closed") } label: {
-                HStack(spacing: 6) {
-                    ChatRowView.chevron(open: open, color: Palette.textFaint)
-                    Text("GITMOOT REVIEW · \(counts.joined(separator: " · ").uppercased())")
-                        .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2).foregroundStyle(Palette.textFaint)
-                    Spacer(minLength: 8)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                boardHeading("Reviews", counts.joined(separator: " · "), open: open)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Gitmoot review, \(counts.joined(separator: ", "))")
+            .accessibilityLabel("Reviews, \(counts.joined(separator: ", "))")
             .accessibilityHint(open ? "Hides the reviews" : "Shows the reviews")
             .accessibilityIdentifier("chat-gitmoot-reviews-toggle")
             if open {
@@ -3850,17 +3770,7 @@ struct ChatView: View {
         let showsFinished = expanded.contains("ci-checks-finished")
         return VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
             Button { toggleCard("ci-checks-closed") } label: {
-                HStack(spacing: DesignTokens.Space.stackSmall) {
-                    ChatRowView.chevron(open: open, color: Palette.textFaint)
-                    Text(card.headerTitle)
-                        .font(Typography.machine(DesignTokens.Text.MicroLabel.size * textScale,
-                                                 DesignTokens.Text.MicroLabel.weight))
-                        .tracking(DesignTokens.Text.MicroLabel.tracking)
-                        .foregroundStyle(Palette.textFaint)
-                    Spacer(minLength: DesignTokens.Space.stackMedium)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                boardHeading("Checks", card.counts.headerSummary, open: open)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(card.accessibilityHeaderLabel)
@@ -3956,7 +3866,11 @@ struct ChatView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
                 if hasPlan {
-                    planCard(model.currentPlan)
+                    ChatPlanTopicsView(items: model.currentPlan, expanded: expanded) { key, open in
+                        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                            PlanTopics.setOpen(open, key, in: &expanded)
+                        }
+                    }
                         .modifier(ChatBoardCardEntrance(fromBottom: planFromBottom))
                 }
                 if hasReviews {
@@ -4942,6 +4856,7 @@ private struct ChatRowActions {
     let toggleQuiet: (AgentQuietRow) -> Void
     let toggleAgentGroup: (AgentGroupRow) -> Void
     let toggleJobFold: (JobTimelineRow) -> Void
+    let toggleHelper: (HelperTeamMember) -> Void
     /// The chat's own y under its floating header, where the text being read begins.
     let readingTop: CGFloat
     /// Something joined an open group above the text being read and moved it by this much.
@@ -4999,6 +4914,9 @@ private struct ChatRowView: View, Equatable {
     let gitmootErrors: [String: String]
     /// This row's open thought, step list, step details, quiet fold and unfolded message keys.
     let expanded: Set<String>
+    /// On a helpers' card: how each helper is doing, by name, and whether they are this agent's own.
+    let helperStates: [String: TranscriptSubagentStatus]
+    let ownHelpers: Bool
     /// The prompt is one this device sent ("In transcript").
     let recorded: Bool
     /// The question's answer is on its way, or was refused.
@@ -5049,6 +4967,8 @@ private struct ChatRowView: View, Equatable {
             && lhs.gitmootLoading == rhs.gitmootLoading
             && lhs.gitmootErrors == rhs.gitmootErrors
             && lhs.expanded == rhs.expanded
+            && lhs.helperStates == rhs.helperStates
+            && lhs.ownHelpers == rhs.ownHelpers
             && lhs.recorded == rhs.recorded
             && lhs.answering == rhs.answering
             && lhs.problem == rhs.problem
@@ -5157,6 +5077,9 @@ private struct ChatRowView: View, Equatable {
                 onToggleFold: { actions.toggleJobFold(job) },
                 onOpenReport: { note, tsMs, title in actions.openJobNote(note, tsMs, title) }
             )
+        case .team(let team):
+            ChatHelperTeamView(team: team, states: helperStates, ownHelpers: ownHelpers, expanded: expanded,
+                               onToggle: actions.toggleHelper) { messageMenu($0, markdown: true, offersMarkdown: true) }
         case .plan:
             EmptyView() // The current snapshot stays visible once at the conversation's end.
         case .ask(let id, let ask, let pending):
@@ -5618,8 +5541,8 @@ private struct ChatRowView: View, Equatable {
 
     @ViewBuilder
     private func noteCard(_ note: TranscriptNote, tsMs: UInt64) -> some View {
-        if note.source == .asyncResult {
-            jobLine(note, tsMs: tsMs)
+        if note.source == .asyncResult || note.source == .other {
+            quietLine(note, tsMs: tsMs)
         } else {
             Button { actions.openNote(note, tsMs) } label: {
                 HStack(spacing: 10) {
@@ -5649,31 +5572,27 @@ private struct ChatRowView: View, Equatable {
         }
     }
 
-    /// A finished background job: one quiet neutral line; a press opens its command and output.
-    private func jobLine(_ note: TranscriptNote, tsMs: UInt64) -> some View {
-        let words = AgentMessages.jobWords(for: note)
+    /// A finished background job, or a notice only the agent needed: one quiet neutral line; a press
+    /// opens its text.
+    private func quietLine(_ note: TranscriptNote, tsMs: UInt64) -> some View {
+        let job = note.source == .asyncResult ? AgentMessages.jobWords(for: note) : nil
+        let text = job?.text ?? HelperTeam.noticeWords(note)
+        let icon: String
+        switch job?.state {
+        case .finished: icon = "checkmark"
+        case .failed: icon = "xmark"
+        case .ended: icon = "minus"
+        case nil: icon = "info.circle"
+        }
         let time = ChatNoteStyle.shortTime(tsMs)
-        let spoken = time.map { "\(words.text), \($0)" } ?? words.text
+        let spoken = time.map { "\(text), \($0)" } ?? text
         return Button { actions.openNote(note, tsMs) } label: {
             HStack(spacing: DesignTokens.Space.stackSmall) {
-                switch words.state {
-                case .finished:
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.textDim)
-                        .accessibilityHidden(true)
-                case .failed:
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.textDim)
-                        .accessibilityHidden(true)
-                case .ended:
-                    Image(systemName: "minus")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.textDim)
-                        .accessibilityHidden(true)
-                }
-                Text(words.text)
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.textDim)
+                    .accessibilityHidden(true)
+                Text(text)
                     .font(Typography.app(14 * textScale))
                     .foregroundStyle(Palette.textDim)
                     .lineLimit(1)
@@ -5698,8 +5617,8 @@ private struct ChatRowView: View, Equatable {
         // The press keeps its 44 points; the line itself stands as close as the ones around it.
         .padding(.vertical, -6)
         .accessibilityLabel(spoken)
-        .accessibilityHint("Opens the background job output")
-        .accessibilityIdentifier("chat-job")
+        .accessibilityHint(job == nil ? "Opens the full message" : "Opens the background job output")
+        .accessibilityIdentifier(job == nil ? "chat-note" : "chat-job")
     }
 
     // MARK: - Agent message bubbles (design A1)
@@ -6596,7 +6515,8 @@ private struct ChatNoteSheet: View {
                 GitmootNoteSheetBody(note: note, tsMs: tsMs, client: client, viewer: viewer)
             } else {
                 let isJob = note.source == .asyncResult || jobTitle != nil
-                let heading = jobTitle ?? (note.source == .asyncResult ? AgentMessages.jobWords(for: note).text : ChatNoteStyle.title(note))
+                let heading = jobTitle ?? (note.source == .asyncResult ? AgentMessages.jobWords(for: note).text
+                    : note.source == .other ? HelperTeam.noticeWords(note) : ChatNoteStyle.title(note))
                 let kicker: String = {
                     guard jobTitle != nil, note.source != .asyncResult else {
                         return ChatNoteStyle.kicker(note, tsMs: tsMs)

@@ -543,6 +543,26 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(poll(5, every: 0.2) { earlier.label.hasSuffix("collapsed") }, "the messages close")
         XCTAssertTrue(answer.gone(within: 5))
 
+        // What the agent's helpers wrote is one card: a line for each, opened by a press.
+        let helpers = app.buttons.matching(identifier: "chat-helper")
+        let review = helpers.element(boundBy: 1)
+        XCTAssertTrue(review.exists(within: 5), app.debugDescription)
+        for _ in 0..<8 where !review.isHittableOnScreen { chat.swipeUp(velocity: .slow) }
+        XCTAssertEqual(helpers.count, 2, "one line for each helper: \(app.debugDescription)")
+        XCTAssertTrue(helpers.element(boundBy: 0).label.hasPrefix("MermaidRender, finished"), helpers.element(boundBy: 0).label)
+        XCTAssertTrue(review.label.hasPrefix("AppHeadReview, still working"), review.label)
+        XCTAssertTrue(review.label.contains("The search is fine too."), "the last it said: \(review.label)")
+        attach(app, "chat-board-helpers")
+        review.tap()
+        let said = app.descendants(matching: .any).matching(identifier: "chat-helper-message")
+        XCTAssertTrue(poll(5, every: 0.2) { said.count == 2 }, "a press shows all it wrote: \(app.debugDescription)")
+        attach(app, "chat-board-helper-open")
+        for _ in 0..<8 where !review.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        review.tap()
+        XCTAssertTrue(poll(5, every: 0.2) { said.count == 0 }, "the messages close")
+        XCTAssertTrue(app.buttons.matching(identifier: "chat-note")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Code check finished'")).firstMatch.exists)
+
         let status = app.buttons["chat-status-line"]
         XCTAssertTrue(status.waitForHittable(timeout: 5), app.debugDescription)
         status.tap()
