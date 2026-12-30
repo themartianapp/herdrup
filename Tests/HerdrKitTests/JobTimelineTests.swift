@@ -286,17 +286,24 @@ final class JobTimelineTests: XCTestCase {
                 kind: .step(TranscriptStep(tool: "bash", intent: intent, status: .ok, detail: detail))
             )
         }
+        // A note with all of the command in its title; `report` has it cut.
+        func told(_ id: String, at minutes: UInt64, _ label: String = "job-1", _ command: String = "bun run test") -> TranscriptEntry {
+            TranscriptEntry(
+                id: id, tsMs: minutes * minMs,
+                kind: .note(TranscriptNote(
+                    source: .other, title: "Background job \(label) (\(command)) is still running.", body: "built")))
+        }
         // The same first line in another command: the whole command decides.
         let testStep = bashStep("s1", at: 1, "Testing the app", "cd /work/herdrup-desktop\nbun test --all")
         let statusStep = bashStep("s2", at: 2, "Checking the status", "cd /work/herdrup-desktop\ngit status")
         XCTAssertEqual(
-            names([testStep, statusStep, report("a", at: 3, body: "built", label: "job-1", command: "cd /work/herdrup-desktop\\nbun test --all")]),
+            names([testStep, statusStep, told("a", at: 3, "job-1", "cd /work/herdrup-desktop\\nbun test --all")]),
             ["Testing the app"]
         )
         // bash prints a command again with its own line breaks and spaces.
         let loop = bashStep("s1", at: 1, "Counting to three", "for i in 1 2 3; do sleep 2; echo \"MARK $i\"; done")
         XCTAssertEqual(
-            names([loop, report("a", at: 2, body: "MARK 1", label: "job-1", command: "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone")]),
+            names([loop, told("a", at: 2, "job-1", "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone")]),
             ["Counting to three"]
         )
         // Two commands that begin alike, and the title is cut before they differ: no guess.
@@ -307,10 +314,10 @@ final class JobTimelineTests: XCTestCase {
         // The very command beats a later, longer one that holds it.
         let short = bashStep("s1", at: 1, "Running all tests", "bun run test")
         let longer = bashStep("s2", at: 20, "Testing the timeline only", "bun run test test/jobTimeline.test.ts")
-        XCTAssertEqual(names([short, longer, report("a", at: 21, body: "built", label: "job-1", command: "bun run test")]), ["Running all tests"])
+        XCTAssertEqual(names([short, longer, told("a", at: 21, "job-1", "bun run test")]), ["Running all tests"])
         // The very command twice, for two different things: no guess.
         let again = bashStep("s2", at: 2, "Testing once more", "bun run test")
-        XCTAssertEqual(names([short, again, report("a", at: 3, body: "built", label: "job-1", command: "bun run test")]), ["job-1"])
+        XCTAssertEqual(names([short, again, told("a", at: 3, "job-1", "bun run test")]), ["job-1"])
         // Started again long after: the newest start, and each job keeps the step that started it.
         let later = bashStep("s3", at: 20, "Testing the relay again", "\(long) --filter Relay2")
         XCTAssertEqual(
@@ -323,9 +330,6 @@ final class JobTimelineTests: XCTestCase {
             ["Testing the relay", "job-2"]
         )
         // A job keeps the step that started it while it runs, whatever starts later with the same command.
-        func told(_ id: String, at minutes: UInt64, _ label: String, _ command: String = "bun run test") -> TranscriptEntry {
-            report(id, at: minutes, body: "built", label: label, command: command)
-        }
         XCTAssertEqual(
             names([
                 bashStep("s1", at: 1, "First run", "bun run test"), told("a", at: 2, "job-1"), reply("r", at: 3),
@@ -337,14 +341,28 @@ final class JobTimelineTests: XCTestCase {
         let foreground = bashStep("s2", at: 20, "Committing", "cd /work\nbun run test\ngit commit -m done")
         XCTAssertEqual(names([short, foreground, told("a", at: 21, "job-1")]), ["Running all tests"])
         // A title that is not cut: a longer command that begins the same is another one.
-        func uncut(_ id: String, at minutes: UInt64) -> TranscriptEntry {
-            TranscriptEntry(
-                id: id, tsMs: minutes * minMs,
-                kind: .note(TranscriptNote(source: .other, title: "Background job job-1 (bun run test)", body: "built")))
+        XCTAssertEqual(names([longer, told("a", at: 21)]), ["job-1"])
+        // It started the job if it sent the command to the background, however that is written.
+        for script in ["cd /work; bun run test &", "(\ncd /work\nbun run test\n) &\necho started", "bun run test & disown", "cd /work && (bun run test\n) &"] {
+            XCTAssertEqual(names([short, bashStep("s2", at: 20, "Second run", script), told("a", at: 21)]), ["Second run"], script)
         }
-        XCTAssertEqual(names([longer, uncut("a", at: 21)]), ["job-1"])
-        let piped = bashStep("s1", at: 1, "Testing into a file", "cd /work && bun run test | tail -5")
-        XCTAssertEqual(names([piped, uncut("a", at: 2)]), ["Testing into a file"])
+        // Run in the foreground or only mentioned, it did not: not even when no other step is there.
+        for script in ["cd /work\nbun run test &&\ngit commit -m done", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'"] {
+            let other = bashStep("s2", at: 20, "Something else", script)
+            XCTAssertEqual(names([short, other, told("a", at: 21)]), ["Running all tests"], script)
+            XCTAssertEqual(names([other, told("a", at: 21)]), ["job-1"], script)
+        }
+        // A job that said it has ended is over: the next with its label has its own step.
+        let over = TranscriptEntry(
+            id: "z", tsMs: 3 * minMs,
+            kind: .note(TranscriptNote(source: .other, title: "Background job job-1 (bun run test) has since ended", body: "done")))
+        XCTAssertEqual(
+            names([
+                bashStep("s1", at: 1, "First run", "bun run test"), told("a", at: 2), over, reply("r", at: 4),
+                bashStep("s2", at: 20, "Second run", "bun run test"), told("b", at: 21),
+            ]),
+            ["First run", "Second run"]
+        )
         // One step that starts two jobs names the first; the second does not take an older step.
         let old = bashStep("s1", at: 1, "Trying loop b", "bun run loop-b")
         let two = bashStep("s2", at: 60, "Starting both loops", "(bun run loop-a) &\n(bun run loop-b) &")
@@ -359,22 +377,22 @@ final class JobTimelineTests: XCTestCase {
         )
         // Started from a script, which counts as the very command: the newest start, not an earlier plain run.
         let script = bashStep("s2", at: 20, "Second run", "cd /work\n(bun run test) &\necho started")
-        XCTAssertEqual(names([short, script, report("a", at: 21, body: "built", label: "job-1", command: "bun run test")]), ["Second run"])
+        XCTAssertEqual(names([short, script, told("a", at: 21, "job-1", "bun run test")]), ["Second run"])
         XCTAssertEqual(
-            names([short, report("a", at: 2, body: "built", label: "job-1", command: "bun run test"), script, report("b", at: 21, body: "built", label: "job-2", command: "bun run test")]),
+            names([short, told("a", at: 2, "job-1", "bun run test"), script, told("b", at: 21, "job-2", "bun run test")]),
             ["Running all tests", "Second run"]
         )
         // The only step that fits started another job: no guess.
         XCTAssertEqual(
-            names([short, report("a", at: 2, body: "built", label: "job-1", command: "bun run test"), report("b", at: 21, body: "built", label: "job-2", command: "bun run test")]),
+            names([short, told("a", at: 2, "job-1", "bun run test"), told("b", at: 21, "job-2", "bun run test")]),
             ["Running all tests", "job-2"]
         )
         // Exact match wins over a rival; only the first line is the same: no guess.
         let exact = bashStep("s1", at: 1, "Running exact", long)
-        XCTAssertEqual(names([exact, chat, report("a", at: 3, body: "built", label: "job-1", command: long)]), ["Running exact"])
+        XCTAssertEqual(names([exact, chat, told("a", at: 3, "job-1", long)]), ["Running exact"])
         let firstLineOnly = bashStep("s1", at: 1, "Running deploy", "cd /work/app-release\n./deploy.sh --prod")
         XCTAssertEqual(
-            names([firstLineOnly, report("a", at: 2, body: "ok", label: "job-1", command: "cd /work/app-release\\n./other.sh")]),
+            names([firstLineOnly, told("a", at: 2, "job-1", "cd /work/app-release\\n./other.sh")]),
             ["job-1"]
         )
         // Cache re-evaluates when an older page brings a rival, and preserves claimed steps on hit.
