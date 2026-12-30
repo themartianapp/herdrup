@@ -50,9 +50,6 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         self.running = running
     }
 
-    /// Records that this timeline's folded middle reports are open, by the report it began with
-    /// then. An older page can bring earlier ones, so any report's key counts as open.
-    public var foldKey: String { Self.foldKey(id) }
     private static func foldKey(_ report: String) -> String { "job-fold:\(report)" }
 
     /// The keys in `expanded` that hold this timeline's fold open.
@@ -75,7 +72,8 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
     /// Sets whether the folded middle reports of this timeline are expanded in `expanded`.
     public func setFoldOpen(_ open: Bool, in expanded: inout Set<String>) {
         if open {
-            expanded.insert(foldKey)
+            // By every report: an older page can bring earlier ones, a reload can drop the first.
+            for report in reports { expanded.insert(Self.foldKey(report.id)) }
         } else {
             expanded.subtract(openFoldKeys(in: expanded))
         }
@@ -404,6 +402,9 @@ public enum JobTimeline {
             }
         }
 
+        // The very command beats a longer one that holds it.
+        let exact = wholes.filter { trimParensAndAmp($0.bareDetail) == whole }
+        if !exact.isEmpty { wholes = exact }
         let free = wholes.filter { (claimed[$0.id] ?? label) == label }
         if !free.isEmpty { wholes = free }
 
@@ -413,11 +414,7 @@ public enum JobTimeline {
                 candidate.intent != newest.intent
                     && (newest.tsMs <= candidate.tsMs || newest.tsMs - candidate.tsMs < rivalMs)
             }
-            if rival {
-                chosen = wholes.first { trimParensAndAmp($0.bareDetail) == whole }
-            } else {
-                chosen = newest
-            }
+            chosen = rival ? nil : newest
         } else {
             chosen = lines.count == 1 ? lines[0] : nil
         }

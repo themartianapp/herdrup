@@ -44,9 +44,13 @@ enum DJIBackgroundDictation {
     }
 
     /// Clears the notification once HerdrUp is active: it is stale the moment the app is in front.
+    /// Off the main thread: removing a pending request waits for the system's answer, and the
+    /// whole app stood still for minutes while a freshly started system took its time.
     static func removeDelivered() {
-        let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: [VoiceDictationNotification.identifier])
-        center.removePendingNotificationRequests(withIdentifiers: [VoiceDictationNotification.identifier])
+        DispatchQueue.global(qos: .utility).async {
+            let center = UNUserNotificationCenter.current()
+            center.removeDeliveredNotifications(withIdentifiers: [VoiceDictationNotification.identifier])
+            center.removePendingNotificationRequests(withIdentifiers: [VoiceDictationNotification.identifier])
+        }
     }
 }

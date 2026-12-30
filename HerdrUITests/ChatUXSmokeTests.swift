@@ -357,6 +357,19 @@ final class ChatUXSmokeTests: XCTestCase {
         button.tap()
     }
 
+    private func isOut(_ panel: XCUIElement) -> Bool {
+        panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true
+    }
+
+    /// Waits for this agent's chat, not one kept open behind it, to be in front and at rest: it
+    /// slides in for a quarter of a second, and a press meanwhile falls beside its buttons.
+    private func waitForChat(_ name: String, in app: XCUIApplication) {
+        let header = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name) · "))
+        XCTAssertTrue(poll(20, every: 0.1) { header.allElementsBoundByIndex.contains { $0.isHittableOnScreen } },
+                      "\(name) is not in front:\n\(app.debugDescription)")
+        Thread.sleep(forTimeInterval: 0.6)
+    }
+
     /// The button beside Chat | Terminal brings the panel out on iPad in either orientation, with
     /// the agent list shown or put away, with the app's real motion, more than once (owner
     /// 2026-12-29: "pressing the right toolbar icon in chatview does nothing").
@@ -367,6 +380,7 @@ final class ChatUXSmokeTests: XCTestCase {
         for (orientation, name) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape")] {
             XCUIDevice.shared.orientation = orientation
             let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
+            waitForChat("herdr-app", in: app)
             let panel = element(app, "chat-tools-panel")
             for list in ["list as opened", "list toggled"] {
                 if list == "list toggled" {
@@ -376,7 +390,7 @@ final class ChatUXSmokeTests: XCTestCase {
                 for press in 1...2 {
                     let place = "\(name), \(list), press \(press)"
                     tapFrontToolsToggle(in: app)
-                    let out = poll(5, every: 0.2) { panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true }
+                    let out = poll(5, every: 0.2) { isOut(panel) }
                     record(app, "Right toolbar - \(place)", fullScreen: true)
                     guard out else { missing.append(place + ": " + (panel.exists ? "\(panel.frame)" : "no panel")); continue }
                     app.buttons["chat-tools-close"].firstMatch.tap()
@@ -402,18 +416,19 @@ final class ChatUXSmokeTests: XCTestCase {
                 .first { $0.isHittableOnScreen }
             guard let button else { missing.append("\(place): no button to press"); return }
             button.tap()
-            let out = poll(10, every: 0.1) { panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true }
+            let out = poll(10, every: 0.1) { isOut(panel) }
             record(app, "Right toolbar - \(place)", fullScreen: true)
             guard out else { missing.append("\(place): \(panel.exists ? "\(panel.frame)" : "no panel")"); return }
             app.buttons["chat-tools-close"].firstMatch.tap()
             if !panel.gone(within: 10) { missing.append("\(place): does not close") }
         }
+        waitForChat("herdr-app", in: app)
         press("long chat")
         selectAgent("llm-opt", in: app)
-        XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+        waitForChat("llm-opt", in: app)
         press("second chat")
         selectAgent("herdr-app", in: app)
-        XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+        waitForChat("herdr-app", in: app)
         press("back in the long chat")
         XCTAssertEqual(missing, [])
     }
@@ -425,6 +440,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
         let panel = element(app, "chat-tools-panel")
         let button = app.buttons["chat-tools-toggle"].firstMatch
+        waitForChat("herdr-app", in: app)
         XCTAssertTrue(button.waitForHittable(timeout: 10), app.debugDescription)
         var unanswered: [String] = []
         let places: [(String, CGVector)] = [
@@ -443,7 +459,7 @@ final class ChatUXSmokeTests: XCTestCase {
             ]
             for (kind, press) in presses {
                 press()
-                guard poll(3, every: 0.2, { panel.exists }) else { unanswered.append("\(place), \(kind)"); continue }
+                guard poll(3, every: 0.2, { isOut(panel) }) else { unanswered.append("\(place), \(kind)"); continue }
                 app.buttons["chat-tools-close"].firstMatch.tap()
                 XCTAssertTrue(panel.gone(within: 5), "\(place), \(kind): the panel closes")
             }
