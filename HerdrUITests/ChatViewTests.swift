@@ -326,7 +326,9 @@ final class ChatViewTests: XCTestCase {
         let page = app.webViews.firstMatch
         // The first page of a fresh simulator took over 20 s to paint (run 52726708984, iPad).
         XCTAssertTrue(page.staticTexts["Not added yet"].exists(within: 60), app.debugDescription)
+        // Each press is answered before the next: two quick ones can count as a double tap, which zooms.
         page.buttons["Add gift box"].tap()
+        XCTAssertTrue(page.staticTexts["Added 1"].exists(within: 5))
         page.buttons["Add gift box"].tap()
         XCTAssertTrue(page.staticTexts["Added 2"].exists(within: 5))
 

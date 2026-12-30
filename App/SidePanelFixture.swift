@@ -91,7 +91,7 @@ enum SidePanelFixture {
         case "fixture-shop-website":
             return Data("""
             <!doctype html>
-            <html><head><meta charset="utf-8"><title>Shop</title></head>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Shop</title></head>
             <body style="font-family:-apple-system,sans-serif;padding:24px;background:#13162A;color:#F5F5FA;">
             <h1>December shop</h1><p>Gift boxes and winter collection.</p>
             <p id="count">Not added yet</p>
