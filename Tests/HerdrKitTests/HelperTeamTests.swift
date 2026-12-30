@@ -75,12 +75,13 @@ final class HelperTeamTests: XCTestCase {
                        ["One": .running, "Deep": .failed], "another helper's own helper of that name is not it")
     }
 
-    func testNoticeWords() {
-        func words(_ title: String, from: String? = nil) -> String {
-            HelperTeam.noticeWords(TranscriptNote(source: .other, title: title, from: from, body: ""))
+    func testNoteHeading() {
+        func words(_ title: String, from: String? = nil, source: TranscriptNoteSource = .other) -> String {
+            TranscriptNote(source: source, title: title, from: from, body: "").heading
         }
         XCTAssertEqual(words("Late LSP diagnostics arrived after the edit returned:"), "Code check finished")
         XCTAssertEqual(words("Something happened:", from: "omp"), "Something happened · from omp")
         XCTAssertEqual(words(""), "Notice")
+        XCTAssertEqual(words("Review approved:", from: "a reviewer", source: .gitmoot), "Review approved: · from a reviewer")
     }
 }

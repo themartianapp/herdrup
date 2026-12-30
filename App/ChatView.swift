@@ -3653,7 +3653,7 @@ struct ChatView: View {
                 if !finished.isEmpty {
                     Button { toggleCard("subagents-finished") } label: {
                         HStack(spacing: 6) {
-                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            ChatFoldChevron(open: showsFinished, color: Palette.textFaint)
                             Text("\(finished.count) finished")
                                 .font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
                         }
@@ -3714,7 +3714,7 @@ struct ChatView: View {
                 if !finished.isEmpty {
                     Button { toggleCard("reviews-finished") } label: {
                         HStack(spacing: 6) {
-                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            ChatFoldChevron(open: showsFinished, color: Palette.textFaint)
                             Text("\(finished.count) finished")
                                 .font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
                         }
@@ -3768,7 +3768,7 @@ struct ChatView: View {
                 if !card.finished.isEmpty {
                     Button { toggleCard("ci-checks-finished") } label: {
                         HStack(spacing: DesignTokens.Space.stackSmall) {
-                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            ChatFoldChevron(open: showsFinished, color: Palette.textFaint)
                             Text(card.counts.finishedDisclosureLabel)
                                 .font(Typography.app(DesignTokens.Text.MarkerPill.size * textScale,
                                                      DesignTokens.Text.MarkerPill.weight))
@@ -5309,7 +5309,7 @@ private struct ChatRowView: View, Equatable {
                             .foregroundStyle(Palette.textDim)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
-                        Self.chevron(open: isOpen, color: Palette.textFaint)
+                        ChatFoldChevron(open: isOpen, color: Palette.textFaint)
                             .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -5332,7 +5332,7 @@ private struct ChatRowView: View, Equatable {
                             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                                 Button { toggle(thoughtKey) } label: {
                                     HStack(spacing: DesignTokens.Space.stackSmall) {
-                                        Self.chevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
+                                        ChatFoldChevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
                                         Text("Thought")
                                             .font(Typography.app(13.5 * textScale, .semibold))
                                             .foregroundStyle(Palette.textDim)
@@ -5383,7 +5383,7 @@ private struct ChatRowView: View, Equatable {
             if let thought = work.latestThought {
                 Button { toggle(thoughtKey) } label: {
                     HStack(spacing: 6) {
-                        Self.chevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
+                        ChatFoldChevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
                         Text("Thought").font(Typography.app(14 * textScale, .semibold)).foregroundStyle(Palette.textDim)
                             .fixedSize()
                         if !expanded.contains(thoughtKey) {
@@ -5412,7 +5412,7 @@ private struct ChatRowView: View, Equatable {
             if !work.steps.isEmpty {
                 Button { toggle(stepsKey) } label: {
                     HStack(spacing: 7) {
-                        Self.chevron(open: expanded.contains(stepsKey), color: Palette.textDim)
+                        ChatFoldChevron(open: expanded.contains(stepsKey), color: Palette.textDim)
                         stepsSummary(work)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -5547,7 +5547,7 @@ private struct ChatRowView: View, Equatable {
                         Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
                             .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2)
                             .foregroundStyle(Palette.textFaint).lineLimit(1)
-                        Text(ChatNoteStyle.title(note)).font(Typography.app(14.5 * textScale)).foregroundStyle(Palette.text).lineLimit(1)
+                        Text(note.heading).font(Typography.app(14.5 * textScale)).foregroundStyle(Palette.text).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
@@ -5569,7 +5569,7 @@ private struct ChatRowView: View, Equatable {
     /// opens its text.
     private func quietLine(_ note: TranscriptNote, tsMs: UInt64) -> some View {
         let job = note.source == .asyncResult ? AgentMessages.jobWords(for: note) : nil
-        let text = job?.text ?? HelperTeam.noticeWords(note)
+        let text = job?.text ?? note.heading
         let icon: String
         switch job?.state {
         case .finished: icon = "checkmark"
@@ -6088,25 +6088,6 @@ private struct ChatRowView: View, Equatable {
             bubbleContent
         }
     }
-
-    static func chevron(open: Bool, color: Color) -> some View {
-        RotatingChevron(open: open, color: color)
-    }
-
-    private struct RotatingChevron: View {
-        let open: Bool
-        let color: Color
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(color)
-                .frame(width: 12, height: 12)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: open)
-        }
-    }
 }
 
 #if DEBUG
@@ -6418,12 +6399,6 @@ enum ChatNoteStyle {
         return "\(source) · \(time.uppercased())"
     }
 
-    /// "Review approved · herdr #305 · from herdr-kimi-review".
-    static func title(_ note: TranscriptNote) -> String {
-        guard let from = note.from, !from.isEmpty else { return note.title }
-        return "\(note.title) · from \(from)"
-    }
-
     static func shortTime(_ tsMs: UInt64) -> String? {
         guard tsMs > 0 else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)
@@ -6508,8 +6483,7 @@ private struct ChatNoteSheet: View {
                 GitmootNoteSheetBody(note: note, tsMs: tsMs, client: client, viewer: viewer)
             } else {
                 let isJob = note.source == .asyncResult || jobTitle != nil
-                let heading = jobTitle ?? (note.source == .asyncResult ? AgentMessages.jobWords(for: note).text
-                    : note.source == .other ? HelperTeam.noticeWords(note) : ChatNoteStyle.title(note))
+                let heading = jobTitle ?? note.heading
                 let kicker: String = {
                     guard jobTitle != nil, note.source != .asyncResult else {
                         return ChatNoteStyle.kicker(note, tsMs: tsMs)

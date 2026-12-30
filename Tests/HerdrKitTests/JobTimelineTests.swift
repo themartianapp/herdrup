@@ -289,7 +289,7 @@ final class JobTimelineTests: XCTestCase {
         XCTAssertEqual(items([web, api, both], working: true).map(\.id), ["a", "b"])
         XCTAssertEqual(items([web, both], working: true).map(\.id), ["a", "z"])
         if case .note(let whole) = both.kind {
-            XCTAssertEqual(HelperTeam.noticeWords(whole), "2 supervised processes ended, 1 failed")
+            XCTAssertEqual(whole.heading, "2 supervised processes ended, 1 failed")
         }
     }
 

@@ -12,6 +12,8 @@ struct ChatPlanTopicsView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private static let markSize: CGFloat = 14
+
     var body: some View {
         let topics = PlanTopics.topics(items)
         let going = topics.filter { !$0.left.isEmpty }
@@ -20,7 +22,7 @@ struct ChatPlanTopicsView: View {
             if going.isEmpty {
                 Text(items.count == 1 ? "The task is done" : "All \(items.count) tasks done")
                     .font(Typography.app(15 * textScale, .medium)).foregroundStyle(Palette.text)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, DesignTokens.Space.stackMedium)
                     .accessibilityIdentifier("chat-plan-all")
             }
             ForEach(going, id: \.name) { topic in
@@ -43,7 +45,8 @@ struct ChatPlanTopicsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14).padding(.vertical, 4)
+        .padding(.horizontal, DesignTokens.Space.stackLarge)
+        .padding(.vertical, DesignTokens.Space.stackSmall)
         .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
             .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
@@ -65,7 +68,7 @@ struct ChatPlanTopicsView: View {
             let name = topic.name.isEmpty ? "Other" : topic.name
             let open = PlanTopics.isOpen(key, usually: topic.current, in: expanded)
             Button { onSetOpen(key, !open) } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: DesignTokens.Space.stackMedium) {
                     ChatFoldChevron(open: open)
                     Text(name)
                         .font(Typography.app(15 * textScale, open ? .semibold : .medium))
@@ -81,7 +84,7 @@ struct ChatPlanTopicsView: View {
                         .fixedSize()
                         .frame(minWidth: 46, alignment: .trailing)
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, DesignTokens.Space.stackSmall)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -92,7 +95,8 @@ struct ChatPlanTopicsView: View {
             .accessibilityIdentifier("chat-plan-topic")
             if open {
                 tasks(topic)
-                    .padding(.leading, 22).padding(.bottom, DesignTokens.Space.stackMedium)
+                    .padding(.leading, ChatFoldChevron.width + DesignTokens.Space.stackMedium)
+                    .padding(.bottom, DesignTokens.Space.stackMedium)
                     .transition(AppMotion.opacityTransition)
             }
         }
@@ -102,7 +106,7 @@ struct ChatPlanTopicsView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(topic.left, id: \.self) { task(items[$0]) }
             if !topic.done.isEmpty {
-                fold("done/\(topic.name)", "\(topic.done.count) done", indent: 24) {
+                fold("done/\(topic.name)", "\(topic.done.count) done", indent: Self.markSize + DesignTokens.Space.stackMedium) {
                     ForEach(topic.done, id: \.self) { task(items[$0]) }
                 }
             }
@@ -125,7 +129,7 @@ struct ChatPlanTopicsView: View {
             }
             .buttonStyle(.plain)
             // The press keeps its 44 points; the line itself stands closer to the ones around it.
-            .padding(.vertical, -4)
+            .padding(.vertical, -DesignTokens.Space.stackSmall)
             .accessibilityLabel(text)
             .accessibilityValue(open ? "Open" : "Closed")
             .accessibilityIdentifier("chat-plan-more")
@@ -148,16 +152,16 @@ struct ChatPlanTopicsView: View {
     private func task(_ item: TranscriptPlanItem) -> some View {
         let current = item.status == .inProgress
         let size = 15 * textScale
-        return HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: DesignTokens.Space.stackMedium) {
             mark(item)
-                .frame(width: 14, height: 14)
+                .frame(width: Self.markSize, height: Self.markSize)
                 .frame(height: size * 1.34)
             Text(item.text)
                 .font(Typography.app(size, current ? .medium : .regular))
                 .foregroundStyle(current ? Palette.text : Palette.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, DesignTokens.Space.stackSmall)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityValue(item.done ? "Done" : current ? "In progress" : item.status == .blocked ? "Blocked" : "Pending")
