@@ -740,14 +740,21 @@ public final class TopicsListRounds {
             return
         }
         running = true
-        await Task { await runRounds(fetch) }.value
+        // The subscriber may go away while a list call is blocked. Cancelling its
+        // wait must not cancel the shared work or keep its event stream open.
+        let (done, completion) = AsyncStream<Void>.makeStream()
+        Task {
+            await runRounds(fetch)
+            completion.finish()
+        }
+        var wait = done.makeAsyncIterator()
+        _ = await wait.next()
     }
 
     private func runRounds(_ fetch: @escaping Fetch) async {
         defer { running = false }
         var next: Fetch? = fetch
         while let current = next {
-            again = nil
             started += 1
             let round = started
             if await current() { answered = max(answered, round) }
@@ -755,6 +762,8 @@ public final class TopicsListRounds {
             waiters.removeAll { $0.after < round }
             for waiter in ended { waiter.resume.resume() }
             next = again
+            // A second caller may already have queued this before the worker started.
+            again = nil
         }
     }
 

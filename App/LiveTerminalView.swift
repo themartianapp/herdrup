@@ -1145,6 +1145,8 @@ struct LiveTerminalView: UIViewRepresentable {
         /// clears the selection on every resize. The new grid waits in
         /// `deferredKeyboardTarget` until the tap proves single or its selection ends.
         private var tapHoldsGrid = false
+        private var tapGridGeneration = 0
+        private var tapSelectedWord = false
         /// How much of the screen the software keyboard covered after the last keyboard
         /// notification. A notification that leaves it unchanged (focus moving between
         /// the terminal and the composer, an input-mode switch) cannot resize the pane.
@@ -1928,6 +1930,10 @@ struct LiveTerminalView: UIViewRepresentable {
             MainActor.assumeIsolated {
                 TerminalInteractionHarness.register(paneID: paneID, view: view,
                     requestFit: { [weak self] cols, rows in self?.requestGeometry(cols: cols, rows: rows) },
+                    heldRows: { [weak self] in
+                        guard let self, self.tapHoldsGrid, !self.keyboardSweepActive else { return nil }
+                        return self.deferredKeyboardTarget?.rows
+                    },
                     isCovered: { [weak surface] in surface?.isCovered ?? false },
                     coverInstalls: { [weak surface] in surface?.coverInstallCount ?? 0 },
                     lastCoverMilliseconds: { [weak surface] in surface?.lastCoverMilliseconds ?? 0 },
@@ -2011,13 +2017,22 @@ struct LiveTerminalView: UIViewRepresentable {
                 self.onTerminalFocusRequest?()
             }
             view.onSelectionChanged = { [weak self] in
-                guard self?.tapHoldsGrid == true else { return }
-                // Two rendered frames later, so the picture that covers the resize no longer
-                // shows the highlight that just went away.
-                Task { @MainActor in
+                guard let self, self.tapHoldsGrid, let view = self.view else { return }
+                if view.hasNonemptySelection {
+                    self.tapSelectedWord = true
+                    return
+                }
+                // An active, empty range resolves a double tap on punctuation. A clear
+                // before the tap has selected anything does not resolve the gesture.
+                guard self.tapSelectedWord || view.hasActiveSelection else { return }
+                self.tapSelectedWord = false
+                let generation = self.tapGridGeneration
+                Task { @MainActor [weak self] in
+                    // Let the highlight disappear before taking the resize cover.
                     await DisplayFrame.next()
                     await DisplayFrame.next()
-                    self?.releaseTapGrid()
+                    guard let self, self.tapGridGeneration == generation else { return }
+                    self.releaseTapGrid()
                 }
             }
             view.onDidResignFirstResponder = { [weak self] in
@@ -2519,7 +2534,11 @@ struct LiveTerminalView: UIViewRepresentable {
                 view.keyboardHeld = true
                 _ = view.becomeFirstResponder()
             } else {
-                if !view.isFirstResponder { tapHoldsGrid = true }
+                if !view.isFirstResponder {
+                    tapGridGeneration += 1
+                    tapSelectedWord = false
+                    tapHoldsGrid = true
+                }
                 onTerminalFocusRequest?()
             }
             // Publishes because this recognizer has NO failure requirement, so it fires on tap 1
@@ -2590,7 +2609,7 @@ struct LiveTerminalView: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.stopped, let view = self.view else { return }
                 self.publishSelectionProbe("menuTap")   // records state even when the guards below refuse
-                guard self.foreground, view.hasActiveSelection else { return }
+                guard self.foreground, view.hasNonemptySelection else { return }
                 view.showStandardContextMenu(at: point)
             }
         }
@@ -3978,7 +3997,7 @@ struct LiveTerminalView: UIViewRepresentable {
 
         /// Sends the grid `tapHoldsGrid` kept back, once no selection needs the old one.
         private func releaseTapGrid() {
-            guard tapHoldsGrid, view?.hasActiveSelection != true else { return }
+            guard tapHoldsGrid, view?.hasNonemptySelection != true else { return }
             tapHoldsGrid = false
             // A sweep still running commits it at its own end.
             guard !keyboardSweepActive, let target = deferredKeyboardTarget else { return }

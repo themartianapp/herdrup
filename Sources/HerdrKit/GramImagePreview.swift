@@ -18,12 +18,11 @@ public enum GramImagePreview {
     }
 
     /// How long to wait before fetching a picture again when the fetch and `retries` more
-    /// failed, the last one with `error`. nil when another try gives the same answer: the host
-    /// refused the file, its data is no picture, or this device could not store it. Anything
-    /// else is the connection, and the picture is still wanted once that is back.
+    /// failed, the last one with `error`. Stop on cancellation, refusal, invalid data or
+    /// local storage failure. Retry a dropped connection while the picture is still wanted.
     public static func prefetchRetryDelay(after error: Error, retries: Int) -> Duration? {
         switch error {
-        case is APIError, is GramError, is DecodingError, is CocoaError: return nil
+        case is CancellationError, is APIError, is GramError, is DecodingError, is CocoaError, is POSIXError: return nil
         default: return .seconds([2, 4, 8, 15, 30][min(retries, 4)])
         }
     }

@@ -743,7 +743,8 @@ final class TerminalSelectionTests: TerminalInteractionTestCase {
         wait { $0["opens"] as? Int == 2 && $0["covered"] as? Bool == false && $0["top"] != nil }
         settled()
         XCTAssertTrue(app.keyboards.element.exists, "premise: a refresh leaves the keyboard up")
-        let rowHeight = terminal.frame.height / CGFloat(try XCTUnwrap(probe()["rows"] as? Int))
+        let initialRows = try XCTUnwrap(probe()["rows"] as? Int)
+        let rowHeight = terminal.frame.height / CGFloat(initialRows)
 
         // Inside a word on iPhone and iPad: column 9, the space after RECORDnnn, is what a
         // smaller fraction hits on the wider iPad grid.
@@ -759,13 +760,22 @@ final class TerminalSelectionTests: TerminalInteractionTestCase {
         let lost = poll(3, every: 0.25) { tealPixelCount(terminal.screenshot()) < 60 }
         XCTAssertFalse(lost, "the selected word lost its highlight. Receipt: \(probe())")
         XCTAssertTrue(app.keyboards.element.exists, "the keyboard must stay up")
+        let during = probe()
+        let heldRows = during["heldRows"] as? Int
+        if during["iPad"] as? Bool == true {
+            XCTAssertNotEqual(try XCTUnwrap(heldRows), initialRows, "the handoff must propose a different fit")
+            XCTAssertEqual(during["rows"] as? Int, initialRows)
+            XCTAssertEqual(during["commitRows"] as? Int, initialRows)
+        }
 
         terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.75)).tap()
         XCTAssertTrue(poll(5, every: 0.25) { tealPixelCount(terminal.screenshot()) < 20 },
                       "a single tap clears the selection")
         let height = terminal.frame.height
         wait {
-            guard let rows = $0["rows"] as? Int, rows == $0["commitRows"] as? Int else { return false }
+            guard let rows = $0["rows"] as? Int, rows == $0["commitRows"] as? Int,
+                  $0["heldRows"] == nil else { return false }
+            if let heldRows, rows != heldRows { return false }
             let unused = height - CGFloat(rows) * rowHeight
             return unused < rowHeight && unused > -rowHeight && $0["covered"] as? Bool == false
         }

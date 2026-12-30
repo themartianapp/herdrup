@@ -13,7 +13,9 @@ import SwiftUI
 /// - `HERDR_MOCK_GUEST_INVITE=1`: start with one pending invite (for "sam").
 /// - `HERDR_MOCK_SAVED_PEER_GUEST=1`: the agent-less saved machine mcb-air holds guest `sam`.
 /// - `HERDR_MOCK_MACHINE_STATUS`: `fail-once` fails the first `machine.status`; `unsupported`
-///   refuses each one, as a herdr from before that method does.
+///   and `unknown-method` refuse each one, as a herdr from before that method does.
+/// - `HERDR_MOCK_NO_PEERS=1`: neither agents nor the directory name a second machine.
+/// - `HERDR_MOCK_GUEST_LIST_FORBIDDEN=1`: guest.list on the coordinator refuses the request.
 /// - `HERDR_MOCK_AUDIT_FAIL=1`: the connected machine's `guest.audit` fails.
 /// - `HERDR_MOCK_GOES_DOWN=1`: the connected machine drops at the first `guest.revoke`: that
 ///   call and every later one fails, so the reload after an action fails too.
@@ -28,6 +30,7 @@ import SwiftUI
 ///   screenshot capture keeps the design's WORKING state.
 enum GuestShareMock {
     static let machineLabel = "Jerry's Mac Studio"
+    static var noPeers: Bool { UITestConfig.environment["HERDR_MOCK_NO_PEERS"] == "1" }
     static let peerAlias = "2cc0ffe3a0753cafcf28f46a7bb29351"
     /// A saved machine that is federated but runs no agents right now, so nothing in
     /// `agent.list` names it; only `machine.status` does.
@@ -81,7 +84,7 @@ enum GuestShareMock {
     static func settingsView() -> some View {
         prepare()
         return SettingsView(mode: .owner(HerdrClient(transport: GuestShareMockTransport())),
-                            agents: [agent, peerAgent], host: "studio.tail-scale.ts.net")
+                            agents: noPeers ? [agent] : [agent, peerAgent], host: "studio.tail-scale.ts.net")
             .environment(\.guestMachineLabel, machineLabel)
     }
 
@@ -254,6 +257,8 @@ final class GuestShareMockStore: @unchecked Sendable {
                 return #"{"id":"mock","error":{"code":"transport_error","message":"connection refused"}}"#
             case "unsupported":
                 return #"{"id":"mock","error":{"code":"invalid_request","message":"unknown variant `machine.status`"}}"#
+            case "unknown-method":
+                return #"{"id":"mock","error":{"code":"unknown_method","message":"machine.status"}}"#
             default:
                 return nil
             }
@@ -275,6 +280,9 @@ final class GuestShareMockStore: @unchecked Sendable {
         }
         switch method {
         case "guest.list":
+            if key.isEmpty && UITestConfig.environment["HERDR_MOCK_GUEST_LIST_FORBIDDEN"] == "1" {
+                return ["error": ["code": "forbidden", "message": "owner required"]]
+            }
             return ["type": "guest_list", "guests": machine.guests, "invites": machine.invites,
                     "link": ["state": key.isEmpty ? "up" : "off", "last_error": NSNull()]]
         case "guest.audit":
@@ -402,7 +410,11 @@ struct GuestShareMockTransport: HerdrTransport {
         }
         if method == "agent.list" { return Self.agentList }
         if method == "machine.status" {
-            return GuestShareMockStore.shared.machineStatusError() ?? Self.machineStatus
+            if let error = GuestShareMockStore.shared.machineStatusError() { return error }
+            if GuestShareMock.noPeers {
+                return #"{"id":"mock","result":{"type":"machine_status","machines":{}}}"#
+            }
+            return Self.machineStatus
         }
         if GuestShareMock.folderShare, method == "ping" { return Self.folderSharePong }
         if GuestShareMock.folderShare, method == "agent.groups.get" { return Self.folderGroups }

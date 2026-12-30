@@ -49,7 +49,12 @@ final class PromptLogStore: ObservableObject {
     /// Which machines answered their last read.
     @Published private var reads = PromptLogReads()
     /// The connected herdr's saved machines, from its last answered `machine.status`.
-    private(set) var savedMachines: [SavedMachineStatus] = []
+    private var savedMachines: [SavedMachineStatus] = []
+    private var machineRead = 0
+    private var localLabel = ""
+    private var directory: [GuestMachine] {
+        GuestMachine.directory(localLabel: localLabel, savedMachines: savedMachines, agentPeers: lastPeerSummaries)
+    }
     /// Marks shown read over the batches: while being sent (a refused one goes at once, so its
     /// replies show unread again even when no read follows) and, once taken, until a successful
     /// read of their machine started after the ack (see `PromptLogPendingMark.settle`).
@@ -63,7 +68,11 @@ final class PromptLogStore: ObservableObject {
     private var readMachines: [GuestMachine] {
         lastMachines.isEmpty ? [GuestMachine(alias: nil, label: "")] : lastMachines
     }
-    private var lastIncludeGuests = false
+    private var lastIncludeGuests = false {
+        didSet {
+            if oldValue != lastIncludeGuests { filterGeneration += 1 }
+        }
+    }
     /// Monotonic counter bumped on each refresh; `appliedGeneration` tracks the newest applied
     /// response per machine so a cancelled or failed newer refresh (e.g. quickly closing the
     /// sheet) never discards an older in-flight refresh that succeeded (#1452), while a stale
@@ -111,32 +120,33 @@ final class PromptLogStore: ObservableObject {
 
     /// Reads the saved machines (`machine.status`). A failed read keeps the last ones, shows as
     /// a failure (a saved machine may be missing) and is tried again by `poll`.
-    func readSavedMachines(client: HerdrClient) async {
+    private func readSavedMachines(client: HerdrClient) async {
+        machineRead += 1
+        let request = machineRead
         do {
-            savedMachines = try await client.machineStatuses()
+            let machines = try await client.machineStatuses()
+            guard request == machineRead, !Task.isCancelled else { return }
+            savedMachines = machines
             reads.recordSavedMachines(answered: true)
         } catch {
+            guard request == machineRead, !Task.isCancelled else { return }
             // A herdr that predates `machine.status` has none to name.
-            if Self.isMissingFeature(error) {
-                reads.recordSavedMachines(answered: true)
-            } else if !Task.isCancelled {
-                reads.recordSavedMachines(answered: false)
-            }
+            reads.recordSavedMachines(answered: Self.isMissingFeature(error))
         }
     }
 
-    func refresh(
+    func start(client: HerdrClient, localLabel: String, peers: [PeerSummary], includeGuests: Bool) async {
+        self.localLabel = localLabel
+        lastPeerSummaries = peers
+        lastIncludeGuests = includeGuests
+        await poll(client: client, refreshDirectory: true)
+    }
+
+    private func refresh(
         client: HerdrClient,
-        machines: [GuestMachine],
-        includeGuests: Bool,
         onlyAliases: Set<String>? = nil,
         includeUnsupported: Bool = false
     ) async {
-        if includeGuests != lastIncludeGuests {
-            filterGeneration += 1
-        }
-        lastMachines = machines
-        lastIncludeGuests = includeGuests
         let caps: ServerCapabilities?
         do {
             caps = try await client.knownCapabilities()
@@ -159,6 +169,7 @@ final class PromptLogStore: ObservableObject {
         }
         supported = true
 
+        let includeGuests = lastIncludeGuests
         let allTargets = readMachines
         let activePeerAliases = Set(allTargets.compactMap(\.alias).filter { !$0.isEmpty })
         peerFilter.prune(keepingAliases: activePeerAliases)
@@ -221,7 +232,7 @@ final class PromptLogStore: ObservableObject {
                     batchesByMachine.removeValue(forKey: key)
                     reads.record(alias: result.machine.alias, answered: true)
                 } else if !Task.isCancelled {
-                    peerFilter.recordFailed(alias: result.machine.alias)
+                    peerFilter.clearUnsupported(alias: result.machine.alias)
                     reads.record(alias: result.machine.alias, answered: false)
                 }
                 // Transient error or cancellation: keep any stale batch and leave
@@ -230,7 +241,7 @@ final class PromptLogStore: ObservableObject {
             }
             if let list = result.list {
                 appliedGeneration[key] = mine
-                peerFilter.recordSupported(alias: result.machine.alias)
+                peerFilter.clearUnsupported(alias: result.machine.alias)
                 reads.record(alias: result.machine.alias, answered: true)
                 fresh.insert(key)
                 batchesByMachine[key] = PromptLogMachineBatch(
@@ -253,36 +264,32 @@ final class PromptLogStore: ObservableObject {
     /// Called when the sheet/popover opens so unsupported peers are re-probed on demand.
     func refreshOnOpen(client: HerdrClient) async {
         guard maySupport else { return }
-        await refresh(client: client, machines: lastMachines,
-                      includeGuests: lastIncludeGuests, includeUnsupported: true)
+        await poll(client: client, includeUnsupported: true)
     }
 
     /// Updates tracked `PeerSummary` reachability; any peer whose reachability changed (e.g.
     /// restarted/upgraded and reconnected) is cleared from the unsupported cache and re-probed.
-    func peersChanged(
-        _ next: [PeerSummary],
-        client: HerdrClient,
-        machines: [GuestMachine],
-        includeGuests: Bool
-    ) async {
+    func peersChanged(_ next: [PeerSummary], client: HerdrClient) async {
         sequence += 1
         let cleared = peerFilter.clearReconnected(previous: lastPeerSummaries, next: next, seq: sequence)
         lastPeerSummaries = next
+        guard maySupport else { return }
+        let machines = directory
         if machines != lastMachines {
-            await refresh(client: client, machines: machines, includeGuests: includeGuests)
+            lastMachines = machines
+            await refresh(client: client)
         } else if !cleared.isEmpty {
-            await refresh(client: client, machines: machines, includeGuests: includeGuests,
-                          onlyAliases: Set(cleared))
+            await refresh(client: client, onlyAliases: Set(cleared))
         }
     }
 
     /// Re-filters locally right away (so turning off hides guests immediately) and refetches
     /// from the servers (herdr's totals are for the filter they were read with, and turning on
     /// brings guest entries in).
-    func setIncludeGuests(_ includeGuests: Bool, client: HerdrClient, machines: [GuestMachine]) async {
+    func setIncludeGuests(_ includeGuests: Bool, client: HerdrClient) async {
         lastIncludeGuests = includeGuests
         rebuildBoard()
-        await refresh(client: client, machines: machines, includeGuests: includeGuests)
+        await refresh(client: client)
     }
 
     /// Marks one entry read, shown at once, then sends `prompt_log.mark_read` to its machine.
@@ -425,45 +432,43 @@ final class PromptLogStore: ObservableObject {
             }
             self.rebuildBoard()
             let markedAliases = Set(marks.map { $0.machineAlias ?? "" })
-            await self.refresh(client: client, machines: self.lastMachines,
-                               includeGuests: self.lastIncludeGuests,
-                               onlyAliases: markedAliases)
+            await self.refresh(client: client, onlyAliases: markedAliases)
         }
     }
 
     /// Runs the `prompt_log.changed` subscription alongside a 30 s ambient backstop poll until
-    /// cancelled. The poll reads the machines `machines` names then; the subscription, the
-    /// connected one. Both use the latest guest-inclusion preference passed to `refresh`.
+    /// cancelled. The poll reads the current directory; the subscription, the connected machine.
     /// While a failed ping left support unknown, the backstop alone runs, asking again, and the
     /// subscription starts once support is confirmed.
-    func runLiveLoop(client: HerdrClient, machines: @escaping @MainActor () -> [GuestMachine]) async {
+    func runLiveLoop(client: HerdrClient) async {
         while !supported {
             guard supportUnknown, !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
             if Task.isCancelled { return }
-            await poll(client: client, machines: machines)
+            await poll(client: client)
         }
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.runEventStream(client: client) }
-            group.addTask { await self.runAmbientPoll(client: client, machines: machines) }
+            group.addTask { await self.runAmbientPoll(client: client) }
         }
     }
 
-    /// One backstop poll: a failed read of the saved machines first, so the machines it names
-    /// are read at once (herdrup#1596).
-    func poll(client: HerdrClient, machines: @MainActor () -> [GuestMachine]) async {
-        if reads.savedMachinesFailed { await readSavedMachines(client: client) }
-        await refresh(client: client, machines: machines(), includeGuests: lastIncludeGuests)
+    /// Build the directory after the read, so recovered machines contribute on this pass.
+    func poll(client: HerdrClient, refreshDirectory: Bool = false, includeUnsupported: Bool = false) async {
+        if refreshDirectory || reads.savedMachinesFailed { await readSavedMachines(client: client) }
+        guard !Task.isCancelled else { return }
+        lastMachines = directory
+        await refresh(client: client, includeUnsupported: includeUnsupported)
     }
 
     /// The ambient backstop poll's interval (30 s).
     private static let backstopNanoseconds: UInt64 = 30_000_000_000
 
-    private func runAmbientPoll(client: HerdrClient, machines: @MainActor () -> [GuestMachine]) async {
+    private func runAmbientPoll(client: HerdrClient) async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: Self.backstopNanoseconds)
             if Task.isCancelled { return }
-            await poll(client: client, machines: machines)
+            await poll(client: client)
         }
     }
 
@@ -480,8 +485,7 @@ final class PromptLogStore: ObservableObject {
                     case .changed:
                         // `prompt_log.changed` is local to the connected herdr (never relayed from
                         // peers), so only refresh the local machine instead of fanning out to peers.
-                        await refresh(client: client, machines: lastMachines,
-                                      includeGuests: lastIncludeGuests, onlyAliases: [""])
+                        await refresh(client: client, onlyAliases: [""])
                     case .other:
                         break
                     }

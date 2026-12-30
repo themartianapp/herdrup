@@ -218,7 +218,7 @@ public struct AccountLocalSync {
         var local = snapshot()
         var edits = Edits()
         try await stageMachineEdits(local.machines, held: store.heldMachineIDs.union(await engine.landedMachines()),
-                                    edits: &edits, into: &summary)
+                                    refused: before.refusedMachines, edits: &edits, into: &summary)
         let heldPrompts = store.heldPromptIDs.union(await engine.landedPrompts().keys)
         try await stagePromptEdits(local.prompts, held: heldPrompts, refused: before.refusedPrompts,
                                    edits: &edits, into: &summary)
@@ -330,6 +330,25 @@ public struct AccountLocalSync {
         edits.settings.formUnion(Set(local.settings.keys).union(now.settings.keys).filter {
             local.settings[$0] != now.settings[$0]
         })
+        // Another device can recreate the item before we even stage the restore.
+        // There is then no push conflict to tell the user why the account copy won.
+        if let marked = afterState.editedAfterRemoval {
+            for item in afterState.items where marked.contains(item.key) && !item.deleted {
+                guard let id = UUID(uuidString: item.key.id),
+                      !afterState.pending.contains(where: { $0.key == item.key }) else { continue }
+                switch item.body {
+                case .host(let host)? where !edits.machines.contains(id):
+                    if let local = now.machines.first(where: { $0.id == id }), !Self.sameFields(local, host) {
+                        summary.conflicts += 1
+                    }
+                case .prompt(let prompt)? where !edits.prompts.contains(id):
+                    if let local = now.prompts.first(where: { $0.id == id }), !Self.sameFields(local, prompt) {
+                        summary.conflicts += 1
+                    }
+                default: break
+                }
+            }
+        }
         applying(true)
         var changes = mergeMachines(hostMirror, known: knownHosts, dirty: edits.machines, into: &summary)
         let creates = mergePrompts(promptMirror, known: knownPrompts, refused: afterState.refusedPrompts,
@@ -350,8 +369,8 @@ public struct AccountLocalSync {
         local = snapshot()
 
         let surviving = edits.survivingEdits(in: local, state: afterState)
-        try await engine.recordMerge(refused: afterState.refusedPrompts, editedAfterRemoval: surviving,
-                                     conflicts: summary.conflicts)
+        try await engine.recordMerge(refused: afterState.refusedPrompts, refusedMachines: afterState.refusedMachines,
+                                     editedAfterRemoval: surviving, conflicts: summary.conflicts)
         for (key, body) in creates {
             if try await stage(key, body, baseRev: await engine.serverRev(key), into: &summary) { staged = true }
             else { edits.refuse(key) }
@@ -410,7 +429,7 @@ public struct AccountLocalSync {
     /// Stages the `machines` that differ from the account's copy, and a delete of each one in
     /// `held` that is not among them. Returns whether anything was staged.
     @discardableResult
-    private func stageMachineEdits(_ machines: [LocalMachine], held: Set<String>,
+    private func stageMachineEdits(_ machines: [LocalMachine], held: Set<String>, refused: [String: SyncHost]? = nil,
                                    edits: inout Edits, into summary: inout AccountSyncSummary) async throws -> Bool {
         var staged = false
         let mirror = Dictionary(await engine.items(in: .hosts).map { ($0.key.id, $0) }) { first, _ in first }
@@ -418,10 +437,15 @@ public struct AccountLocalSync {
         for machine in machines {
             let id = Self.id(machine.id)
             local.insert(id)
+            if let rejected = refused?[id], Self.sameFields(machine, rejected) {
+                summary.conflicts += 1
+                continue
+            }
             guard !edits.machines.contains(machine.id), case .host(let remote)? = mirror[id]?.body,
                   !Self.sameFields(machine, remote), let body = Self.syncBody(machine, label: remote.label) else { continue }
             let key = SyncKey(.hosts, id)
-            if try await stage(key, .host(body), into: &summary) { staged = true }
+            let base = await engine.currentState.pending.first { $0.key == key }?.baseRev
+            if try await stage(key, .host(body), baseRev: base, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
         for id in held where !local.contains(id) && mirror[id] != nil {

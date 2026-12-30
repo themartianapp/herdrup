@@ -120,27 +120,26 @@ struct ChatAskFormCard: View {
 
     var body: some View {
         ZStack {
-            if ask.formStatus == .timedOut || ask.formStatus == .cancelled {
+            switch cardPhase {
+            case .ended:
                 ended(ask.formStatus)
                     .transition(AppMotion.opacityTransition)
-            } else if ask.formAnswer != nil || ask.formStatus == .answered || ask.answer != nil {
+            case .answered:
                 answered
                     .transition(AppMotion.opacityTransition)
-            } else if let sent = ask.sentFormAnswer {
-                sentState(sent)
-                    .transition(AppMotion.opacityTransition)
-            } else if let status = ask.formStatus {
-                ended(status)
-                    .transition(AppMotion.opacityTransition)
-            } else if pending != nil, let draft {
-                AskFormStepper(draft: draft, mode: mode, answering: answering, problem: problem,
-                               onSubmit: onSubmit, onOpenTerminal: onOpenTerminal,
-                               onDismiss: pending?.dismissable == true && canAnswerHere ? onDismiss : nil,
-                               onReviewOpened: onReviewOpened, onReviewLaidOut: onReviewLaidOut)
-                    .transition(AppMotion.opacityTransition)
-            } else {
-                ended(nil)
-                    .transition(AppMotion.opacityTransition)
+            case .sent:
+                if let sent = ask.sentFormAnswer {
+                    sentState(sent)
+                        .transition(AppMotion.opacityTransition)
+                }
+            case .open:
+                if let draft {
+                    AskFormStepper(draft: draft, mode: mode, answering: answering, problem: problem,
+                                   onSubmit: onSubmit, onOpenTerminal: onOpenTerminal,
+                                   onDismiss: pending?.dismissable == true && canAnswerHere ? onDismiss : nil,
+                                   onReviewOpened: onReviewOpened, onReviewLaidOut: onReviewLaidOut)
+                        .transition(AppMotion.opacityTransition)
+                }
             }
         }
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: cardPhase)

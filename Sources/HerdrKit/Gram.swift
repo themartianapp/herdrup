@@ -834,33 +834,41 @@ public struct GramReplyJumpState: Equatable, Sendable {
     /// How a tap on a quoted reply ended (`find`).
     public enum SearchResult: Equatable, Sendable {
         case found(Plan)
-        /// Every message the server has is loaded, and the original is not among them.
-        case unavailable
-        /// `maxPages` older pages did not hold it, and more remain.
-        case notFoundYet
-        /// An older page did not load.
+        case missed(Miss)
+    }
+
+    public enum Miss: Sendable, Equatable {
+        case unavailable, notFoundYet, failed
+    }
+
+    public enum PageResult: Sendable, Equatable {
+        case grew
+        /// A page is still loading, was stale, or added no new messages.
+        case unchanged
         case failed
     }
 
     /// Looks for a quoted original: in what is loaded, then in at most `maxPages` older pages.
     /// Nil only when the task was cancelled; every other end is one the reader must see.
     ///
-    /// `plan` is `planJump` over the messages loaded now; `loadOlder` returns whether the list grew.
+    /// Check the current list after every attempt. A concurrent fetch can supply the
+    /// original even if this attempt failed or was refused as stale.
     @MainActor
     public static func find(
         maxPages: Int,
         plan: @MainActor () -> Plan?,
         hasOlder: @MainActor () -> Bool,
-        loadOlder: @MainActor () async -> Bool
+        loadOlder: @MainActor () async -> PageResult
     ) async -> SearchResult? {
         var pages = 0
+        var lastPage: PageResult?
         while !Task.isCancelled {
             if let plan = plan() { return .found(plan) }
-            guard hasOlder() else { return .unavailable }
-            guard pages < maxPages else { return .notFoundYet }
+            guard hasOlder() else { return .missed(.unavailable) }
+            if lastPage == .failed { return .missed(.failed) }
+            guard lastPage != .unchanged, pages < maxPages else { return .missed(.notFoundYet) }
             pages += 1
-            let grew = await loadOlder()
-            if !grew, hasOlder(), !Task.isCancelled { return .failed }
+            lastPage = await loadOlder()
         }
         return nil
     }

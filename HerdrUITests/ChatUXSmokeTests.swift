@@ -604,6 +604,40 @@ final class ChatUXSmokeTests: XCTestCase {
             XCTAssertFalse(poll(2, every: 0.1) { playPause.label == "Pause" },
                            "Paused media started playing again after switching tabs")
         }
+
+        // Landscape docks the panel on both devices. Full size covers the chat and its header.
+        openSidePanelTool("files", in: app)
+        if !wide {
+            rotated = true
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        let device = wide ? "iPad" : "iPhone"
+        let chat = element(app, "chat-view")
+        let divider = element(app, "chat-tools-resize")
+        let refresh = app.buttons["terminal-refresh"].firstMatch
+        let sizeToggle = app.buttons["side-panel-fullsize"].firstMatch
+        let file = app.buttons["Reports/Release.md"].firstMatch
+        XCTAssertTrue(divider.exists(within: 10), "landscape docks the panel: \(app.debugDescription)")
+        XCTAssertTrue(file.exists(within: 8), app.debugDescription)
+        XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
+        XCTAssertEqual(sizeToggle.label, "Full size")
+        panel.waitForSettledFrame()
+        let docked = panel.frame
+        XCTAssertLessThanOrEqual(chat.frame.maxX, docked.minX + 1, "the docked panel must sit beside the chat")
+        record(app, "Chat tools - \(device) landscape docked panel", fullScreen: true)
+
+        sizeToggle.tap()
+        XCTAssertTrue(divider.gone(within: 5), "the full-size panel has no divider: \(app.debugDescription)")
+        XCTAssertTrue(refresh.gone(within: 5), "the full-size panel covers the chat header: \(app.debugDescription)")
+        XCTAssertTrue(poll(5, every: 0.1) { sizeToggle.label == "Exit full size" }, app.debugDescription)
+        panel.waitForSettledFrame()
+        // The chat beside the docked panel is at least 280 pt wide, and full size takes that width.
+        XCTAssertGreaterThan(panel.frame.width, docked.width + 200, "the panel did not take the chat's width")
+        XCTAssertTrue(file.exists(within: 5), "expanding lost the open tool: \(app.debugDescription)")
+        record(app, "Chat tools - \(device) landscape full-size panel", fullScreen: true)
+
+        sizeToggle.tap()
+        XCTAssertTrue(divider.exists(within: 5), "the panel did not shrink: \(app.debugDescription)")
     }
 
     func testChatToolsLargeVideoShowsProgressThenPlays() {
@@ -726,6 +760,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let refresh = app.buttons["terminal-refresh"].firstMatch
         XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
         let expand = app.buttons["side-panel-fullsize"].firstMatch
+        expand.waitForSettledFrame()
         expand.tap()
         XCTAssertTrue(divider.gone(within: 5))
         XCTAssertTrue(refresh.gone(within: 5), "the chat header covers the full-size tools: \(app.debugDescription)")
@@ -739,7 +774,10 @@ final class ChatUXSmokeTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(divider.gone(within: 10), "portrait covers the chat again: \(app.debugDescription)")
         XCTAssertTrue(poll(5, every: 0.1, focused), "returning to the sheet lost Files search focus or its query")
-        app.buttons["chat-tools-close"].firstMatch.tap()
+        // Search regains focus before the rotation finishes. A tap during the slide hit List instead of Close.
+        let close = app.buttons["chat-tools-close"].firstMatch
+        close.waitForSettledFrame()
+        close.tap()
         XCTAssertTrue(element(app, "chat-tools-panel").gone(within: 5))
     }
 
@@ -825,6 +863,25 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Dictation - recovered", fullScreen: true)
     }
 
+    func testCappedDictationTimeoutWarnsBeforeUsingLiveText() {
+        let words = "Check the latest build"
+        let app = launch(environment: ["HERDR_CHAT_UX_STATIC": "1", "HERDR_DICTATION_TIMEOUT": "1",
+                                       "HERDR_DICTATION_PREVIEW": words, "HERDR_DICTATION_LIMIT": words])
+        let field = app.textViews["terminal-reply-input"]
+        XCTAssertTrue(field.exists(within: 10))
+        app.buttons.matching(identifier: "composer-dictation").firstMatch.tap()
+        let alert = app.alerts["Dictation"]
+        XCTAssertTrue(alert.buttons["Use live text"].exists(within: 10))
+        let message = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "timed out")).firstMatch
+        XCTAssertTrue(message.label.contains("limit of 2 minutes"))
+        XCTAssertTrue(message.label.contains("Recording kept"))
+        XCTAssertTrue(alert.buttons["Retry"].exists)
+        XCTAssertTrue(alert.buttons["Save audio"].exists)
+        record(app, "Dictation - capped timeout", fullScreen: true)
+        alert.buttons["Use live text"].tap()
+        XCTAssertTrue(poll(5, every: 0.1) { field.value as? String == words })
+    }
+
     /// A cloud recording that runs into the two-minute limit still types what it heard, and says
     /// that the rest is missing.
     func testDictationStoppedAtTheLimitKeepsTheTextAndSaysSo() {
@@ -836,7 +893,7 @@ final class ChatUXSmokeTests: XCTestCase {
         field.typeText("Draft")
         app.buttons.matching(identifier: "composer-dictation").firstMatch.tap()
         let alert = app.alerts["Dictation"]
-        XCTAssertTrue(alert.staticTexts["Recording stopped at the two-minute limit."].exists(within: 15))
+        XCTAssertTrue(alert.staticTexts["Recording stopped at the limit of 2 minutes."].exists(within: 15))
         XCTAssertFalse(alert.buttons["Retry"].exists, "the text arrived, so there is nothing to retry")
         record(app, "Dictation - two-minute limit", fullScreen: true)
         alert.buttons["OK"].tap()
@@ -852,7 +909,7 @@ final class ChatUXSmokeTests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [.command, .shift])
         let notice = app.staticTexts["voice-command-notice"].firstMatch
         XCTAssertTrue(notice.exists(within: 15))
-        XCTAssertEqual(notice.label, "Recording stopped at the two-minute limit.")
+        XCTAssertEqual(notice.label, "Recording stopped at the limit of 2 minutes.")
         XCTAssertFalse(app.alerts["Dictation"].exists)
         let sent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Check the latest build"))
         XCTAssertTrue(sent.firstMatch.exists(within: 10), "\"press enter\" should still send the message")
