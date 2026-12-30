@@ -630,7 +630,7 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
         self.cancelled = cancelled
     }
 
-    /// Summary shown after `CI CHECKS · ` in the card header.
+    /// Summary shown after "Checks" in the card header.
     public var headerSummary: String {
         if active > 0 {
             let parts = [
