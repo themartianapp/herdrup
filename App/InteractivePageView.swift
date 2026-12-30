@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import HerdrKit
 import os
@@ -98,6 +99,9 @@ struct InteractivePageAssetLoader: Sendable {
             }
         }
     }
+
+    /// For a page nobody looks at.
+    static let closed = InteractivePageAssetLoader { _, _ in throw InteractivePageError.notFound }
 
     /// Single-file in-memory loader used for preloaded fixtures (e.g. `SidePanelFixture`).
     static func inMemory(entryPath: String, data: Data) -> InteractivePageAssetLoader {
@@ -278,7 +282,11 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     let rootDirectory: String
     let agentWorkingDirectory: String?
     let entryURL: URL?
-    let loader: InteractivePageAssetLoader
+    var loader: InteractivePageAssetLoader
+    /// The page file and every file it asked for as they were served, by path, to see whether they
+    /// have changed since. No digest: it could not be read. One the page loads `again` it keeps
+    /// current itself.
+    private var served: [String: (digest: SHA256.Digest?, maxBytes: Int, again: Bool)] = [:]
     let enableSecurityHeaders: Bool
     let enableAssetPathPolicy: Bool
 
@@ -414,6 +422,7 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
                 self.totalBytesLoaded += data.count
                 self.servedPaths.append(asset.relativePath)
+                self.remember(asset, url: url, digest: SHA256.hash(data: data))
 
                 let headers: [String: String]
                 if enableSecurityHeaders,
@@ -447,6 +456,7 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 guard let self, self.activeTasks[taskID] != nil, !Task.isCancelled else { return }
                 self.lastRefusalError = error
                 self.refusedPaths.append(asset.relativePath)
+                self.remember(asset, url: url, digest: nil)
                 if self.isEntryDocumentRequest(url) {
                     urlSchemeTask.didFailWithError(error)
                 } else {
@@ -462,6 +472,21 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
         let taskID = ObjectIdentifier(urlSchemeTask)
         activeTasks.removeValue(forKey: taskID)?.cancel()
         releaseReservation(for: taskID)
+    }
+
+    private func remember(_ asset: InteractivePageAssetRequest, url: URL, digest: SHA256.Digest?) {
+        let again = served[asset.resolvedPath] != nil && !isEntryDocumentRequest(url)
+        served[asset.resolvedPath] = (digest, asset.maxBytes, again)
+    }
+
+    /// True when a file the page asked for once reads differently now, or can be read only now. One
+    /// that can't be read now says nothing about a change.
+    func servedFilesChanged() async -> Bool {
+        for (path, file) in served where !file.again {
+            guard let data = try? await loader.readAsset(path, file.maxBytes) else { continue }
+            if SHA256.hash(data: data) != file.digest { return true }
+        }
+        return false
     }
 
     private func isEntryDocumentRequest(_ url: URL) -> Bool {
@@ -541,12 +566,22 @@ struct InteractivePageWebView: UIViewRepresentable {
     let loader: InteractivePageAssetLoader
     var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
+    /// Set where the page may outlive this view (`InteractivePageKeeper`).
+    var keepKey: String? = nil
     var onStateChange: ((InteractivePageState) -> Void)? = nil
     var onContentHeightChange: ((CGFloat) -> Void)? = nil
+    /// The kept page's file is another one now.
+    var onOutdated: (() -> Void)? = nil
     var onWebViewCreated: ((WKWebView, Coordinator) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
+        if let keepKey, let kept = InteractivePageKeeper.shared.take(keepKey) {
+            kept.onStateChange = onStateChange
+            kept.onContentHeightChange = onContentHeightChange
+            kept.schemeHandler.loader = loader
+            return kept
+        }
+        let coordinator = Coordinator(
             token: token,
             rootDirectory: rootDirectory,
             entryURL: entryURL,
@@ -556,10 +591,18 @@ struct InteractivePageWebView: UIViewRepresentable {
             onStateChange: onStateChange,
             onContentHeightChange: onContentHeightChange
         )
+        coordinator.keepKey = keepKey
+        return coordinator
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let coordinator = context.coordinator
+        if let kept = coordinator.keptWebView {
+            coordinator.keptWebView = nil
+            onWebViewCreated?(kept, coordinator)
+            coordinator.resume(kept, onOutdated: onOutdated)
+            return kept
+        }
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = sandboxConfig.useNonPersistentDataStore ? .nonPersistent() : .default()
@@ -621,7 +664,9 @@ struct InteractivePageWebView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
-        coordinator.teardown(webView: web)
+        if !InteractivePageKeeper.shared.keep(web, coordinator) {
+            coordinator.teardown(webView: web)
+        }
     }
 
     @MainActor
@@ -631,8 +676,14 @@ struct InteractivePageWebView: UIViewRepresentable {
         let sandboxConfig: InteractivePageSandboxConfig
         let schemeHandler: InteractivePageSchemeHandler
         let ruleListIdentifier: String
-        private let onStateChange: ((InteractivePageState) -> Void)?
-        private let onContentHeightChange: ((CGFloat) -> Void)?
+        var onStateChange: ((InteractivePageState) -> Void)?
+        var onContentHeightChange: ((CGFloat) -> Void)?
+
+        var keepKey: String?
+        /// The page to show again, between `InteractivePageKeeper.take` and `makeUIView`.
+        var keptWebView: WKWebView?
+        private var isLoaded = false
+        var canBeKept: Bool { isLoaded && !isUnresponsive && !isTornDown }
 
         weak var webView: WKWebView?
         private var didStartInitialLoad = false
@@ -677,6 +728,27 @@ struct InteractivePageWebView: UIViewRepresentable {
         func failClosed(_ message: String) {
             guard !isTornDown else { return }
             onStateChange?(.failedClosed(message))
+        }
+
+        /// The view goes, the page stays as it is and reads nothing until `resume`.
+        func suspend() {
+            heartbeatTask?.cancel()
+            heartbeatTask = nil
+            schemeHandler.cancelAll()
+            schemeHandler.loader = .closed
+            onStateChange = nil
+            onContentHeightChange = nil
+        }
+
+        func resume(_ web: WKWebView, onOutdated: (() -> Void)?) {
+            startHeartbeat(on: web)
+            Task { @MainActor [weak self] in
+                self?.onStateChange?(.ready)
+                guard let handler = self?.schemeHandler, await handler.servedFilesChanged(),
+                      let self, !self.isTornDown
+                else { return }
+                onOutdated?()
+            }
         }
 
         func teardown(webView: WKWebView) {
@@ -767,6 +839,7 @@ struct InteractivePageWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard !isTornDown else { return }
+            isLoaded = true
             onStateChange?(.ready)
             measureHeight(in: webView)
             startHeartbeat(on: webView)
@@ -784,6 +857,7 @@ struct InteractivePageWebView: UIViewRepresentable {
             guard !isTornDown else { return }
             heartbeatTask?.cancel()
             heartbeatTask = nil
+            isLoaded = false
             onStateChange?(.crashed)
         }
 
@@ -892,8 +966,12 @@ struct InteractivePageView: View {
     var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
     var reloadTrigger: Int = 0
+    var keepKey: String? = nil
     var onSave: (() -> Void)? = nil
 
+    /// The page on screen, so that Reload and Stop end it for good.
+    @MainActor private final class Shown { weak var coordinator: InteractivePageWebView.Coordinator? }
+    @State private var shown = Shown()
     @State private var reloadNonce = UUID()
     @State private var token = InteractivePageToken.generate()
     @State private var state: InteractivePageState = .loading
@@ -984,9 +1062,12 @@ struct InteractivePageView: View {
                 loader: assetLoader,
                 agentWorkingDirectory: agentWorkingDirectory,
                 sandboxConfig: sandboxConfig,
+                keepKey: keepKey,
                 onStateChange: { newState in
                     state = newState
-                }
+                },
+                onOutdated: reload,
+                onWebViewCreated: { _, coordinator in shown.coordinator = coordinator }
             )
             .id(reloadNonce)
             .accessibilityIdentifier("interactive-page-webview")
@@ -1009,7 +1090,7 @@ struct InteractivePageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("Stop") {
-                stopped = true
+                stop()
             }
             .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
             .foregroundStyle(Palette.textDim)
@@ -1069,7 +1150,13 @@ struct InteractivePageView: View {
         .accessibilityIdentifier("interactive-page-source")
     }
 
+    private func stop() {
+        shown.coordinator?.keepKey = nil
+        stopped = true
+    }
+
     private func reload() {
+        shown.coordinator?.keepKey = nil
         stopped = false
         showSource = false
         sourceText = nil
@@ -1128,7 +1215,7 @@ struct InteractivePageView: View {
                     id: "page.stop",
                     label: "Stop",
                     icon: "stop.fill",
-                    run: { stopped = true }
+                    run: { stop() }
                 ),
                 at: 0
             )

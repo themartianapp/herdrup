@@ -411,11 +411,17 @@ final class ChatUXSmokeTests: XCTestCase {
         let app = launch(longSession: true, environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
         let panel = element(app, "chat-tools-panel")
         var missing: [String] = []
+        // Read while one chat is open: with a second one kept open behind it, XCTest can report the
+        // button 80 points off and press Terminal beside it (run 52731180322). It stands in the
+        // same place in both.
+        var spot: CGPoint?
         func press(_ place: String) {
             let button = app.buttons.matching(identifier: "chat-tools-toggle").allElementsBoundByIndex
                 .first { $0.isHittableOnScreen }
             guard let button else { missing.append("\(place): no button to press"); return }
-            button.tap()
+            let point = spot ?? CGPoint(x: button.frame.midX, y: button.frame.midY)
+            spot = point
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
             let out = poll(10, every: 0.1) { isOut(panel) }
             record(app, "Right toolbar - \(place)", fullScreen: true)
             guard out else { missing.append("\(place): \(panel.exists ? "\(panel.frame)" : "no panel")"); return }
@@ -489,23 +495,26 @@ final class ChatUXSmokeTests: XCTestCase {
             app.buttons["chat-tools-close"].firstMatch.tap()
             XCTAssertTrue(panel.gone(within: 5), "\(name): the panel closes")
         }
-        // The dim took every press in the first 0.65 seconds.
-        var lost: [String] = []
+        // The dim took every press in the first 0.65 seconds. On a slow simulator a press can come
+        // later than that, which says nothing: at least one of each agent's must be in time.
+        var lost: [String] = [], inTime = Set<String>()
         for (name, wait) in [("llm-opt", 0.3), ("herdr-app", 0.4), ("llm-opt", 0.5), ("herdr-app", 0.3)] {
             app.showSidebarIfHidden()
             let row = app.staticTexts[name].firstMatch
             XCTAssertTrue(row.waitForHittable(timeout: 10), app.debugDescription)
             Thread.sleep(forTimeInterval: 0.6) // the list has slid in
             let agent = CGPoint(x: row.frame.midX, y: row.frame.midY)
-            let press = Date().addingTimeInterval(wait)
+            let picked = Date()
             XCTAssertTrue(touchAtOnce(agent))
-            Thread.sleep(until: press)
+            Thread.sleep(until: picked.addingTimeInterval(wait))
             XCTAssertTrue(touchAtOnce(button))
+            if Date().timeIntervalSince(picked) < 0.65 { inTime.insert(name) }
             guard poll(3, every: 0.2, { isOut(panel) }) else { lost.append("\(name) after \(wait) s"); continue }
             app.buttons["chat-tools-close"].firstMatch.tap()
             XCTAssertTrue(panel.gone(within: 5), "\(name): the panel closes")
         }
         XCTAssertEqual(lost, [], "presses lost right after picking an agent")
+        XCTAssertEqual(inTime.count, 2, "too late to tell: only \(inTime) was pressed within 0.65 s")
     }
 
     func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
