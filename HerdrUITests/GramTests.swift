@@ -172,6 +172,8 @@ final class GramTests: XCTestCase {
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_NEWER": "1"])
         let newest = app.descendants(matching: .any)["gram-bubble-gn14"]
         XCTAssertTrue(newest.exists(within: 10), "the newer messages should load")
+        // On a large iPad the list can float over the feed, whose dim takes the touches.
+        app.dismissOverlaySidebar()
         let rule = assertOpensAtTheUnreadRule(app, count: 3)
         let header = app.buttons["gram-header-pill"]
         XCTAssertLessThan(rule.frame.minY - header.frame.maxY, 120,
