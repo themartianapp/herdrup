@@ -283,8 +283,9 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     let agentWorkingDirectory: String?
     let entryURL: URL?
     var loader: InteractivePageAssetLoader
-    /// The page file as it was served, to see whether it has changed since.
-    private(set) var entry: (path: String, digest: SHA256.Digest)?
+    /// The page file and its scripts, styles and data as they were served, by path, to see whether
+    /// they have changed since. One the page loads `again` it keeps current itself.
+    private var served: [String: (digest: SHA256.Digest, again: Bool)] = [:]
     let enableSecurityHeaders: Bool
     let enableAssetPathPolicy: Bool
 
@@ -420,8 +421,9 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
                 self.totalBytesLoaded += data.count
                 self.servedPaths.append(asset.relativePath)
-                if self.isEntryDocumentRequest(url) {
-                    self.entry = (asset.resolvedPath, SHA256.hash(data: data))
+                if asset.maxBytes == InteractivePagePolicy.maxTextBytes {
+                    let again = self.served[asset.resolvedPath] != nil && !self.isEntryDocumentRequest(url)
+                    self.served[asset.resolvedPath] = (SHA256.hash(data: data), again)
                 }
 
                 let headers: [String: String]
@@ -471,6 +473,16 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
         let taskID = ObjectIdentifier(urlSchemeTask)
         activeTasks.removeValue(forKey: taskID)?.cancel()
         releaseReservation(for: taskID)
+    }
+
+    /// True when a file the page was made from reads differently now. One that can't be read says
+    /// nothing about a change.
+    func servedFilesChanged() async -> Bool {
+        for (path, file) in served where !file.again {
+            guard let data = try? await loader.readAsset(path, InteractivePagePolicy.maxTextBytes) else { continue }
+            if SHA256.hash(data: data) != file.digest { return true }
+        }
+        return false
     }
 
     private func isEntryDocumentRequest(_ url: URL) -> Bool {
@@ -725,16 +737,11 @@ struct InteractivePageWebView: UIViewRepresentable {
         }
 
         func resume(_ web: WKWebView, onOutdated: (() -> Void)?) {
-            let loader = schemeHandler.loader
-            let entry = schemeHandler.entry
             startHeartbeat(on: web)
             Task { @MainActor [weak self] in
                 self?.onStateChange?(.ready)
-                // A page that can't be read now keeps running as it is.
-                guard let entry,
-                      let data = try? await loader.readAsset(entry.path, InteractivePagePolicy.maxTotalPageBytes),
-                      let self, !self.isTornDown,
-                      SHA256.hash(data: data) != entry.digest
+                guard let handler = self?.schemeHandler, await handler.servedFilesChanged(),
+                      let self, !self.isTornDown
                 else { return }
                 onOutdated?()
             }
