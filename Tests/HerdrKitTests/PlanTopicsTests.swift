@@ -24,6 +24,15 @@ final class PlanTopicsTests: XCTestCase {
         XCTAssertTrue(PlanTopics.topics([]).isEmpty)
     }
 
+    /// Topics that take turns: the open one holds the task the status line names, not the first topic.
+    func testCurrentHoldsTheTaskTheStatusLineNames() {
+        for status in [TranscriptTaskStatus.inProgress, .pending] {
+            let items = [task("A", .completed), task("B", status), task("A", status)]
+            XCTAssertEqual(PlanTopics.next(items), 1)
+            XCTAssertEqual(PlanTopics.topics(items).map(\.current), [false, true])
+        }
+    }
+
     func testWhatTheReaderOpenedOrClosedStays() {
         var expanded: Set<String> = []
         XCTAssertTrue(PlanTopics.isOpen("topic/A", usually: true, in: expanded))
