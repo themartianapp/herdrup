@@ -411,11 +411,17 @@ final class ChatUXSmokeTests: XCTestCase {
         let app = launch(longSession: true, environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
         let panel = element(app, "chat-tools-panel")
         var missing: [String] = []
+        // Read while one chat is open: with a second one kept open behind it, XCTest can report the
+        // button 80 points off and press Terminal beside it (run 52731180322). It stands in the
+        // same place in both.
+        var spot: CGPoint?
         func press(_ place: String) {
             let button = app.buttons.matching(identifier: "chat-tools-toggle").allElementsBoundByIndex
                 .first { $0.isHittableOnScreen }
             guard let button else { missing.append("\(place): no button to press"); return }
-            button.tap()
+            let point = spot ?? CGPoint(x: button.frame.midX, y: button.frame.midY)
+            spot = point
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
             let out = poll(10, every: 0.1) { isOut(panel) }
             record(app, "Right toolbar - \(place)", fullScreen: true)
             guard out else { missing.append("\(place): \(panel.exists ? "\(panel.frame)" : "no panel")"); return }
