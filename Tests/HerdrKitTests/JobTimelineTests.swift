@@ -553,7 +553,21 @@ final class JobTimelineTests: XCTestCase {
         // Two opened parts can become one timeline: one press closes it.
         whole.setFoldOpen(true, in: &expanded)
         whole.toggleFold(in: &expanded)
-        XCTAssertEqual(expanded, [])
+        XCTAssertFalse(whole.isFoldOpen(in: expanded))
+        whole.toggleFold(in: &expanded)
+        XCTAssertTrue(whole.isFoldOpen(in: expanded))
+    }
+
+    func testAnOpenedFoldFurtherUpStaysOpenWhenAReloadLeavesItOut() {
+        let older = (1..<9).map { report("a\($0)", at: UInt64($0), body: "line \($0)") }
+        let closing = end("z", at: 9)
+        let newest = (11..<19).map { report("b\($0)", at: UInt64($0), body: "line \($0)") }
+        var expanded = Set<String>()
+        jobs(older + [closing] + newest)[0].toggleFold(in: &expanded)
+        JobTimelineRow.syncFoldKeys(of: jobs(newest), in: &expanded)
+        let whole = jobs(older + [closing] + newest)
+        JobTimelineRow.syncFoldKeys(of: whole, in: &expanded)
+        XCTAssertEqual(whole.map { $0.isFoldOpen(in: expanded) }, [true, false])
     }
 
     func testAnOpenedFoldStaysOpenWhenAReloadKeepsOnlyLaterReports() {
