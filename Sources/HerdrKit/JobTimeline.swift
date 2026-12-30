@@ -367,12 +367,19 @@ public enum JobTimeline {
         let tail = command.range(of: #"(?:\\n|[\s;)&\\"'])*$"#, options: .regularExpression)
             .map { command[$0].replacingOccurrences(of: #"\n"#, with: "") } ?? ""
         let close = [(#"""#, #"""#), ("'", "'"), (#"\"#, #"\\"#)].filter { tail.contains($0.0) }.map(\.1).joined()
+        // Each character matches in one way only, or a run of continued lines takes for ever.
+        let continued = close.contains(#"\"#) ? "" : #"\\\n|"#
         return try? NSRegularExpression(
-            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"(?:\\n|\\\n|[\s;)"# + close + #"])*&(?![&>])"#)
+            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"(?:\\n|"# + continued + #"[\s;)"# + close + #"])*&(?![&>])"#)
     }
 
-    /// One step can start several jobs, each with a command of its own.
-    private static func claim(_ stepID: String, _ command: String) -> String { "\(stepID)\n\(command)" }
+    /// Where a title cuts a command depends on the job's label, so only what both hold is compared.
+    private static func sameCommand(_ a: String, _ b: String) -> Bool {
+        func starts(_ long: String, with cut: String) -> Bool {
+            cut.firstIndex(of: "…").map { long.hasPrefix(cut[..<$0]) } ?? false
+        }
+        return a == b || starts(a, with: b) || starts(b, with: a)
+    }
 
     private static func bareDetail(
         for stepID: String,
@@ -393,7 +400,7 @@ public enum JobTimeline {
         firstID: String,
         label: String,
         command: String,
-        claimed: [String: String],
+        claimed: [String: [(label: String, command: String)]],
         cache: JobTimelineStartCache
     ) -> (stepID: String, intent: String, tsMs: UInt64)? {
         guard let oldestID = entries.first?.id else { return nil }
@@ -438,7 +445,8 @@ public enum JobTimeline {
 
         // A step that started another job may have started this one too, or not: no guess at an older one.
         let chosen: Candidate?
-        if let newest = wholes.first, (claimed[claim(newest.id, command)] ?? label) == label {
+        if let newest = wholes.first,
+           !(claimed[newest.id] ?? []).contains(where: { $0.label != label && sameCommand($0.command, command) }) {
             let rival = wholes.contains { candidate in
                 candidate.intent != newest.intent
                     && (newest.tsMs <= candidate.tsMs || newest.tsMs - candidate.tsMs < rivalMs)
@@ -487,7 +495,8 @@ public enum JobTimeline {
         // The rows each note begins, by their place in `rows`.
         var begun: [String: [Int]] = [:]
         var open: [String: (row: Int, command: String, ended: Bool)] = [:]
-        var claimed: [String: String] = [:]
+        /// The jobs a step started, by its id: it can start several, each with a command of its own.
+        var claimed: [String: [(label: String, command: String)]] = [:]
         // The step of each job that has not ended: no later step can have started it.
         var started: [String: (command: String, step: (stepID: String, intent: String, tsMs: UInt64)?)] = [:]
         var held = Set<String>()
@@ -523,7 +532,7 @@ public enum JobTimeline {
                         )
                     }
                     if let start {
-                        claimed[claim(start.stepID, report.command)] = report.label
+                        claimed[start.stepID, default: []].append((label: report.label, command: report.command))
                     }
                     if !report.ended { started[report.label] = (command: report.command, step: start) }
                     begun[entry.id, default: []].append(rows.count)

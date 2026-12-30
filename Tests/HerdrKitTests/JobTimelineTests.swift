@@ -366,6 +366,30 @@ final class JobTimelineTests: XCTestCase {
             ]),
             ["First run", "First run", "Second run"]
         )
+        // A title cuts a long command where the job's label leaves it room: the same command all the same.
+        let many = "bun run test " + String(repeating: "--only one/two.test.ts ", count: 8)
+        func cut(_ id: String, at minutes: UInt64, _ label: String, room: Int) -> TranscriptEntry {
+            TranscriptEntry(
+                id: id, tsMs: minutes * minMs,
+                kind: .note(TranscriptNote(
+                    source: .other, title: "Background job \(label) (\(many.prefix(room))…", body: "built")))
+        }
+        XCTAssertEqual(
+            names([
+                bashStep("s1", at: 1, "First run", many), cut("a", at: 2, "job-9", room: 90),
+                bashStep("s2", at: 20, "", many), cut("b", at: 21, "job-10", room: 89),
+            ]),
+            ["First run", "job-10"]
+        )
+        // A command that ends in a backslash, on many continued lines, is read at once.
+        let listing = #"find . -exec ls {} \;"#
+        XCTAssertEqual(
+            names([
+                bashStep("s1", at: 1, "Listing", listing + String(repeating: "\\\n", count: 60) + "echo done"),
+                told("a", at: 2, "job-1", listing),
+            ]),
+            ["job-1"]
+        )
         // The same command in the foreground of a later script started no job.
         let foreground = bashStep("s2", at: 20, "Committing", "cd /work\nbun run test\ngit commit -m done")
         XCTAssertEqual(names([short, foreground, told("a", at: 21, "job-1")]), ["Running all tests"])
