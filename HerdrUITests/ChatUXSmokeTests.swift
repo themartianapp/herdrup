@@ -1011,7 +1011,8 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "To-do: everything opened")
 
         build.tap()
-        XCTAssertTrue(rows[2].gone(within: 5), app.debugDescription)
+        // The status line keeps naming item three, the one in progress.
+        XCTAssertTrue(rows[3].gone(within: 5), app.debugDescription)
         XCTAssertTrue(rows[5].exists, "the topic the reader opened stays open")
     }
 
