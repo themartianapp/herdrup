@@ -20,7 +20,7 @@ commits are its only record of who is in it: `step` reads the members back from 
 runner the simulator would not launch: ask for a rerun, do not split) or stale (a member moved,
 closed, went red or was withdrawn, or main has since changed a file the batch changes or one
 that affects everything: close its pull request, then start again). A change to UI test selectors
-with Swift sources may cross unrelated non-app changes. `main_ahead` counts the commits on main that the batch was
+with Swift sources may cross independent relay or documentation changes. `main_ahead` counts the commits on main that the batch was
 not tested with, `overlap` names those files. It changes nothing unless told to: --split replaces a red batch with
 its two halves, --land merges a green one at exactly the tested head.
 """
@@ -34,8 +34,8 @@ import tempfile
 import time
 import urllib.request
 
-from changed_tests import UI_SELECTOR
-from ci_scope import BUILD_DIRS, is_no_ui_path
+from ci_scope import BUILD_DIRS
+from macserve_config import UI_SELECTOR
 
 REPO = "themartianapp/herdrup"
 READY = "ci/batch"
@@ -64,15 +64,16 @@ def git(*args, check=True):
 def changed(base, head):
     """Root-relative paths -> regular file wherever present. A rename counts as both names."""
     fork = git("merge-base", base, head).stdout.strip()
-    diff = git("diff", "--raw", "--no-renames", "--no-relative", "-z", fork, head).stdout
+    # Text mode folds CR into LF and replaces undecodable bytes, merging distinct paths.
+    diff = subprocess.check_output(["git", "diff", "--raw", "--no-renames", "--no-relative", "-z", fork, head])
     # With renames off, every header has exactly one path. Inspect both modes: even a
     # .swift file can link outside the build directories. 000000 means add or delete.
-    fields = iter(diff.split("\0"))
-    regular = {"000000", "100644", "100755"}
+    fields = iter(diff.split(b"\0"))
+    regular = {b"000000", b"100644", b"100755"}
     paths = {}
     for header, path in zip(fields, fields):
-        old, new, _ = header[1:].split(" ", 2)
-        paths[path] = old in regular and new in regular
+        old, new, _ = header[1:].split(b" ", 2)
+        paths[path.decode("utf-8", "surrogateescape")] = old in regular and new in regular
     return paths
 
 
@@ -198,11 +199,20 @@ def only_ui_selectors(main, head):
     return configs[0] == configs[1]
 
 
+def independent_of_swift(path):
+    """Skipping the simulator alone isn't enough. Linux Swift tests also read the
+    account service's vectors and the source layout in docs/DESIGN.md."""
+    return (path.startswith(("GuestRelay/src/", "GuestRelay/test/"))
+            or (path.startswith(("docs/", "GuestRelay/")) and path.endswith(".md")
+                and path != "docs/DESIGN.md"))
+
+
 def overlap(head, main):
     """Files that make `head` untested on top of `main`: changed on both sides since they parted,
-    or on either side and shared by everything. Simulator shards stay tested over changes
-    that skip the simulator, provided the batch cannot change the app's build inputs."""
-    theirs = changed(head, main).keys()
+    or on either side and shared by everything. Simulator shards can cross a narrow
+    set of changes independent of both the app and its Linux tests."""
+    incoming = changed(head, main)
+    theirs = incoming.keys()
     if not theirs:
         return []
     inputs = changed(main, head)
@@ -211,7 +221,7 @@ def overlap(head, main):
     # A project or package manifest can make a previously unrelated path a build input.
     # So can a script shard. Only test selectors can cross unrelated main changes.
     if (shared == {SIMULATOR_CONFIG} and SIMULATOR_CONFIG in ours
-            and all(is_no_ui_path(f) for f in theirs)
+            and all(incoming.values()) and all(independent_of_swift(f) for f in theirs)
             and all(f == SIMULATOR_CONFIG or (f.startswith(BUILD_DIRS) and f.endswith(".swift"))
                     for f in ours)
             and all(inputs.values())

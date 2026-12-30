@@ -36,7 +36,7 @@ import tempfile
 import textwrap
 import unittest
 
-from changed_tests import IPHONE_SHARDS, UI_SELECTOR
+from macserve_config import IPHONE_SHARDS, UI_SELECTOR
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE_SHARD = "smoke"
