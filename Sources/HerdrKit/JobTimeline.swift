@@ -50,7 +50,8 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         self.running = running
     }
 
-    private static func foldKey(_ report: String) -> String { "job-fold:\(report)" }
+    private static let foldPrefix = "job-fold:"
+    private static func foldKey(_ report: String) -> String { foldPrefix + report }
 
     /// The keys in `expanded` that hold this timeline's fold open.
     public func openFoldKeys(in expanded: Set<String>) -> [String] {
@@ -77,6 +78,19 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         } else {
             expanded.subtract(openFoldKeys(in: expanded))
         }
+    }
+
+    /// Brings the fold keys in `expanded` in step with the timelines `jobs` now in the chat: an open
+    /// fold also counts its newly joined reports, so it stays open when a reload keeps only those,
+    /// and keys of reports no longer there go, so an older page cannot open a fold closed meanwhile.
+    public static func syncFoldKeys(of jobs: [JobTimelineRow], in expanded: inout Set<String>) {
+        var known = Set<String>()
+        for job in jobs {
+            let keys = job.reports.map { foldKey($0.id) }
+            known.formUnion(keys)
+            if job.isFoldOpen(in: expanded) { expanded.formUnion(keys) }
+        }
+        expanded = expanded.filter { !$0.hasPrefix(foldPrefix) || known.contains($0) }
     }
 
     /// Toggles whether the folded middle reports of this timeline are expanded in `expanded`.

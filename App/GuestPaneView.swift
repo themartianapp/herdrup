@@ -488,6 +488,7 @@ struct GuestPaneView: View {
         }
         .countsPageRenders()
         .padding(.trailing, dockedToolsTrailingInset)
+        .opacity(canDockTools && toolsCoverChat ? 0 : 1)
         .overlay { toolsOverlay }
         .sheet(isPresented: phoneToolsSheetBinding) { phoneToolsSheet }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in

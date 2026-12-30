@@ -8398,6 +8398,9 @@ struct TerminalPaneContent: View {
                     }
             }
             .padding(.trailing, dockedToolsTrailingInset)
+            // Keep the chat mounted, but show only the pane ground through the full-size
+            // panel's margins. A phone sheet still needs the chat behind it.
+            .opacity(canDockTools && toolsCoverChat ? 0 : 1)
             .allowsHitTesting(!toolsCoverChat)
             .accessibilityHidden(toolsCoverChat)
             .overlay {

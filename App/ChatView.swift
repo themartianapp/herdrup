@@ -3650,13 +3650,18 @@ struct ChatView: View {
     }
 
     private func syncOpenGroups() {
-        guard !expanded.isEmpty else { return }
+        // A chat that is just being loaded again has no rows yet: nothing in it closed.
+        guard !expanded.isEmpty, !model.rows.isEmpty else { return }
         var next = expanded
+        var jobs: [JobTimelineRow] = []
         for row in model.rows {
             if case .agentGroup(let group) = row {
                 group.syncOpenKeys(in: &next)
+            } else if case .item(.job(let job)) = row {
+                jobs.append(job)
             }
         }
+        JobTimelineRow.syncFoldKeys(of: jobs, in: &next)
         if next != expanded { expanded = next }
     }
 
