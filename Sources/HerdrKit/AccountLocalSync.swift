@@ -350,7 +350,8 @@ public struct AccountLocalSync {
             }
         }
         applying(true)
-        var changes = mergeMachines(hostMirror, known: knownHosts, dirty: edits.machines, into: &summary)
+        var changes = mergeMachines(hostMirror, known: knownHosts, refused: afterState.refusedMachines,
+                                    dirty: edits.machines, into: &summary)
         let creates = mergePrompts(promptMirror, known: knownPrompts, refused: afterState.refusedPrompts,
                                    dirty: edits.prompts, into: &summary)
         changes += mergeSettings(
@@ -455,14 +456,24 @@ public struct AccountLocalSync {
     }
 
     /// Writes the account's machines into the store; returns the changes to push.
-    private func mergeMachines(_ mirror: [SyncItem], known: Set<String>, dirty: Set<UUID>,
-                               into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
+    private func mergeMachines(_ mirror: [SyncItem], known: Set<String>, refused: [String: SyncHost]?,
+                               dirty: Set<UUID>, into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
         let dirtyIDs = Set(dirty.map(Self.id))
         let mirror = mirror.filter { !dirtyIDs.contains($0.key.id) }
         let byID = Dictionary(mirror.map { ($0.key.id, $0) }) { first, _ in first }
         let machines = store.machines.filter { !dirty.contains($0.id) }.compactMap { machine -> (LocalMachine, SyncHostMerge.Local)? in
             guard let body = Self.syncBody(machine, label: nil) else { return nil }
             return (machine, SyncHostMerge.Local(id: Self.id(machine.id), body: body))
+        }
+        // A restore starts out as a new machine. If another deletion refused it,
+        // that deletion wins over the refused copy, but not over a later edit.
+        var known = known
+        if let refused {
+            for (machine, local) in machines {
+                guard let rejected = refused[local.id] else { continue }
+                if Self.sameFields(machine, rejected) { known.insert(local.id) }
+                else { known.remove(local.id) }
+            }
         }
         let plan = SyncHostMerge.plan(local: machines.map { $0.1 }, mirror: mirror, known: known)
         var changes: [(SyncKey, SyncBody?)] = plan.delete.map { (SyncKey(.hosts, $0), nil) }
