@@ -544,6 +544,28 @@ final class JobTimelineTests: XCTestCase {
         XCTAssertEqual(expanded, [])
     }
 
+    func testAnOpenedFoldStaysOpenWhenAReloadKeepsOnlyLaterReports() {
+        let entries = (1..<21).map { report("r\($0)", at: UInt64($0), body: "line \($0)") }
+        var expanded: Set<String> = ["other"]
+        jobs(Array(entries.prefix(10)))[0].toggleFold(in: &expanded)
+        JobTimelineRow.syncFoldKeys(of: jobs(entries), in: &expanded)
+        let reloaded = jobs(Array(entries.dropFirst(11)))
+        JobTimelineRow.syncFoldKeys(of: reloaded, in: &expanded)
+        XCTAssertTrue(reloaded[0].isFoldOpen(in: expanded))
+        XCTAssertTrue(expanded.contains("other"))
+    }
+
+    func testAFoldClosedAfterAReloadStaysClosedWhenOlderReportsLoad() {
+        let entries = (1..<11).map { report("r\($0)", at: UInt64($0), body: "line \($0)") }
+        var expanded = Set<String>()
+        jobs(entries)[0].toggleFold(in: &expanded)
+        let reloaded = jobs(Array(entries.dropFirst(2)))
+        JobTimelineRow.syncFoldKeys(of: reloaded, in: &expanded)
+        reloaded[0].toggleFold(in: &expanded)
+        JobTimelineRow.syncFoldKeys(of: jobs(entries), in: &expanded)
+        XCTAssertFalse(jobs(entries)[0].isFoldOpen(in: expanded))
+    }
+
     func testEndLineAndFoldedSearchMatch() {
         let okEnd = TranscriptNote(source: .asyncResult, title: "Background job x (cmd)", body: "done", jobStatuses: ["completed"])
         XCTAssertEqual(JobTimeline.endLine(for: okEnd), JobTimelineEndLine(text: "Finished", state: .finished, sheetTitle: "Background job finished"))
