@@ -52,7 +52,7 @@ final class AccountSignInTests: XCTestCase {
     }
 
     /// Runs the sheet's real 45 second wait.
-    func testTryAgainTappedTwiceLeavesNoLoginPaneOpen() async throws {
+    func testRetryIsUnavailableWhileReplacingTheLoginPane() async throws {
         try await showSheet()
         let ready = await waitFor("Paste the code you get back") { self.field() != nil }
         XCTAssertTrue(ready, "on screen: \(labels())")
@@ -63,13 +63,13 @@ final class AccountSignInTests: XCTestCase {
 
         box.update { $0.holdCloses = true }
         try await press("Try again")
-        let closing = await waitForBox { $0.closed == 1 }
+        let closing = await waitForBox { $0.closed == 1 && $0.opened >= 2 }
         XCTAssertTrue(closing, "the retry closes the pane it replaces")
-        // The box hasn't answered that close yet: tap again, if the button is still there.
-        _ = enabledButton("Try again")?.accessibilityActivate()
+        XCTAssertNil(enabledButton("Try again"), "another retry must be unavailable during replacement")
         box.update { $0.holdCloses = false }
         let retried = await waitFor("Paste the code you get back") { self.field() != nil }
         XCTAssertTrue(retried, "on screen: \(labels())")
+        XCTAssertEqual(box.update { $0.opened }, 2, "only one replacement should open")
 
         try await press("Close")
         let clean = await waitForBox { $0.panes.isEmpty }
@@ -106,17 +106,59 @@ final class AccountSignInTests: XCTestCase {
         XCTAssertTrue(clean, "still open on the box: \(box.update { $0.panes })")
     }
 
-    func testSignInTappedTwiceSendsTheCodeOnce() async throws {
+    func testSignInIsUnavailableWhilePreparingTheCode() async throws {
         try await showSheet()
         let ready = await waitFor("Paste the code you get back") { self.field() != nil }
         XCTAssertTrue(ready, "on screen: \(labels())")
         try XCTUnwrap(field()).insertText("code-1")
+        box.update { $0.holdReads = true }
+        defer { box.update { $0.holdReads = false } }
         try await press("Sign in")
-        _ = enabledButton("Sign in")?.accessibilityActivate()
-        let sent = await waitFor("Signing you in…")
-        XCTAssertTrue(sent, "on screen: \(labels())")
-        try await Task.sleep(for: .seconds(1))
+        let busy = await waitFor("Signing you in…")
+        XCTAssertTrue(busy, "the baseline read must already show progress")
+        XCTAssertNil(enabledButton("Sign in"), "another submission must be unavailable during preparation")
+        box.update { $0.holdReads = false }
+        let sent = await waitForBox { $0.entered.count == 2 }
+        XCTAssertTrue(sent)
         XCTAssertEqual(box.update { $0.typed.filter { $0 == "code-1" }.count }, 1)
+    }
+
+    func testSwitchWhileStartingDoesNotRunTheOldCommand() async throws {
+        try await switchDuringWrite(submit: false)
+    }
+
+    func testSwitchWhileSubmittingDoesNotSendTheOldCode() async throws {
+        try await switchDuringWrite(submit: true)
+    }
+
+    private func switchDuringWrite(submit: Bool) async throws {
+        defer { box.update { $0.holdWrite = false; $0.delayRemoval = false } }
+        box.update { $0.holdWrite = !submit }
+        try await showSheet()
+        if submit {
+            let ready = await waitFor("Paste the code you get back") { self.field() != nil }
+            XCTAssertTrue(ready)
+            try XCTUnwrap(field()).insertText("code-1")
+            box.update { $0.holdWrite = true }
+            try await press("Sign in")
+        }
+        let suspended = await waitForBox { $0.writeWaiting }
+        XCTAssertTrue(suspended)
+        box.update { $0.delayRemoval = true }
+        try await press("Use a setup token instead")
+        let replaced = await waitForBox { $0.entered.last == "w1:p2" && $0.panes.count == 2 && $0.closed == 1 }
+        XCTAssertTrue(replaced)
+        let ready = await waitFor("Paste the code you get back") { self.field() != nil }
+        XCTAssertTrue(ready)
+        box.update { $0.holdWrite = false }
+        let answered = await waitForBox { !$0.writeWaiting }
+        XCTAssertTrue(answered)
+        // Drive the replacement through the same RPCs before checking the old pane.
+        try XCTUnwrap(field()).insertText("code-2")
+        try await press("Sign in")
+        let completed = await waitForBox { $0.entered.filter { $0 == "w1:p2" }.count == 2 }
+        XCTAssertTrue(completed)
+        XCTAssertEqual(box.update { $0.entered.filter { $0 == "w1:p1" }.count }, submit ? 1 : 0)
     }
 
     /// The launch couldn't delete the last account's file, so it syncs in memory. The next
@@ -238,6 +280,11 @@ private final class LoginBox: HerdrTransport, @unchecked Sendable {
         /// The box does what it is asked but its answer is still on the way.
         var holdOpens = false
         var holdCloses = false
+        var holdReads = false
+        var holdWrite = false
+        var writeWaiting = false
+        var delayRemoval = false
+        var entered: [String] = []
     }
 
     private let lock = NSLock()
@@ -273,14 +320,23 @@ private final class LoginBox: HerdrTransport, @unchecked Sendable {
             result = #"{"type":"pane_info","pane":{"pane_id":"\#(pane)"}}"#
         case "pane.send_text":
             update { $0.typed.append(params?["text"] as? String ?? "") }
+            if params?["pane_id"] as? String == "w1:p1", now.holdWrite {
+                update { $0.writeWaiting = true }
+                while update({ $0.holdWrite }) { try await Task.sleep(for: .milliseconds(20)) }
+                update { $0.writeWaiting = false }
+            }
             result = #"{"type":"ok"}"#
-        case "agent.read": result = #"{"type":"pane_read","read":{"pane_id":"w1:p9","text":"Open https://example.com/oauth to sign in"}}"#
+        case "pane.send_keys":
+            update { $0.entered.append(params?["pane_id"] as? String ?? "") }
+            result = #"{"type":"ok"}"#
+        case "agent.read":
+            while update({ $0.holdReads }) { try await Task.sleep(for: .milliseconds(20)) }
+            result = #"{"type":"pane_read","read":{"pane_id":"w1:p9","text":"Open https://example.com/oauth to sign in"}}"#
         case "accounts.list": result = #"{"type":"accounts_list","accounts":[\#(Self.account(email: now.email))]}"#
         case "pane.close":
-            update {
-                $0.closed += 1
-                $0.panes.remove(params?["pane_id"] as? String ?? "")
-            }
+            update { $0.closed += 1 }
+            while update({ $0.delayRemoval }) { try await Task.sleep(for: .milliseconds(20)) }
+            update { $0.panes.remove(params?["pane_id"] as? String ?? "") }
             while update({ $0.holdCloses }) { try await Task.sleep(for: .milliseconds(20)) }
             result = #"{"type":"ok"}"#
         default: result = #"{"type":"ok"}"#
