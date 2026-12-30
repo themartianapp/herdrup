@@ -20,6 +20,8 @@ final class ChatViewTests: XCTestCase {
     }
 
     private func openAgent(_ name: String, in app: XCUIApplication) {
+        // A portrait iPad puts the list away once an agent is picked.
+        app.showSidebarIfHidden()
         let row = app.staticTexts[name].firstMatch
         XCTAssertTrue(row.exists(within: 12), "the home should list \(name)")
         row.tap()
@@ -322,7 +324,8 @@ final class ChatViewTests: XCTestCase {
         let app = launch("chatview", ["HERDR_SIDE_PANEL_FIXTURE": "page"], still: false)
         openAgent("herdr-app", in: app)
         let page = app.webViews.firstMatch
-        XCTAssertTrue(page.staticTexts["Not added yet"].exists(within: 15), app.debugDescription)
+        // The first page of a fresh simulator took over 20 s to paint (run 52726708984, iPad).
+        XCTAssertTrue(page.staticTexts["Not added yet"].exists(within: 60), app.debugDescription)
         page.buttons["Add gift box"].tap()
         page.buttons["Add gift box"].tap()
         XCTAssertTrue(page.staticTexts["Added 2"].exists(within: 5))

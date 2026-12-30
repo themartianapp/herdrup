@@ -283,9 +283,10 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     let agentWorkingDirectory: String?
     let entryURL: URL?
     var loader: InteractivePageAssetLoader
-    /// The page file and its scripts, styles and data as they were served, by path, to see whether
-    /// they have changed since. One the page loads `again` it keeps current itself.
-    private var served: [String: (digest: SHA256.Digest, again: Bool)] = [:]
+    /// The page file and every file it asked for as they were served, by path, to see whether they
+    /// have changed since. No digest: it could not be read. One the page loads `again` it keeps
+    /// current itself.
+    private var served: [String: (digest: SHA256.Digest?, maxBytes: Int, again: Bool)] = [:]
     let enableSecurityHeaders: Bool
     let enableAssetPathPolicy: Bool
 
@@ -421,10 +422,7 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 }
                 self.totalBytesLoaded += data.count
                 self.servedPaths.append(asset.relativePath)
-                if asset.maxBytes == InteractivePagePolicy.maxTextBytes {
-                    let again = self.served[asset.resolvedPath] != nil && !self.isEntryDocumentRequest(url)
-                    self.served[asset.resolvedPath] = (SHA256.hash(data: data), again)
-                }
+                self.remember(asset, url: url, digest: SHA256.hash(data: data))
 
                 let headers: [String: String]
                 if enableSecurityHeaders,
@@ -458,6 +456,7 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
                 guard let self, self.activeTasks[taskID] != nil, !Task.isCancelled else { return }
                 self.lastRefusalError = error
                 self.refusedPaths.append(asset.relativePath)
+                self.remember(asset, url: url, digest: nil)
                 if self.isEntryDocumentRequest(url) {
                     urlSchemeTask.didFailWithError(error)
                 } else {
@@ -475,11 +474,16 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
         releaseReservation(for: taskID)
     }
 
-    /// True when a file the page was made from reads differently now. One that can't be read says
-    /// nothing about a change.
+    private func remember(_ asset: InteractivePageAssetRequest, url: URL, digest: SHA256.Digest?) {
+        let again = served[asset.resolvedPath] != nil && !isEntryDocumentRequest(url)
+        served[asset.resolvedPath] = (digest, asset.maxBytes, again)
+    }
+
+    /// True when a file the page asked for once reads differently now, or can be read only now. One
+    /// that can't be read now says nothing about a change.
     func servedFilesChanged() async -> Bool {
         for (path, file) in served where !file.again {
-            guard let data = try? await loader.readAsset(path, InteractivePagePolicy.maxTextBytes) else { continue }
+            guard let data = try? await loader.readAsset(path, file.maxBytes) else { continue }
             if SHA256.hash(data: data) != file.digest { return true }
         }
         return false
