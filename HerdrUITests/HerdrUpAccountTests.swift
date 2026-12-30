@@ -47,7 +47,7 @@ final class HerdrUpAccountTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["pairing-prerequisite-tailscale"].exists(within: 8),
                       "Connect your computer opens the pairing prerequisites")
         XCTAssertTrue(app.buttons["Copy command: curl -fsSL https://herdrup.app/install.sh | sh"].exists(within: 3))
-        XCTAssertTrue(app.buttons["Copy command: herdr pair"].exists)
+        XCTAssertTrue(app.buttons["Copy command: curl -fsSL https://herdrup.app/pair | sh"].exists)
         XCTAssertFalse(app.otherElements["account-onboarding"].exists, "1B is answered and stays gone")
     }
 

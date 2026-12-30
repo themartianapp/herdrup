@@ -1100,9 +1100,9 @@ enum HerdrSetup {
     /// produces a herdr with no `api-bridge`, which this app cannot drive.
     static let installCommand =
         "curl -fsSL https://herdrup.app/install.sh | sh"
-    static let pairCommand = "herdr pair"
-    static let openQRCommand = "herdr pair --open"
-    static let saveQRCommand = "herdr pair --qr-file ~/Desktop/herdr-pair.svg"
+    /// Prints a pairing code on any computer with SSH; ordinary herdr has no pair command.
+    static let pairCommand = "curl -fsSL https://herdrup.app/pair | sh"
+    static let saveQRCommand = pairCommand + " -s -- --qr-file ~/Desktop/herdr-pair.svg"
     /// Starts herdr (and its server, which keeps running after the window closes).
     static let startCommand = "herdr"
     /// Stops the running server so the next `startCommand` runs the installed version.
@@ -1798,7 +1798,7 @@ struct ConnectView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("paired-machine-\(saved.label)")
                 Spacer(minLength: 8)
-                Button("Use herdr pair") { PairingRouter.shared.scan() }
+                Button("Pair with a code") { PairingRouter.shared.scan() }
                     .buttonStyle(.capsule(.secondary))
                     .lineLimit(1)
                     .fixedSize()

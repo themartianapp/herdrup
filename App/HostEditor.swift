@@ -293,7 +293,7 @@ struct HostEditor: View {
                                     + "or ⇧⌘G and type the path.", color: Palette.textFaint)
                         } else {
                             // The key is on the computer, not on this device.
-                            caption("Easier: run herdr pair on the computer and scan the code.",
+                            caption("Easier: run the pairing command on the computer and scan the code.",
                                     color: Palette.textFaint)
                         }
 
