@@ -434,14 +434,16 @@ final class ChatUXSmokeTests: XCTestCase {
     }
 
     /// A finger rarely meets the middle of the button, stays a moment and slips a little: the
-    /// whole button answers all of it.
+    /// whole button answers all of it, and right after an agent was picked too.
     func testRightToolbarButtonAnswersAFingerAnywhereOnIt() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
+        XCUIDevice.shared.orientation = .portrait
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
         let panel = element(app, "chat-tools-panel")
         let button = app.buttons["chat-tools-toggle"].firstMatch
         waitForChat("herdr-app", in: app)
         XCTAssertTrue(button.waitForHittable(timeout: 10), app.debugDescription)
+        let frame = try XCTUnwrap(button.frameOnScreen, app.debugDescription)
         var unanswered: [String] = []
         let places: [(String, CGVector)] = [
             ("middle", CGVector(dx: 0.5, dy: 0.5)), ("left", CGVector(dx: 0.12, dy: 0.5)),
@@ -466,6 +468,44 @@ final class ChatUXSmokeTests: XCTestCase {
         }
         record(app, "Right toolbar button - after every press", fullScreen: true)
         XCTAssertEqual(unanswered, [])
+        assertToolbarAnswersRightAfterPickingAnAgent(frame, in: app)
+    }
+
+    /// Upright, the agents float over the chat on a dim that takes the presses. Once an agent is
+    /// picked the chat's buttons must answer at once, not when the dim's animation has run out.
+    /// `frame` is the toolbar button's, read while one chat was open: with a second one kept open
+    /// behind it, XCTest reports a wrong frame.
+    private func assertToolbarAnswersRightAfterPickingAnAgent(_ frame: CGRect, in app: XCUIApplication) {
+        let panel = element(app, "chat-tools-panel")
+        let button = CGPoint(x: frame.midX, y: frame.midY)
+        // Each chat is opened once first, so that the presses below meet a chat that is ready. At
+        // rest a touch at that point must open its panel, or those presses say nothing.
+        for name in ["llm-opt", "herdr-app"] {
+            app.showSidebarIfHidden()
+            selectAgent(name, in: app)
+            waitForChat(name, in: app)
+            XCTAssertTrue(touchAtOnce(button), "XCTest did not send the touch")
+            XCTAssertTrue(poll(3, every: 0.2) { isOut(panel) }, "\(name): \(frame) is not the button")
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            XCTAssertTrue(panel.gone(within: 5), "\(name): the panel closes")
+        }
+        // The dim took every press in the first 0.65 seconds.
+        var lost: [String] = []
+        for (name, wait) in [("llm-opt", 0.3), ("herdr-app", 0.4), ("llm-opt", 0.5), ("herdr-app", 0.3)] {
+            app.showSidebarIfHidden()
+            let row = app.staticTexts[name].firstMatch
+            XCTAssertTrue(row.waitForHittable(timeout: 10), app.debugDescription)
+            Thread.sleep(forTimeInterval: 0.6) // the list has slid in
+            let agent = CGPoint(x: row.frame.midX, y: row.frame.midY)
+            let press = Date().addingTimeInterval(wait)
+            XCTAssertTrue(touchAtOnce(agent))
+            Thread.sleep(until: press)
+            XCTAssertTrue(touchAtOnce(button))
+            guard poll(3, every: 0.2, { isOut(panel) }) else { lost.append("\(name) after \(wait) s"); continue }
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            XCTAssertTrue(panel.gone(within: 5), "\(name): the panel closes")
+        }
+        XCTAssertEqual(lost, [], "presses lost right after picking an agent")
     }
 
     func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
@@ -989,34 +1029,31 @@ final class ChatUXSmokeTests: XCTestCase {
         statusLine.tap()
     }
 
-    func testPlanCardCollapsesToTheCurrentWork() {
+    func testToDoShowsTheCurrentTopicAndWhatIsLeftOfTheOthers() {
         let app = launch(plan: "six")
         openStatusBoard(in: app)
-        let toggle = app.buttons["chat-plan-toggle"]
-        XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
-        XCTAssertEqual(toggle.label, "To-do, 2 of 6 done")
+        let topics = app.buttons.matching(identifier: "chat-plan-topic")
+        let build = topics.element(boundBy: 0), ship = topics.element(boundBy: 1)
+        XCTAssertTrue(build.exists(within: 12), app.debugDescription)
+        XCTAssertEqual([build.label, ship.label], ["Build, 2 of 4 left", "Ship, 2 of 2 left"])
         let rows = ["one", "two", "three", "four", "five", "six"].map { app.staticTexts["Plan item \($0)"] }
-        XCTAssertEqual(rows.map(\.exists), [false, false, true, true, true, false],
-                       "collapsed shows the in-progress item and the next two: \(app.debugDescription)")
-        XCTAssertTrue(app.staticTexts["Build"].exists)
-        XCTAssertTrue(app.staticTexts["Ship"].exists)
-        let more = app.buttons["chat-plan-more"]
-        XCTAssertTrue(more.exists, app.debugDescription)
-        XCTAssertEqual(more.label, "+3 more")
-        record(app, "Collapsed TODO shows the current work and +3 more")
+        XCTAssertEqual(rows.map(\.exists), [false, false, true, true, false, false],
+                       "only what is left of the topic the agent works on: \(app.debugDescription)")
+        record(app, "To-do: the current topic open, the other in one line")
 
-        toggle.tap()
+        let done = app.buttons["chat-plan-more"]
+        XCTAssertEqual(done.label, "2 done")
+        done.tap()
         XCTAssertTrue(rows[0].exists(within: 5), app.debugDescription)
+        ship.tap()
+        XCTAssertTrue(rows[5].exists(within: 5), app.debugDescription)
         XCTAssertEqual(rows.map(\.exists), Array(repeating: true, count: 6))
-        XCTAssertFalse(more.exists, "expanded, nothing is hidden")
-        record(app, "Expanded TODO shows every item")
+        record(app, "To-do: everything opened")
 
-        toggle.tap()
-        XCTAssertTrue(rows[0].gone(within: 5), app.debugDescription)
-        XCTAssertTrue(more.exists)
-        more.tap()
-        XCTAssertTrue(rows[5].exists(within: 5), "+3 more expands too: \(app.debugDescription)")
-        XCTAssertEqual(rows.map(\.exists), Array(repeating: true, count: 6))
+        build.tap()
+        // The status line keeps naming item three, the one in progress.
+        XCTAssertTrue(rows[3].gone(within: 5), app.debugDescription)
+        XCTAssertTrue(rows[5].exists, "the topic the reader opened stays open")
     }
 
     /// Round 3 item 1: omp's `task` subagents show under the plan like the terminal's
@@ -1027,7 +1064,7 @@ final class ChatUXSmokeTests: XCTestCase {
         openStatusBoard(in: app)
         let toggle = app.buttons["chat-subagents-toggle"]
         XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
-        XCTAssertEqual(toggle.label, "Subagents, 2 running")
+        XCTAssertEqual(toggle.label, "Helpers, 2 running")
         let rows = app.descendants(matching: .any).matching(identifier: "chat-subagent-row")
         XCTAssertEqual(rows.count, 2, "finished subagents start folded: \(app.debugDescription)")
         XCTAssertTrue(rows.element(boundBy: 0).label.hasPrefix("DaemonHeadReview, Review the daemon head, running"),
@@ -1072,7 +1109,7 @@ final class ChatUXSmokeTests: XCTestCase {
         openStatusBoard(in: app)
         let toggle = app.buttons["chat-gitmoot-reviews-toggle"]
         XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
-        XCTAssertEqual(toggle.label, "Gitmoot review, 1 running")
+        XCTAssertEqual(toggle.label, "Reviews, 1 running")
         XCTAssertTrue(app.descendants(matching: .any)["chat-gitmoot-reviews"].firstMatch.exists)
         let rows = app.descendants(matching: .any).matching(identifier: "chat-gitmoot-review-row")
         XCTAssertEqual(rows.count, 1, "finished reviews start folded: \(app.debugDescription)")
@@ -1119,19 +1156,15 @@ final class ChatUXSmokeTests: XCTestCase {
         app.buttons["chat-gitmoot-review-done"].tap()
     }
 
-    func testFinishedPlanShowsOnlyItsHeader() {
+    func testFinishedToDoIsOneLine() {
         let app = launch(plan: "done")
         openStatusBoard(in: app)
-        let toggle = app.buttons["chat-plan-toggle"]
-        XCTAssertTrue(toggle.exists(within: 12), app.debugDescription)
-        XCTAssertEqual(toggle.label, "To-do, 3 of 3 done")
-        XCTAssertEqual(toggle.value as? String, "All done")
+        XCTAssertTrue(app.staticTexts["All 3 tasks done"].exists(within: 12), app.debugDescription)
         let rows = ["one", "two", "three"].map { app.staticTexts["Plan item \($0)"] }
-        XCTAssertEqual(rows.map(\.exists), [false, false, false], "a finished plan collapses to its header")
-        XCTAssertFalse(app.buttons["chat-plan-more"].exists)
-        record(app, "Finished TODO collapses to its header")
+        XCTAssertEqual(rows.map(\.exists), [false, false, false], "a finished to-do says so in one line")
+        record(app, "Finished to-do is one line")
 
-        toggle.tap()
+        app.buttons["chat-plan-more"].tap()
         XCTAssertTrue(rows[0].exists(within: 5), app.debugDescription)
         XCTAssertEqual(rows.map(\.exists), [true, true, true])
     }

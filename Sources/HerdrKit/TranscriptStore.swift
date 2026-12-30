@@ -59,6 +59,7 @@ public enum TranscriptItem: Identifiable, Sendable, Equatable {
     case reply(id: String, text: String, final: Bool)
     case note(id: String, tsMs: UInt64, TranscriptNote)
     case job(JobTimelineRow)
+    case team(HelperTeamRow)
     case plan(id: String, [TranscriptPlanItem])
     /// `pending` is set while this is the agent's open question (`pending_ask`).
     case ask(id: String, TranscriptAsk, pending: TranscriptPendingAsk?)
@@ -74,6 +75,7 @@ public enum TranscriptItem: Identifiable, Sendable, Equatable {
         switch self {
         case .work(let work): return work.id
         case .job(let job): return job.id
+        case .team(let team): return team.id
         case .reply(let id, _, _), .note(let id, _, _), .plan(let id, _), .ask(let id, _, _),
              .turnFailed(let id, _, _), .summary(let id, _, _, _), .topicSuggestion(let id, _), .relay(let id, _):
             return id
@@ -147,6 +149,9 @@ public enum TranscriptGrouping {
         var current: TranscriptTurn?
         var openWork: TranscriptWork?
         var pendingSeen = false
+        // Helpers' messages share the newest card until the chat says something else, as a
+        // job's reports share a timeline.
+        var teamOpen = false
 
         func closeWork(at endMs: UInt64?) {
             guard var work = openWork else { return }
@@ -163,6 +168,7 @@ public enum TranscriptGrouping {
         }
 
         for entry in jobResult.entries {
+            if JobTimeline.endsOpenTimelines(entry) { teamOpen = false }
             switch entry.kind {
             case .user:
                 closeWork(at: entry.tsMs)
@@ -191,6 +197,16 @@ public enum TranscriptGrouping {
             case .note(let note):
                 if let jobs = jobResult.rows[entry.id] {
                     for job in jobs { append(.job(job), entry) }
+                } else if let (from, text) = HelperTeam.message(note) {
+                    let message = HelperMessage(id: entry.id, tsMs: entry.tsMs, text: text)
+                    if teamOpen, let place = current?.items.lastIndex(where: { if case .team = $0 { return true }; return false }),
+                       case .team(var team)? = current?.items[place] {
+                        team.add(message, from: from)
+                        current?.items[place] = .team(team)
+                    } else {
+                        append(.team(HelperTeamRow(id: entry.id, helpers: [HelperTeamMember(name: from, messages: [message])])), entry)
+                        teamOpen = true
+                    }
                 } else {
                     append(.note(id: entry.id, tsMs: entry.tsMs, note), entry)
                 }

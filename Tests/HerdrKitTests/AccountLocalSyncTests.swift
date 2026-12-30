@@ -808,7 +808,7 @@ final class AccountLocalSyncTests: XCTestCase {
         let id = localID.uuidString.lowercased()
         for wait in ["GET", "POST"] {
             for action in ["keep", "remove here", "untouched", "recreated", "pruned", "delete again",
-                           "failed conflict pull", "edit queued restore"] {
+                           "failed conflict pull", "edit queued restore", "deleted before retry"] {
                 useNewAccount()
                 let service = self.service!
                 let states = InMemorySyncStateStore()
@@ -835,8 +835,8 @@ final class AccountLocalSyncTests: XCTestCase {
                 }
                 service.write("hosts", id, body: nil)
                 service.write("prompts", id, body: nil)
-                let hostRev = service.rev("hosts", id)
-                let promptRev = service.rev("prompts", id)
+                let hostRev = try XCTUnwrap(service.rev("hosts", id))
+                let promptRev = try XCTUnwrap(service.rev("prompts", id))
                 barrier.signalRelease()
                 _ = try await run.value
                 XCTAssertFalse(barrier.didReleaseTimeOut)
@@ -851,20 +851,31 @@ final class AccountLocalSyncTests: XCTestCase {
                 }
                 let retry = try relaunched()
                 if action == "pruned" { service.pruneTombstones() }
-                if action == "failed conflict pull" || action == "edit queued restore" {
+                let loseRestore = ["failed conflict pull", "edit queued restore", "deleted before retry"].contains(action)
+                if loseRestore {
                     AccountServiceStub.handler = { request in
-                        if request.method == "POST" { return .init(status: 204, body: "", failure: .networkConnectionLost) }
+                        if request.path == "/v1/sync", request.method == "POST" {
+                            return .init(status: 204, body: "", failure: .networkConnectionLost)
+                        }
                         return service.handle(request)
                     }
                     do {
                         _ = try await retry.run()
                         XCTFail("the restore should still be queued")
                     } catch AccountError.unreachable {}
+                    let pending = try XCTUnwrap(disk.loadSyncState()).pending
+                    XCTAssertEqual(pending.first { $0.key == SyncKey(.hosts, id) }?.baseRev, hostRev, action)
+                    XCTAssertEqual(pending.first { $0.key == SyncKey(.prompts, id) }?.baseRev, promptRev, action)
                     if action == "edit queued restore" { store.putMachine(machine("newer")) }
                 }
-                if action == "recreated" || action == "failed conflict pull" || action == "edit queued restore" {
+                if action == "recreated" || loseRestore {
                     accountHost(localID, host: "pi.local", nickname: "web", authKind: "key")
                     service.write("prompts", id, body: ["text": "web"])
+                    let deleted = action == "deleted before retry"
+                    if deleted {
+                        service.write("hosts", id, body: nil)
+                        service.write("prompts", id, body: nil)
+                    }
                     if action == "failed conflict pull" {
                         AccountServiceStub.handler = { request in
                             if request.method == "GET" { return .init(status: 204, body: "", failure: .networkConnectionLost) }
@@ -878,11 +889,13 @@ final class AccountLocalSyncTests: XCTestCase {
                     AccountServiceStub.handler = { service.handle($0) }
                     let recovered = try await relaunched().run()
                     XCTAssertEqual(recovered.conflicts, 2, action)
-                    XCTAssertEqual(accountNickname, "web", action)
-                    XCTAssertEqual(store.machines.first { $0.id == localID }, machine("web"), action)
-                    XCTAssertEqual(store.prompts, [prompt("web")], action)
+                    XCTAssertNotNil(recovered.problems, action)
+                    XCTAssertEqual(store.machines.first { $0.id == localID }, deleted ? nil : machine("web"), action)
+                    XCTAssertEqual(store.prompts, deleted ? [] : [prompt("web")], action)
                     let settled = try await relaunched().run()
                     XCTAssertNil(settled.problems, action)
+                    XCTAssertEqual(accountNickname, deleted ? nil : "web", action)
+                    XCTAssertEqual(accountPrompt?["text"] as? String, deleted ? nil : "web", action)
                     continue
                 }
                 let restored = try await retry.run()
