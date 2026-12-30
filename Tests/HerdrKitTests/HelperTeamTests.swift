@@ -59,8 +59,9 @@ final class HelperTeamTests: XCTestCase {
         func agent(_ id: String, _ status: TranscriptSubagentStatus) -> TranscriptSubagent {
             TranscriptSubagent(id: id, agent: "task", label: nil, task: nil, status: status, startedMs: 0)
         }
-        XCTAssertEqual(team.states([agent("One", .completed), agent("One", .running), agent("Top.Deep", .failed)]),
-                       ["One": .running, "Deep": .failed])
+        XCTAssertEqual(team.states([agent("One", .completed), agent("One", .running), agent("Top.Deep", .failed),
+                                    agent("Top.One", .completed)]),
+                       ["One": .running, "Deep": .failed], "another helper's own helper of that name is not it")
     }
 
     func testNoticeWords() {

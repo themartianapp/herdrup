@@ -94,9 +94,8 @@ public struct HelperTeamRow: Sendable, Equatable, Identifiable {
         var states: [String: TranscriptSubagentStatus] = [:]
         for helper in helpers {
             // omp names a helper's helper "Parent.Child".
-            states[helper.name] = subagents.last {
-                $0.id == helper.name || $0.id.hasSuffix(".\(helper.name)")
-            }?.status
+            let own = subagents.last { $0.id == helper.name }
+            states[helper.name] = (own ?? subagents.last { $0.id.hasSuffix(".\(helper.name)") })?.status
         }
         return states
     }
