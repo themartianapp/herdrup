@@ -377,7 +377,10 @@ public struct AccountLocalSync {
             else { edits.refuse(key) }
         }
         for (key, body) in changes {
-            let base = surviving.contains(key) ? await engine.serverRev(key) : nil
+            // A refused restore cleared the deletion marker. A later edit must still
+            // compete with any recreation since this pull, even after pruning (rev 0).
+            let retryingMachine = key.collection == .hosts && afterState.refusedMachines?[key.id] != nil
+            let base = surviving.contains(key) || retryingMachine ? await engine.serverRev(key) : nil
             if try await stage(key, body, baseRev: base, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
@@ -425,6 +428,12 @@ public struct AccountLocalSync {
         return agreed
     }
 
+    /// A deletion applies to a known item or the exact copy the account refused,
+    /// never to an edit made after that refusal.
+    private static func deletionApplies(_ id: String, known: Set<String>, matchesRefused: Bool?) -> Bool {
+        matchesRefused ?? known.contains(id)
+    }
+
     // MARK: Machines
 
     /// Stages the `machines` that differ from the account's copy, and a delete of each one in
@@ -465,14 +474,15 @@ public struct AccountLocalSync {
             guard let body = Self.syncBody(machine, label: nil) else { return nil }
             return (machine, SyncHostMerge.Local(id: Self.id(machine.id), body: body))
         }
-        // A restore starts out as a new machine. If another deletion refused it,
-        // that deletion wins over the refused copy, but not over a later edit.
         var known = known
         if let refused {
             for (machine, local) in machines {
                 guard let rejected = refused[local.id] else { continue }
-                if Self.sameFields(machine, rejected) { known.insert(local.id) }
-                else { known.remove(local.id) }
+                if Self.deletionApplies(local.id, known: known, matchesRefused: Self.sameFields(machine, rejected)) {
+                    known.insert(local.id)
+                } else {
+                    known.remove(local.id)
+                }
             }
         }
         let plan = SyncHostMerge.plan(local: machines.map { $0.1 }, mirror: mirror, known: known)
@@ -591,8 +601,7 @@ public struct AccountLocalSync {
                 let merged = Self.localPrompt(id: prompt.id, body)
                 if merged != prompt { changed += 1 }
                 next.append(merged)
-            } else if refused?[id].map({ Self.sameFields(prompt, $0) }) ?? known.contains(id) {
-                // Even a pruned deletion wins against the refused text, but not a subsequent edit.
+            } else if Self.deletionApplies(id, known: known, matchesRefused: refused?[id].map({ Self.sameFields(prompt, $0) })) {
                 changed += 1
             } else {
                 next.append(prompt)
