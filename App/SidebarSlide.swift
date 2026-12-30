@@ -99,12 +99,17 @@ struct SidebarSlide: ViewModifier {
         let offset = min(0, max(-travel, (shown ? 0 : -travel) + (following ?? 0)))
         let progress = 1 + offset / travel
         return ZStack(alignment: .topLeading) {
-            if overlays && (shown || following != nil) {
+            if overlays {
+                // Mounted while the panel is away too, taking no touches then. Taken out of the
+                // tree instead, both layers stay on top and touchable until the closing spring
+                // has fully run out, longer than it looks: a press on the pane's own buttons
+                // right after picking an agent was lost to them.
                 Palette.sidebarScrim
                     .opacity(progress)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { setShown(false) }
+                    .allowsHitTesting(shown)
                     .accessibilityHidden(true)
                 // The dim's accessibility element covers only the pane beside the panel. Over the
                 // whole window it lay across the panel too, and the panel's own controls read as
@@ -117,8 +122,10 @@ struct SidebarSlide: ViewModifier {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { setShown(false) }
                     .accessibilityIdentifier("sidebar-scrim")
+                    .accessibilityHidden(!shown)
                     .padding(.leading, travel)
                     .ignoresSafeArea()
+                    .allowsHitTesting(shown)
             }
             content
                 .offset(x: reduceMotion ? 0 : offset)
