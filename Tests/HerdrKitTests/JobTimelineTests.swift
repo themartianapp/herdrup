@@ -317,10 +317,40 @@ final class JobTimelineTests: XCTestCase {
             names([relay, report("a", at: 2, body: "built", label: "job-1", command: long), later, report("b", at: 21, body: "built", label: "job-2", command: long)]),
             ["Testing the relay", "Testing the relay again"]
         )
-        // One step starts one job: the second of two begun together takes the step that is left.
+        // Two starts within minutes: the second job keeps its label, though the first has claimed one of them.
         XCTAssertEqual(
             names([relay, report("a", at: 1, body: "built", label: "job-1", command: long), chat, report("b", at: 3, body: "built", label: "job-2", command: long)]),
-            ["Testing the relay", "Testing the chat"]
+            ["Testing the relay", "job-2"]
+        )
+        // A job keeps the step that started it while it runs, whatever starts later with the same command.
+        func told(_ id: String, at minutes: UInt64, _ label: String, _ command: String = "bun run test") -> TranscriptEntry {
+            report(id, at: minutes, body: "built", label: label, command: command)
+        }
+        XCTAssertEqual(
+            names([
+                bashStep("s1", at: 1, "First run", "bun run test"), told("a", at: 2, "job-1"), reply("r", at: 3),
+                bashStep("s2", at: 20, "Second run", "bun run test"), told("b", at: 21, "job-1"), told("c", at: 22, "job-2"),
+            ]),
+            ["First run", "First run", "Second run"]
+        )
+        // The same command in the foreground of a later script started no job.
+        let foreground = bashStep("s2", at: 20, "Committing", "cd /work\nbun run test\ngit commit -m done")
+        XCTAssertEqual(names([short, foreground, told("a", at: 21, "job-1")]), ["Running all tests"])
+        // A title that is not cut: a longer command that begins the same is another one.
+        func uncut(_ id: String, at minutes: UInt64) -> TranscriptEntry {
+            TranscriptEntry(
+                id: id, tsMs: minutes * minMs,
+                kind: .note(TranscriptNote(source: .other, title: "Background job job-1 (bun run test)", body: "built")))
+        }
+        XCTAssertEqual(names([longer, uncut("a", at: 21)]), ["job-1"])
+        let piped = bashStep("s1", at: 1, "Testing into a file", "cd /work && bun run test | tail -5")
+        XCTAssertEqual(names([piped, uncut("a", at: 2)]), ["Testing into a file"])
+        // One step that starts two jobs names the first; the second does not take an older step.
+        let old = bashStep("s1", at: 1, "Trying loop b", "bun run loop-b")
+        let two = bashStep("s2", at: 60, "Starting both loops", "(bun run loop-a) &\n(bun run loop-b) &")
+        XCTAssertEqual(
+            names([old, two, told("a", at: 61, "job-1", "bun run loop-a"), told("b", at: 61, "job-2", "bun run loop-b")]),
+            ["Starting both loops", "job-2"]
         )
         // The same words for both starts: no doubt.
         XCTAssertEqual(
@@ -357,7 +387,7 @@ final class JobTimelineTests: XCTestCase {
         let firstJob = jobs([relay, report("a", at: 1, body: "built", label: "job-1", command: long)], startCache: claimCache)
         XCTAssertEqual(firstJob.map(\.name), ["Testing the relay"])
         let secondJob = jobs([relay, report("a", at: 1, body: "built", label: "job-1", command: long), chat, report("b", at: 3, body: "built", label: "job-2", command: long)], startCache: claimCache)
-        XCTAssertEqual(secondJob.map(\.name), ["Testing the relay", "Testing the chat"])
+        XCTAssertEqual(secondJob.map(\.name), ["Testing the relay", "job-2"])
     }
 
     // Mirror of desktop test 7

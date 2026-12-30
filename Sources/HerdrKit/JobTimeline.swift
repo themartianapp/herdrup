@@ -354,6 +354,19 @@ public enum JobTimeline {
         return String(s)
     }
 
+    /// Finds `whole` (a bare command) in what the agent wrote, where the command ends with it.
+    private static func endingWith(_ whole: String) -> NSRegularExpression? {
+        let letters = whole.map { NSRegularExpression.escapedPattern(for: String($0)) }
+        return try? NSRegularExpression(
+            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"[ \t\\"']*(?:$|[\n;&|)])"#)
+    }
+
+    /// True for a line of a script that is `whole`, sent to the background.
+    private static func starts(_ whole: String, line: Substring) -> Bool {
+        guard let last = line.last(where: { $0 != ")" && !$0.isWhitespace }), last == "&" else { return false }
+        return trimParensAndAmp(bare(String(line))) == whole
+    }
+
     private static func bareDetail(
         for stepID: String,
         detail: String,
@@ -395,32 +408,36 @@ public enum JobTimeline {
         let whole = trimParensAndAmp(bare(wholePrefix))
 
         typealias Candidate = (id: String, intent: String, tsMs: UInt64, detail: String, bareDetail: String)
-        // Only steps that started no other job: the label is better than a guess.
         var wholes: [Candidate] = []
+        // A title that is not cut holds all of the command: a longer one that begins the same is another.
+        let cut = command.contains("…")
+        let ending = cut || whole.count < minCommand ? nil : endingWith(whole)
 
         if whole.count >= minCommand, index > 0 {
             for i in stride(from: index - 1, through: 0, by: -1) {
                 let entry = entries[i]
                 guard case .step(let step) = entry.kind else { continue }
                 let intent = step.intent.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !intent.isEmpty, let detail = step.detail, !detail.isEmpty,
-                      (claimed[entry.id] ?? label) == label else { continue }
+                guard !intent.isEmpty, let detail = step.detail, !detail.isEmpty else { continue }
                 let bareStep = bareDetail(for: entry.id, detail: detail, cache: cache)
-                if bareStep.contains(whole) {
-                    wholes.append((entry.id, intent, entry.tsMs, detail, bareStep))
+                guard bareStep.contains(whole) else { continue }
+                if let ending, ending.firstMatch(in: detail, range: NSRange(detail.startIndex..., in: detail)) == nil {
+                    continue
                 }
+                wholes.append((entry.id, intent, entry.tsMs, detail, bareStep))
             }
         }
 
-        // The very command, alone or on a line of its own, beats a longer one that holds it.
+        // The very command, alone or on a line of its own sent to the background, beats a longer one that holds it.
         let exact = wholes.filter { candidate in
             trimParensAndAmp(candidate.bareDetail) == whole
-                || candidate.detail.split(separator: "\n").contains { trimParensAndAmp(bare(String($0))) == whole }
+                || candidate.detail.split(separator: "\n").contains { starts(whole, line: $0) }
         }
         if !exact.isEmpty { wholes = exact }
 
+        // A step that started another job may have started this one too, or not: no guess at an older one.
         let chosen: Candidate?
-        if let newest = wholes.first {
+        if let newest = wholes.first, (claimed[newest.id] ?? label) == label {
             let rival = wholes.contains { candidate in
                 candidate.intent != newest.intent
                     && (newest.tsMs <= candidate.tsMs || newest.tsMs - candidate.tsMs < rivalMs)
@@ -470,6 +487,8 @@ public enum JobTimeline {
         var begun: [String: [Int]] = [:]
         var open: [String: (row: Int, command: String, ended: Bool)] = [:]
         var claimed: [String: String] = [:]
+        // The step of each job that has not ended: no later step can have started it.
+        var started: [String: (command: String, step: (stepID: String, intent: String, tsMs: UInt64)?)] = [:]
         var held = Set<String>()
 
         for (index, entry) in entries.enumerated() {
@@ -486,18 +505,24 @@ public enum JobTimeline {
                         open[report.label]?.ended = report.ended
                         continue
                     }
-                    let start = startedBy(
-                        entries: entries,
-                        at: index,
-                        firstID: line.id,
-                        label: report.label,
-                        command: report.command,
-                        claimed: claimed,
-                        cache: startCache
-                    )
+                    let start: (stepID: String, intent: String, tsMs: UInt64)?
+                    if let known = started[report.label], known.command == report.command {
+                        start = known.step
+                    } else {
+                        start = startedBy(
+                            entries: entries,
+                            at: index,
+                            firstID: line.id,
+                            label: report.label,
+                            command: report.command,
+                            claimed: claimed,
+                            cache: startCache
+                        )
+                    }
                     if let start {
                         claimed[start.stepID] = report.label
                     }
+                    started[report.label] = report.ended ? nil : (command: report.command, step: start)
                     begun[entry.id, default: []].append(rows.count)
                     open[report.label] = (row: rows.count, command: report.command, ended: report.ended)
                     rows.append(JobTimelineRow(
@@ -510,6 +535,7 @@ public enum JobTimeline {
                 }
                 let ended = endedLabels(note: note)
                 for label in ended {
+                    started[label] = nil
                     guard let job = open.removeValue(forKey: label) else { continue }
                     rows[job.row].endMs = entry.tsMs
                     if ended.count == 1 {
