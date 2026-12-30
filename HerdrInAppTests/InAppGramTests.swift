@@ -74,9 +74,10 @@ final class InAppGramTests: InAppTestCase {
         while Date() < deadline {
             try await hammer.wait(0.6)
             let current = try rowRenders()
-            if current == previous { return current }
+            if current > 0 && current == previous { return current }
             previous = current
         }
+        XCTFail("Gram row renders did not settle on a positive count; last read \(previous)")
         return previous
     }
 
@@ -130,6 +131,7 @@ final class InAppGramTests: InAppTestCase {
         try await type("abcdefghij")
         try await hammer.wait(1.5)
         let spent = try rowRenders() - before
+        XCTAssertGreaterThanOrEqual(spent, 0, "the Gram row counter went backwards")
         XCTAssertLessThanOrEqual(spent, 5, "typing should not re-render the feed's rows; spent \(spent)")
     }
 

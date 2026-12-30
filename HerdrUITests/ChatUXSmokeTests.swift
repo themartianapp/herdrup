@@ -1610,30 +1610,12 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Loaded-history search expands to all forty prompts and preserves selection across refresh")
     }
 
-    /// The DEBUG `chat-row-renders` probe: how many chat row bodies have run (its label;
-    /// polled every 250 ms, so read it after a pause).
-    private func rowRenders(_ app: XCUIApplication) -> Int {
-        let probe = app.descendants(matching: .any)["chat-row-renders"].firstMatch
-        XCTAssertTrue(probe.exists(within: 5), "the row render probe should be on screen")
-        return Int(probe.label) ?? -1
-    }
-
-    /// The row render count once the chat has stopped drawing: two probe reads 0.6 s apart
-    /// (more than the probe's 250 ms poll) that agree (`waitForStable`). A baseline taken
-    /// while the keyboard or a layout is still redrawing rows would charge those rows to what
-    /// the test does next.
-    private func settledRowRenders(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Int {
-        let renders = waitForStable(timeout: 10, interval: 0.6, accept: { $0 >= 0 }) { rowRenders(app) }
-        XCTAssertTrue(renders.stable, "the chat kept drawing rows: \(renders.value)", file: file, line: line)
-        return renders.value
-    }
-
     /// TestFlight build 221 lagged on every keystroke in a long agent session: the page
     /// that holds the composer redrew the chat with each character, and the chat redrew
     /// every one of its ~650 rows. On a page shaped like that session (`HERDR_CHAT_UX_LONG_SESSION`)
     /// typing must draw no transcript row at all, with the Subagents card (and its ticking
     /// elapsed times) on screen too.
-    func testTypingInTheComposerDoesNotReRenderTheTranscript() {
+    func testTypingInTheComposerDoesNotReRenderTheTranscript() throws {
         let app = launch(longSession: true, subagents: true)
         XCTAssertTrue(app.staticTexts["A complete fixture response."].exists(within: 12), app.debugDescription)
         openStatusBoard(in: app)
@@ -1643,22 +1625,20 @@ final class ChatUXSmokeTests: XCTestCase {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.exists(within: 5))
         // The keyboard is up and the chat has settled over it.
-        let before = settledRowRenders(app)
-        XCTAssertGreaterThan(before, 0, "the chat's rows were drawn")
+        let probe = RowRenderProbe(app, "chat-row-renders")
+        let before = try probe.settledRows()
         // The page around the chat must not re-render either: when it did, on every keystroke,
         // SwiftUI now and then drew every row with it, past their `.equatable()` (#1532).
-        let probe = app.descendants(matching: .any)["chat-row-renders"].firstMatch
-        let pagesBefore = Int(probe.value as? String ?? "") ?? -1
-        XCTAssertGreaterThan(pagesBefore, 0, "the probe should count the page's renders")
+        let pagesBefore = try probe.pages()
         let typed = "typing thirty chars into chat."
         XCTAssertEqual(typed.count, 30)
         field.typeText(typed)
         // Kept: a negative window. Typing must draw no row; this gives any row it did draw time
         // to land in the probe (polled every 250 ms) before the count is read.
         Thread.sleep(forTimeInterval: 1.5)
-        let spent = rowRenders(app) - before
+        let spent = try probe.rows(since: before)
         XCTAssertEqual(spent, 0, "typing 30 characters re-rendered \(spent) transcript rows")
-        let pages = (Int(probe.value as? String ?? "") ?? .max) - pagesBefore
+        let pages = try probe.pages(since: pagesBefore)
         XCTAssertLessThanOrEqual(pages, 5, "typing 30 characters re-rendered the page \(pages) times")
         XCTAssertEqual(app.state, .runningForeground)
     }
@@ -1798,11 +1778,12 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(field.exists(within: 5))
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.exists(within: 5))
-        let before = settledRowRenders(app)
+        let probe = RowRenderProbe(app, "chat-row-renders")
+        let before = try probe.settledRows()
         field.typeText("colours stay put while typing")
         // Kept: a negative window, as in testTypingInTheComposerDoesNotReRenderTheTranscript.
         Thread.sleep(forTimeInterval: 1.5)
-        XCTAssertEqual(rowRenders(app) - before, 0, "typing re-rendered transcript rows")
+        XCTAssertEqual(try probe.rows(since: before), 0, "typing re-rendered transcript rows")
     }
 
     /// herdrup#523 item 8: a one-letter search on a long chat froze the app until it was
@@ -2120,14 +2101,15 @@ final class ChatUXSmokeTests: XCTestCase {
         // The width is the column's frame, not a row input: rows reflow in layout, but a drag's
         // many ticks must not re-run their bodies. One full pass of the drawn rows (at most
         // the ~40-row window) is the bound; per-tick invalidation would be many times that.
-        let rendersBeforeDrag = settledRowRenders(app)
+        let probe = RowRenderProbe(app, "chat-row-renders")
+        let rendersBeforeDrag = try probe.settledRows()
         dragRightEdge(app, by: -shrink / 2)
         let narrowed = settle({ column.frame.width }, until: { abs($0 - (initial - shrink)) <= 4 })
         XCTAssertEqual(narrowed, initial - shrink, accuracy: 4, "each point of drag narrows the column by two")
         // Kept: the window for the drag's row renders to reach the probe (polled every 250 ms);
         // reading sooner would undercount them and pass a drag that re-renders per tick.
         Thread.sleep(forTimeInterval: 0.6)
-        let dragRenders = rowRenders(app) - rendersBeforeDrag
+        let dragRenders = try probe.rows(since: rendersBeforeDrag)
         XCTAssertLessThanOrEqual(dragRenders, 40, "a width drag re-rendered \(dragRenders) transcript rows")
         XCTAssertEqual(column.frame.minX - initialMinX, shrink / 2, accuracy: 2, "the left edge moves in with the right")
         XCTAssertEqual(column.frame.midX, chat.frame.midX, accuracy: 1, "the column stays centred")

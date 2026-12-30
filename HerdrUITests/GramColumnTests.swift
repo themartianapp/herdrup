@@ -45,13 +45,6 @@ final class GramColumnTests: XCTestCase {
         return value
     }
 
-    /// How many times a Gram row's body has run (`gram-row-renders`, DEBUG mock runs).
-    private func rowRenders(_ app: XCUIApplication) -> Int {
-        let probe = element(app, "gram-row-renders")
-        XCTAssertTrue(probe.exists(within: 5), "the DEBUG row-render probe should be present")
-        return Int(probe.label) ?? -1
-    }
-
     /// A real touch drag on the column's right-edge handle: press just inside the edge (still
     /// on the handle's band, and clear of a window edge when the column is Full) at the feed's
     /// mid-height, below the floating header, then drag `dx` points sideways.
@@ -212,20 +205,19 @@ final class GramColumnTests: XCTestCase {
         // count holds still across two reads 0.6 s apart, over two of the probe's 250 ms ticks:
         // `waitForStable`) so the baseline is not inflated by a pass still running.
         var drawnRows = 0
-        _ = waitForStable(timeout: 10, interval: 0.6, accept: { (_: Int) in drawnRows > 0 }) {
+        let probe = RowRenderProbe(app, "gram-row-renders")
+        let rendersBeforeDrag = try probe.settledRows {
             drawnRows = Int((element(app, "gram-feed-messages").value as? String)?
                 .split(separator: " ").first ?? "") ?? 0
-            return rowRenders(app)
+            return drawnRows > 0
         }
-        XCTAssertGreaterThan(drawnRows, 0, "the feed reports how many messages it draws")
-        let rendersBeforeDrag = rowRenders(app)
         dragRightEdge(app, by: -shrink / 2)
         let narrowed = settle({ column.frame.width }, until: { abs($0 - (initial - shrink)) <= 4 })
         XCTAssertEqual(narrowed, initial - shrink, accuracy: 4, "each point of drag narrows the column by two")
         // Kept: renders trailing the drag must land before they are counted; this is a window
         // in which re-renders must NOT pile up, so there is no condition to wait on.
         Thread.sleep(forTimeInterval: 0.6)
-        let dragRenders = rowRenders(app) - rendersBeforeDrag
+        let dragRenders = try probe.rows(since: rendersBeforeDrag)
         XCTAssertLessThanOrEqual(dragRenders, drawnRows, "a width drag re-rendered \(dragRenders) Gram rows (\(drawnRows) drawn)")
         XCTAssertEqual(column.frame.minX - initialMinX, shrink / 2, accuracy: 2, "the left edge moves in with the right")
         XCTAssertEqual(column.frame.midX, area.frame.midX, accuracy: 1, "the column stays centred")

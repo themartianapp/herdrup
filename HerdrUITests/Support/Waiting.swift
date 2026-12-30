@@ -43,6 +43,51 @@ func waitForStable<Value: Equatable>(timeout: TimeInterval, interval: TimeInterv
     }
 }
 
+/// Gram and Chat publish cumulative row (label) and page (value) counts every 250 ms.
+/// A missing number is not a count: subtracting a sentinel can invent a regression
+/// or let a negative delta pass an upper bound.
+struct RowRenderProbe {
+    private let element: XCUIElement
+    private let id: String
+
+    init(_ app: XCUIApplication, _ id: String) {
+        self.id = id
+        element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// The feed has already drawn. Two positive readings must agree across publish ticks.
+    func settledRows(ready: () -> Bool = { true }) throws -> Int {
+        let start = waitForStable(timeout: 10, interval: 0.6, accept: { (label: String) in
+            (Int(label) ?? 0) > 0 && ready()
+        }) {
+            element.exists ? element.label : ""
+        }
+        return try XCTUnwrap(start.stable ? Int(start.value) : nil,
+                             "\(id) did not settle on a positive count; last label: '\(start.value)'")
+    }
+
+    func rows(since start: Int) throws -> Int {
+        try delta("rows", since: start) { element.label }
+    }
+
+    func pages(since start: Int = 0) throws -> Int {
+        try delta("pages", since: start) { element.value as? String ?? "" }
+    }
+
+    private func delta(_ counter: String, since start: Int, read: () -> String) throws -> Int {
+        var raw = ""
+        let valid = poll(5, every: 0.3) {
+            raw = element.exists ? read() : ""
+            return (Int(raw) ?? 0) > 0
+        }
+        let end = try XCTUnwrap(valid ? Int(raw) : nil,
+                                "\(id) \(counter) unreadable after \(start); last reading: '\(raw)'")
+        print("\(id) \(counter): \(start) -> \(end)")
+        XCTAssertGreaterThanOrEqual(end, start, "\(id) \(counter) went backwards")
+        return end - start
+    }
+}
+
 extension XCTestCase {
     /// Polls the label of the element identified `id` until `condition` holds, and returns
     /// it. Otherwise FAILS THE TEST with the last label read, so the failure shows what the
