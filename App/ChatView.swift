@@ -3483,10 +3483,20 @@ struct ChatView: View {
                                     targetStart: Int, navigation: Int,
                                     initialFollowUp: ChatPromptTops.PendingOlderFollowUp) {
         guard promptTops.claimOlderRestore(for: navigation, initialFollowUp: initialFollowUp) else { return }
+        let heightBefore = scrollPosition.contentHeight
         drawWindow = windowStarting(at: targetStart)
         Task {
             try? await Task.sleep(nanoseconds: 30_000_000)
-            guard promptTops.navigation == navigation else { return }
+            guard promptTops.navigation == navigation else {
+                // The reader's drag retired the anchor, but the rows are drawn above by now: the
+                // chat moves down by their height, or it would jump back by a whole window. A new
+                // jump or search goes to its own place.
+                if promptTops.lastJump == nil, promptTops.jumpCoordinator.operation == .idle, !promptTops.finding,
+                   let heightBefore, let height = scrollPosition.contentHeight {
+                    scrollPosition.adjustOffset(by: height - heightBefore)
+                }
+                return
+            }
             proxy.scrollTo(drawnID(of: anchor), anchor: .top)
             promptTops.jumpCoordinator.anchorRestoreSettled(generation: navigation)
             if promptTops.hasPendingOlder(for: navigation) {
