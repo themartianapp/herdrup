@@ -434,14 +434,16 @@ final class ChatUXSmokeTests: XCTestCase {
     }
 
     /// A finger rarely meets the middle of the button, stays a moment and slips a little: the
-    /// whole button answers all of it.
+    /// whole button answers all of it, and right after an agent was picked too.
     func testRightToolbarButtonAnswersAFingerAnywhereOnIt() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
+        XCUIDevice.shared.orientation = .portrait
         let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
         let panel = element(app, "chat-tools-panel")
         let button = app.buttons["chat-tools-toggle"].firstMatch
         waitForChat("herdr-app", in: app)
         XCTAssertTrue(button.waitForHittable(timeout: 10), app.debugDescription)
+        let frame = try XCTUnwrap(button.frameOnScreen, app.debugDescription)
         var unanswered: [String] = []
         let places: [(String, CGVector)] = [
             ("middle", CGVector(dx: 0.5, dy: 0.5)), ("left", CGVector(dx: 0.12, dy: 0.5)),
@@ -466,6 +468,44 @@ final class ChatUXSmokeTests: XCTestCase {
         }
         record(app, "Right toolbar button - after every press", fullScreen: true)
         XCTAssertEqual(unanswered, [])
+        assertToolbarAnswersRightAfterPickingAnAgent(frame, in: app)
+    }
+
+    /// Upright, the agents float over the chat on a dim that takes the presses. Once an agent is
+    /// picked the chat's buttons must answer at once, not when the dim's animation has run out.
+    /// `frame` is the toolbar button's, read while one chat was open: with a second one kept open
+    /// behind it, XCTest reports a wrong frame.
+    private func assertToolbarAnswersRightAfterPickingAnAgent(_ frame: CGRect, in app: XCUIApplication) {
+        let panel = element(app, "chat-tools-panel")
+        let button = CGPoint(x: frame.midX, y: frame.midY)
+        // Each chat is opened once first, so that the presses below meet a chat that is ready. At
+        // rest a touch at that point must open its panel, or those presses say nothing.
+        for name in ["llm-opt", "herdr-app"] {
+            app.showSidebarIfHidden()
+            selectAgent(name, in: app)
+            waitForChat(name, in: app)
+            XCTAssertTrue(touchAtOnce(button), "XCTest did not send the touch")
+            XCTAssertTrue(poll(3, every: 0.2) { isOut(panel) }, "\(name): \(frame) is not the button")
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            XCTAssertTrue(panel.gone(within: 5), "\(name): the panel closes")
+        }
+        // The dim took every press in the first 0.65 seconds.
+        var lost: [String] = []
+        for (name, wait) in [("llm-opt", 0.3), ("herdr-app", 0.4), ("llm-opt", 0.5), ("herdr-app", 0.3)] {
+            app.showSidebarIfHidden()
+            let row = app.staticTexts[name].firstMatch
+            XCTAssertTrue(row.waitForHittable(timeout: 10), app.debugDescription)
+            Thread.sleep(forTimeInterval: 0.6) // the list has slid in
+            let agent = CGPoint(x: row.frame.midX, y: row.frame.midY)
+            let press = Date().addingTimeInterval(wait)
+            XCTAssertTrue(touchAtOnce(agent))
+            Thread.sleep(until: press)
+            XCTAssertTrue(touchAtOnce(button))
+            guard poll(3, every: 0.2, { isOut(panel) }) else { lost.append("\(name) after \(wait) s"); continue }
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            XCTAssertTrue(panel.gone(within: 5), "\(name): the panel closes")
+        }
+        XCTAssertEqual(lost, [], "presses lost right after picking an agent")
     }
 
     func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
