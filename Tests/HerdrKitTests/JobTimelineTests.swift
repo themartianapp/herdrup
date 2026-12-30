@@ -367,7 +367,7 @@ final class JobTimelineTests: XCTestCase {
             tsMs: minMs,
             kind: .note(TranscriptNote(
                 source: .other,
-                title: "Incoming IRC message from agent `Scout`:",
+                title: "Late LSP diagnostics arrived after the edit returned:",
                 body: "hi"
             ))
         )
