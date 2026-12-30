@@ -185,7 +185,8 @@ class Pass(unittest.TestCase):
                 Path(args[4]).write_bytes(b"source")
             if args[:2] == ("fleet-job", "submit"):
                 name = args[args.index("--name") + 1]
-                return submit(args, {"name": name, "role": "isim", "id": f"isim-{name}-20261229t120000-abcdef"})
+                return submit(args, {"name": name, "role": "isim", "id": f"isim-{name}-20261229t120000-abcdef",
+                                     "cmd": list(args[args.index("--") + 1:])})
             return self.run_command(*args, **kwargs)
 
         self.enterContext(unittest.mock.patch.object(q, "run", command))
@@ -205,7 +206,8 @@ class Pass(unittest.TestCase):
 
     def test_timeout_after_acceptance_recovers_without_resubmitting(self):
         def timeout(args, job):
-            self.jobs = [dict(job, state="running")]
+            self.jobs = [dict(job, id="older", cmd=["bash", "./go.sh", "older"], state="exited", exit=0),
+                         dict(job, state="running")]
             raise q.subprocess.TimeoutExpired(args, 300)
 
         runner = self.submitting_runner(timeout)
@@ -213,17 +215,36 @@ class Pass(unittest.TestCase):
             runner.pass_once()
         self.runner().pass_once()
         self.assertEqual(self.statuses(), [("a", "pending")])
-        self.assertEqual(self.runner().heads[HEAD]["job"], self.jobs[0]["id"])
+        self.assertEqual(self.runner().heads[HEAD]["job"], self.jobs[1]["id"])
         archive, = self.dir.glob("*/head.tar")
         self.assertEqual(archive.read_bytes(), b"source")
-        self.jobs[0].update(state="exited", exit=1)
+        self.jobs[1].update(state="exited", exit=1)
         self.runner().pass_once()
         self.assertFalse(archive.exists())
         self.assertEqual(self.statuses()[-1], ("a", "error"))
 
+    def test_ambiguous_receipt_keeps_archive_until_worker_is_identified(self):
+        def timeout(args, job):
+            self.jobs = [dict(job, state="running"), dict(job, id="duplicate", state="running")]
+            raise q.subprocess.TimeoutExpired(args, 300)
+
+        runner = self.submitting_runner(timeout)
+        with self.assertRaises(ValueError):
+            runner.pass_once()
+        with self.assertRaises(ValueError):
+            self.runner().pass_once()
+        self.assertEqual(self.statuses(), [])
+        archive, = self.dir.glob("*/head.tar")
+        self.assertEqual(archive.read_bytes(), b"source")
+        self.jobs[1]["cmd"] = ["bash", "./go.sh", "unrelated"]
+        self.runner().pass_once()
+        self.assertEqual(self.runner().heads[HEAD]["job"], self.jobs[0]["id"])
+        self.assertEqual(self.statuses(), [("a", "pending")])
+
     def test_missing_receipt_recovers_completed_worker(self):
         def no_receipt(args, job):
-            self.jobs = [dict(job, state="exited", exit=0)]
+            self.jobs = [dict(job, state="exited", exit=0),
+                         dict(job, id="other", cmd=["bash", "./go.sh", "other"], state="running")]
             out = Path(args[args.index("--dir") + 1]) / "out"
             out.mkdir()
             (out / "summary.tsv").write_text("T000-r1\tPASS\n")
