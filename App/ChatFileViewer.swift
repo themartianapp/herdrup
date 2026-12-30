@@ -215,6 +215,7 @@ struct ChatFileViewer: View {
                 assetLoader: effectivePageAssetLoader,
                 agentWorkingDirectory: agentWorkingDirectory,
                 reloadTrigger: reloadTrigger,
+                keepKey: InteractivePageKeeper.key(for: file),
                 onSave: (state.rawBytes != nil || effectiveSource != nil) ? { triggerSave() } : nil
             )
 

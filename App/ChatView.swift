@@ -2018,7 +2018,7 @@ struct ChatView: View {
                       job.foldedContainsMatch(query: key.query) {
                 job.setFoldOpen(true, in: &expanded)
             } else if case .item(.team(let team)) = model.rows[position] {
-                team.openMatches(query: key.query, in: &expanded)
+                team.openMatches(query: key.query, in: &expanded, plain: ChatRow.plainSearchText)
             }
         }
         guard moved || step || reveal || widened else { return }

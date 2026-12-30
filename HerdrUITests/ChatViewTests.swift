@@ -20,6 +20,8 @@ final class ChatViewTests: XCTestCase {
     }
 
     private func openAgent(_ name: String, in app: XCUIApplication) {
+        // A portrait iPad puts the list away once an agent is picked.
+        app.showSidebarIfHidden()
         let row = app.staticTexts[name].firstMatch
         XCTAssertTrue(row.exists(within: 12), "the home should list \(name)")
         row.tap()
@@ -315,6 +317,31 @@ final class ChatViewTests: XCTestCase {
         } else {
             XCTAssertTrue(panel.gone(within: 5), "on phone width, returning must not open a covering tools panel")
         }
+    }
+
+    /// Owner report 2026-12-30: a page in the panel started over when its chat was reopened.
+    func testAPageKeepsRunningWhileItsChatIsClosed() {
+        let app = launch("chatview", ["HERDR_SIDE_PANEL_FIXTURE": "page"], still: false)
+        openAgent("herdr-app", in: app)
+        let page = app.webViews.firstMatch
+        // The first page of a fresh simulator took over 20 s to paint (run 52726708984, iPad).
+        XCTAssertTrue(page.staticTexts["Not added yet"].exists(within: 60), app.debugDescription)
+        page.buttons["Add gift box"].tap()
+        page.buttons["Add gift box"].tap()
+        XCTAssertTrue(page.staticTexts["Added 2"].exists(within: 5))
+
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        if !pad {
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            app.buttons["Back"].firstMatch.tap()
+        }
+        openAgent("keephair", in: app)
+        XCTAssertTrue(page.gone(within: 8), "the page is out of sight with its chat")
+        if !pad { app.buttons["Back"].firstMatch.tap() }
+        openAgent("herdr-app", in: app)
+        XCTAssertTrue(page.staticTexts["Added 2"].exists(within: 15), "the page should be as it was left")
+        page.buttons["Add gift box"].tap()
+        XCTAssertTrue(page.staticTexts["Added 3"].exists(within: 5), "and still work")
     }
 
     /// A Claude agent has no Chat: no switch, the terminal as before.

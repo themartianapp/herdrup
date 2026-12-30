@@ -7799,8 +7799,10 @@ struct TerminalPaneContent: View {
     private func restoreToolsIfNeeded() {
         #if DEBUG
         if let fixture = SidePanelFixture.current {
+            if fixture == .page, agent?.name != "herdr-app" { return }
             if !tools.panel.isOpen {
                 fixture.apply(to: tools)
+                saveSidePanelMemory()
             }
             return
         }

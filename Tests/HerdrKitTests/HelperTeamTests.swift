@@ -54,6 +54,17 @@ final class HelperTeamTests: XCTestCase {
         XCTAssertTrue(expanded.isEmpty)
     }
 
+    func testAMatchAcrossMarkupOpensTheHelperThatSaidIt() {
+        let team = teams(TranscriptGrouping.turns([
+            said("a", "One", "One thing: **3 or 4 lines** before a message is cut"), said("b", "Two", "nothing"),
+        ]))[0]
+        for query in ["3 or 4 lines before", "thing: 3 or", "3 or 4 lines"] {
+            var expanded: Set<String> = []
+            team.openMatches(query: query, in: &expanded) { $0.replacingOccurrences(of: "**", with: "") }
+            XCTAssertEqual(team.helpers.map { $0.isOpen(in: expanded) }, [true, false], query)
+        }
+    }
+
     func testStateComesFromTheNewestHelperOfThatName() {
         let team = teams(TranscriptGrouping.turns([said("a", "One", "x"), said("b", "Deep", "y"), said("c", "Gone", "z")]))[0]
         func agent(_ id: String, _ status: TranscriptSubagentStatus) -> TranscriptSubagent {

@@ -775,6 +775,29 @@ public enum AgentMessages {
         return (name, end)
     }
 
+    private static let serviceEndLineRegex = try! NSRegularExpression(
+        pattern: #"^Supervised process \S+ (?:exited|failed)\b.*$"#,
+        options: [.anchorsMatchLines]
+    )
+
+    /// The endings of supervised processes a note holds, each as a note of its own: omp puts those
+    /// that come together into one, a line each.
+    public static func serviceEnds(note: TranscriptNote) -> [TranscriptNote] {
+        guard serviceEnd(title: note.title) != nil else { return [] }
+        let body = note.body
+        let lines = serviceEndLineRegex.matches(in: body, range: NSRange(body.startIndex..., in: body))
+            .compactMap { Range($0.range, in: body) }
+        guard !lines.isEmpty else { return [note] }
+        func part(_ title: String, _ text: Substring) -> TranscriptNote {
+            TranscriptNote(source: note.source, title: title, from: note.from,
+                           body: text.trimmingCharacters(in: .whitespacesAndNewlines), messageIDs: note.messageIDs)
+        }
+        return [part(note.title, body[..<lines[0].lowerBound])] + lines.enumerated().map { index, line in
+            let end = index + 1 < lines.count ? lines[index + 1].lowerBound : body.endIndex
+            return part(String(body[line]), body[line.upperBound..<end])
+        }
+    }
+
     /// How the background job (or jobs) of an `async_result` note, or a supervised process, ended.
     /// `.ended` when nothing says how one of them did, unless another is known to have failed.
     public static func jobWords(title: String, body: String, statuses: [String] = []) -> AgentJobWords {
