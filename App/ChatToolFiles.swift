@@ -322,6 +322,7 @@ private struct ChatToolFileList: View {
                 .padding(.horizontal, FilesSpace.screenInset)
                 .frame(minHeight: FilesSize.control)
                 .gramGlass(Capsule())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

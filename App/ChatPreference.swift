@@ -173,7 +173,7 @@ struct ChatTerminalSwitch: View {
         }
         .padding(3)
         // Glass like the header's back button and capsule: it floats over the content with them.
-        .gramGlass(Capsule(), interactive: false)
+        .gramGlass(Capsule())
         .animation(AppMotion.snappyMove(reduceMotion: reduceMotion), value: mode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-switch")

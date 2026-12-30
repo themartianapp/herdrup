@@ -528,6 +528,10 @@ public enum AgentMessages {
         pattern: #"^── Job [^\n]*"#,
         options: [.anchorsMatchLines]
     )
+    private static let serviceEndRegex = try! NSRegularExpression(
+        pattern: #"^Supervised process (\S+) (exited|failed)\b(?: with exit code (-?\d+))?"#,
+        options: []
+    )
 
     /// Display name for a sender (`@system` -> `"Gitmoot"`, empty -> `"Another agent"`).
     public static func shownName(_ from: String) -> String {
@@ -751,8 +755,28 @@ public enum AgentMessages {
         return end(first, "exit ", "") ?? (stoppedShort ? "failed" : nil)
     }
 
-    /// How the background job (or jobs) of an `async_result` note ended. `.ended` when nothing says
-    /// how one of them did, unless another is known to have failed.
+    /// The end of a supervised process, which omp tells in the title of a note of its own.
+    public static func serviceEnd(title: String) -> (name: String, end: String?)? {
+        let range = NSRange(title.startIndex..., in: title)
+        guard let match = serviceEndRegex.firstMatch(in: title, range: range),
+              let nameRange = Range(match.range(at: 1), in: title),
+              let verbRange = Range(match.range(at: 2), in: title) else { return nil }
+        let name = String(title[nameRange])
+        let verb = String(title[verbRange])
+        let code = Range(match.range(at: 3), in: title).map { String(title[$0]) }
+        let end: String?
+        if verb == "failed" || (code.flatMap(Int.init).map { $0 != 0 } ?? false) {
+            end = "failed"
+        } else if code != nil {
+            end = "completed"
+        } else {
+            end = nil
+        }
+        return (name, end)
+    }
+
+    /// How the background job (or jobs) of an `async_result` note, or a supervised process, ended.
+    /// `.ended` when nothing says how one of them did, unless another is known to have failed.
     public static func jobWords(title: String, body: String, statuses: [String] = []) -> AgentJobWords {
         let titleRange = NSRange(title.startIndex..., in: title)
         let many = jobCountRegex.firstMatch(in: title, range: titleRange)
@@ -768,8 +792,16 @@ public enum AgentMessages {
                 String(body[header.upperBound..<(index + 1 < headers.count ? headers[index + 1].lowerBound : body.endIndex)])
             }
         }
-        let ends = statuses.count == many ? statuses
-            : parts.count <= many ? parts.compactMap(jobEndInText) : []
+        let ends: [String?]
+        if let service = serviceEnd(title: title) {
+            ends = [service.end]
+        } else if statuses.count == many {
+            ends = statuses.map { Optional($0) }
+        } else if parts.count <= many {
+            ends = parts.map(jobEndInText)
+        } else {
+            ends = []
+        }
         let failed = ends.filter { $0 == "failed" }.count
         let stopped = ends.filter { $0 == "cancelled" }.count
         let known = ends.filter { $0 == "completed" }.count + failed + stopped == many

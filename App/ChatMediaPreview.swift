@@ -432,7 +432,7 @@ struct ChatMediaPreview: View {
                     .font(.system(size: MediaSize.icon, weight: .medium))
                     .foregroundStyle(Palette.text)
                     .frame(width: MediaSize.control, height: MediaSize.control)
-                    .gramGlass(Circle())
+                    .gramGlass(Circle()).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to files")
@@ -461,7 +461,7 @@ struct ChatMediaPreview: View {
                         .font(.system(size: MediaSize.icon, weight: .medium))
                         .foregroundStyle(Palette.text)
                         .frame(width: MediaSize.control, height: MediaSize.control)
-                        .gramGlass(Circle())
+                        .gramGlass(Circle()).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Full screen")
