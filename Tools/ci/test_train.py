@@ -314,17 +314,43 @@ class Trains(unittest.TestCase):
 
     def test_a_swift_link_can_make_a_relay_file_a_build_input(self):
         self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
-        self.main_gains("GuestRelay/Shared.swift", "let value = 1")
+        self.main_gains("GuestRelay/src/Shared.swift", "let value = 1")
         # A caller under App/ must not mistake these regular files for the changed inputs.
         self.main_gains("App/App/Shared.swift", "let shadow = 1")
         self.main_gains("App/.macserve.json", "{}")
         step = self.landing(files={
             t.SIMULATOR_CONFIG: json.dumps(self.simulator_config("HerdrUITests/AccountTests")),
-            "App/Shared.swift": Path("../GuestRelay/Shared.swift"),
+            "App/Shared.swift": Path("../GuestRelay/src/Shared.swift"),
         })
-        self.main_gains("GuestRelay/Shared.swift", "let changed = 2")
+        self.main_gains("GuestRelay/src/Shared.swift", "let changed = 2")
         os.chdir("App")
         self.assertEqual(step()["state"], "stale")
+
+    def test_distinct_swift_names_cannot_hide_a_link(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        self.main_gains("GuestRelay/src/Shared.swift", "let value = 1")
+        for link, regular in (("x\n", "x\r"), ("y\udc80", "y\udc81")):
+            with self.subTest(link=link):
+                step = self.landing(files={
+                    t.SIMULATOR_CONFIG: json.dumps(self.simulator_config("HerdrUITests/AccountTests")),
+                    f"App/{link}.swift": Path("../GuestRelay/src/Shared.swift"),
+                    f"App/{regular}.swift": "let other = 1",
+                })
+                self.main_gains("GuestRelay/src/Shared.swift", t.fresh_name())
+                self.assertEqual(step()["state"], "stale")
+
+    def test_shard_edit_cannot_cross_linux_inputs_or_relay_links(self):
+        self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
+        for path, content in (("AccountService/test/vectors/approve-v1.json", "{}"),
+                              ("docs/DESIGN.md", "layout"), ("Tools/crash/test_payload.py", "test"),
+                              ("GuestRelay/scripts/ui-color-lint.py", "lint"),
+                              ("GuestRelay/src/example", Path("../../App/Example.swift"))):
+            with self.subTest(path=path):
+                step = self.landing("Sources/HerdrKit/Example.swift", files={
+                    t.SIMULATOR_CONFIG: json.dumps(self.simulator_config("HerdrUITests/AccountTests")),
+                })
+                self.main_gains(path, content)
+                self.assertEqual(step()["state"], "stale")
 
     def test_removing_regular_swift_sources_can_cross_a_relay_change(self):
         self.main_gains(t.SIMULATOR_CONFIG, json.dumps(self.simulator_config()))
