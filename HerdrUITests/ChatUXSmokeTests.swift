@@ -744,6 +744,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let refresh = app.buttons["terminal-refresh"].firstMatch
         XCTAssertTrue(refresh.exists(within: 5), app.debugDescription)
         let expand = app.buttons["side-panel-fullsize"].firstMatch
+        expand.waitForSettledFrame()
         expand.tap()
         XCTAssertTrue(divider.gone(within: 5))
         XCTAssertTrue(refresh.gone(within: 5), "the chat header covers the full-size tools: \(app.debugDescription)")
@@ -757,7 +758,10 @@ final class ChatUXSmokeTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(divider.gone(within: 10), "portrait covers the chat again: \(app.debugDescription)")
         XCTAssertTrue(poll(5, every: 0.1, focused), "returning to the sheet lost Files search focus or its query")
-        app.buttons["chat-tools-close"].firstMatch.tap()
+        // Search regains focus before the rotation finishes. A tap during the slide hit List instead of Close.
+        let close = app.buttons["chat-tools-close"].firstMatch
+        close.waitForSettledFrame()
+        close.tap()
         XCTAssertTrue(element(app, "chat-tools-panel").gone(within: 5))
     }
 
