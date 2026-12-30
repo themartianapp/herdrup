@@ -1887,6 +1887,14 @@ final class ChatViewTests: XCTestCase {
         func behindBoard() -> Bool {
             replySpan().map { $0.minY >= board.frame.minY && $0.maxY <= status.frame.maxY } ?? false
         }
+        // The quick drag can carry it past the board. From below it comes back up behind the board
+        // without crossing the open part.
+        for _ in 0..<6 where !behindBoard() {
+            guard let span = replySpan(), span.maxY > status.frame.maxY else { break }
+            let up = (span.minY + span.maxY - board.frame.minY - status.frame.maxY) / 2
+            dragRows(down: -max(4, min(up, chat.frame.height / 4)))
+            waitForSettledReplySpan()
+        }
         XCTAssertTrue(behindBoard(), "precondition: the reply lies behind the board (reply \(replyFrameProbe.label), board \(board.frame))")
         attach(app, "chat-reply-behind-board")
         XCTAssertFalse(poll(2.5, every: 0.25) { probe(app).label != "none" },
