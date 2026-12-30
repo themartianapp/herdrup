@@ -9,6 +9,10 @@ a merge train every test of the full shards. A newer push cancels the older run.
 runs on the build server: go.sh, which reads head.tar and order.tsv and writes out/summary.tsv.
 It exits zero for a complete run (even with failing tests), nonzero for an incomplete one.
 
+To allow Fleetup to choose either server, put the verified Netcup hostname, image tag and
+Docker image ID on one line in JOB/netcup. A different image or STATE/hetzner2-only pins
+new jobs to Hetzner2. Clear the latter only after comparing the failed checks on Hetzner2.
+
 `quince/ui` is not required to merge. A run that did not happen is never shown as passed.
 """
 import argparse
@@ -19,6 +23,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from changed_tests import IPHONE_SHARDS
@@ -188,6 +193,25 @@ def picked_file(artifact):
             return f.read(MAX_FILE)
 
 
+def placement(work, train, pinned, now):
+    """Bound the queue as well as the worker: late trains must not delay evening builds."""
+    wait = "8h"
+    shared = not pinned and (work / "netcup").is_file()
+    if shared:
+        host, tag, digest = (work / "netcup").read_text().split()
+        if host == "hetzner2" or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValueError("invalid Netcup image or hostname")
+        shared = tag == (work / "image").read_text().strip()
+    if shared and train:
+        cutoff = now.replace(hour=15, minute=55, second=0, microsecond=0)
+        # Leave one scheduler tick for submission and dispatch.
+        remaining = int((cutoff - now).total_seconds()) - 30
+        shared = now.hour >= 5 and remaining > 0
+        if shared:
+            wait = f"{min(8 * 3600, remaining)}s"
+    return shared, wait
+
+
 class Runner:
     def __init__(self, state, job, live):
         self.dir, self.job, self.live = state, job, live
@@ -217,12 +241,20 @@ class Runner:
 
     def submit(self, head, rows):
         work = Path(tempfile.mkdtemp(prefix=head[:12] + "-", dir=self.dir))
+        item = self.heads[head]
         try:
             shutil.copytree(self.job, work, dirs_exist_ok=True)
             run("git", "archive", "--format=tar", "-o", str(work / "head.tar"), head)
             (work / "order.tsv").write_text(order(rows))
+            (work / "go.sh").rename(work / "suite.sh")
+            shutil.copyfile(Path(__file__).with_name("quince_batch.sh"), work / "go.sh")
+            shared, wait = placement(work, item["train"], (self.dir / "hetzner2-only").exists(),
+                                     datetime.now(timezone.utc))
+            route = ("--arch", "amd64", "--disk", "40") if shared else ("--host", "hetzner2")
+            (work / "placement").write_text(
+                f"{'shared' if shared else 'pinned'} {'train' if item['train'] else 'picked'}\n")
             run("git", "init", "-q", str(work))
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError):
             shutil.rmtree(work)
             raise
 
@@ -231,13 +263,12 @@ class Runner:
         # Fleetup groups resource measurements by name. Identify this submission
         # by its command instead: status records the caller's cwd, not --dir.
         receipt = work.name
-        item = self.heads[head]
-        item.update(submitting=receipt, work=str(work))
+        item.update(submitting=receipt, work=str(work), shared=shared)
         self.save()
         try:
             done = run("fleet-job", "submit", "--role", "isim", "--name", JOB_NAME,
-                       "--host", "hetzner2", "--cpu", "4", "--mem", "5", "--needs", "docker",
-                       "--wait-max", "8h", "--dir", str(work), "--out", "out",
+                       *route, "--cpu", "4", "--mem", "5", "--needs", "docker",
+                       "--once", "--wait-max", wait, "--dir", str(work), "--out", "out",
                        "--", "bash", "./go.sh", receipt, text=True)
             if not done.strip():
                 raise subprocess.SubprocessError(f"no submission receipt for {receipt}")
@@ -295,9 +326,21 @@ class Runner:
         summary = Path(item["work"]) / "out" / "summary.tsv"
         if job["state"] == "exited" and job.get("exit") == 0 and summary.is_file():
             rows = [tuple(r) for r in item["rows"]]
-            self.post(head, *verdict(rows, summary.read_text(errors="replace")))
+            state, text = verdict(rows, summary.read_text(errors="replace"))
         else:
-            self.post(head, "error", f"incomplete run, {job['state']}, exit {job.get('exit')}")
+            state, text = "error", f"incomplete run, {job['state']}, exit {job.get('exit')}"
+        if item.get("shared"):
+            marker = summary.with_name("server")
+            server = marker.read_text().strip() if marker.is_file() else ""
+            if server not in {"netcup", "hetzner2"}:
+                state, text = "error", "missing or unknown batch server"
+            if server != "hetzner2" and state != "success":
+                # Don't wait for a second lease or a successful status post to fail closed.
+                if self.live:
+                    (self.dir / "hetzner2-only").write_text(f"{head} {item['job']}\n")
+                if server == "netcup":
+                    text = f"Netcup only; confirm on Hetzner2: {text}"[:140]
+        self.post(head, state, text)
         item["job"] = None
 
     def cancel(self, job):

@@ -178,6 +178,7 @@ class Pass(unittest.TestCase):
     def submitting_runner(self, submit):
         template = self.dir / "template"
         template.mkdir()
+        (template / "go.sh").write_text("echo ran > out/result\n")
         self.opened = [self.pull(1, HEAD)]
 
         def command(*args, **kwargs):
@@ -193,6 +194,80 @@ class Pass(unittest.TestCase):
         runner = q.Runner(self.dir, template, True)
         runner.rows_for = lambda *_: ROWS[:1]
         return runner
+
+    def test_shared_queue_and_actual_start_obey_the_train_window(self):
+        from datetime import datetime, timezone
+
+        calls = []
+
+        def accept(args, job):
+            calls.append(args)
+            return job["id"]
+
+        runner = self.submitting_runner(accept)
+        (runner.job / "image").write_text("candidate\n")
+        (runner.job / "netcup").write_text("alternate candidate sha256:" + "a" * 64 + "\n")
+        for train, hour, minute, shared in [(True, 4, 59, False), (True, 5, 0, True),
+                                             (True, 15, 54, True), (True, 15, 55, False),
+                                             (False, 23, 30, True)]:
+            with self.subTest(train=train, hour=hour, minute=minute), unittest.mock.patch.object(
+                    q, "datetime", create=True) as clock:
+                clock.now.return_value = datetime(2026, 12, 30, hour, minute, tzinfo=timezone.utc)
+                runner.start(HEAD, train, None)
+                args = calls[-1]
+                self.assertEqual("--arch" in args, shared)
+                if not shared:
+                    self.assertEqual(args[args.index("--host") + 1], "hetzner2")
+                    continue
+                self.assertNotIn("--host", args)
+                self.assertEqual(args[args.index("--disk") + 1], "40")
+                if train and hour == 15:
+                    self.assertEqual(args[args.index("--wait-max") + 1], "30s")
+                work = Path(args[args.index("--dir") + 1])
+                for host, start, allowed in [("alternate", "0500", True), ("alternate", "0459", not train),
+                                             ("alternate", "1555", not train), ("alien", "1200", False),
+                                             ("hetzner2", "1555", True)]:
+                    result = work / "out/result"
+                    result.unlink(missing_ok=True)
+                    cmd = """
+                        hostname() { echo "$host"; }
+                        date() { echo "$start"; }
+                        docker() { echo "sha256:$actual"; }
+                        export -f hostname date docker
+                        export host=$1 start=$2 actual=$3
+                        bash ./go.sh receipt
+                    """
+                    done = q.subprocess.run(["bash", "-c", cmd, "_", host, start, "a" * 64], cwd=work)
+                    self.assertEqual(done.returncode == 0, allowed)
+                    self.assertEqual(result.exists(), allowed)
+                result.unlink(missing_ok=True)
+                bad = q.subprocess.run(["bash", "-c", cmd, "_", "alternate", "1200", "b" * 64], cwd=work)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertFalse(result.exists())
+
+    def test_netcup_red_pins_the_next_head_until_compared(self):
+        calls = []
+
+        def accept(args, job):
+            calls.append(args)
+            self.jobs = [dict(job, state="exited", exit=0)]
+            return job["id"]
+
+        runner = self.submitting_runner(accept)
+        (runner.job / "image").write_text("candidate\n")
+        (runner.job / "netcup").write_text("alternate candidate sha256:" + "a" * 64 + "\n")
+        runner.pass_once()
+        work = Path(runner.heads[HEAD]["work"])
+        out = work / "out"
+        out.mkdir()
+        (out / "server").write_text("netcup\n")
+        (out / "summary.tsv").write_text("T000-r1\tFAIL\nT000-r2\tFAIL\n")
+        self.opened.append(self.pull(2, "c" * 40))
+        runner.pass_once()
+        self.assertIn(("a", "failure"), self.statuses())
+        self.assertTrue(any("confirm on Hetzner2" in str(c) for c in self.calls))
+        self.assertEqual(calls[-1][calls[-1].index("--host") + 1], "hetzner2")
+        self.assertTrue((self.dir / "hetzner2-only").exists())
 
     def test_refused_submission_leaves_no_work_directory(self):
         def refuse(args, job):
