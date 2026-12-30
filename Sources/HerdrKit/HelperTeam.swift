@@ -78,11 +78,12 @@ public struct HelperTeamRow: Sendable, Equatable, Identifiable {
         helpers.map { ([$0.name] + $0.messages.map(\.text)).joined(separator: "\n") }.joined(separator: "\n")
     }
 
-    /// Opens the helpers whose messages say `query`.
-    public func openMatches(query: String, in expanded: inout Set<String>) {
+    /// Opens the helpers whose messages say `query` in their `plain` text, the one search reads: a
+    /// match can cross markup.
+    public func openMatches(query: String, in expanded: inout Set<String>, plain: (String) -> String) {
         guard !query.isEmpty else { return }
         for helper in helpers where helper.messages.contains(where: {
-            !TranscriptSearch.matches(in: $0.text, query: query, limit: 1).isEmpty
+            !TranscriptSearch.matches(in: plain($0.text), query: query, limit: 1).isEmpty
         }) {
             helper.setOpen(true, in: &expanded)
         }
@@ -125,6 +126,11 @@ public enum HelperTeam {
     /// What a notice only the agent needed says in a line: omp's own words, without the end that
     /// leads to the text under them.
     public static func noticeWords(_ note: TranscriptNote) -> String {
+        let services = AgentMessages.serviceEnds(note: note)
+        if services.count > 1 {
+            let failed = services.filter { AgentMessages.serviceEnd(title: $0.title)?.end == "failed" }.count
+            return "\(services.count) supervised processes ended" + (failed > 0 ? ", \(failed) failed" : "")
+        }
         var title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if title.hasPrefix("Late LSP diagnostics") { return "Code check finished" }
         if title.hasSuffix(":") { title.removeLast() }
