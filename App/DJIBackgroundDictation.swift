@@ -6,6 +6,10 @@ import UserNotifications
 /// the background (iOS never lets the app bring itself forward). Tapping it routes through
 /// `PushTapTarget.voiceDictation` to `VoiceCommandCenter.startCapture(source: .notification)`.
 enum DJIBackgroundDictation {
+    /// Removals and posts share one identifier, so they run in the order they were asked for: a
+    /// removal still waiting for the system must not take away a notification posted after it.
+    private static let queue = DispatchQueue(label: "app.herdrup.dictation-notification", qos: .utility)
+
     /// Posts the notification only when notifications are already allowed; never prompts from the
     /// background (permission is asked when the user turns on background listening).
     static func post() {
@@ -29,7 +33,7 @@ enum DJIBackgroundDictation {
             // The fixed identifier replaces an older, still-delivered notification.
             let request = UNNotificationRequest(identifier: VoiceDictationNotification.identifier,
                                                 content: content, trigger: nil)
-            center.add(request)
+            queue.async { center.add(request) }
         }
     }
 
@@ -47,7 +51,7 @@ enum DJIBackgroundDictation {
     /// Off the main thread: removing a pending request waits for the system's answer, and the
     /// whole app stood still for minutes while a freshly started system took its time.
     static func removeDelivered() {
-        DispatchQueue.global(qos: .utility).async {
+        queue.async {
             let center = UNUserNotificationCenter.current()
             center.removeDeliveredNotifications(withIdentifiers: [VoiceDictationNotification.identifier])
             center.removePendingNotificationRequests(withIdentifiers: [VoiceDictationNotification.identifier])
