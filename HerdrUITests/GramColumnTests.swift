@@ -26,7 +26,8 @@ final class GramColumnTests: XCTestCase {
     }
 
     private func record(_ app: XCUIApplication, _ name: String) {
-        let image = XCTAttachment(screenshot: app.screenshot())
+        // After rotation the app screenshot can still crop to the portrait bounds.
+        let image = XCTAttachment(screenshot: rotated ? XCUIScreen.main.screenshot() : app.screenshot())
         image.name = name
         image.lifetime = .keepAlways
         add(image)
