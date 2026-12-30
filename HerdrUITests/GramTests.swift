@@ -217,7 +217,8 @@ final class GramTests: XCTestCase {
                 "window_height_pt": frame.map { Int($0.height.rounded()) },
                 "scrim_exists": exists ? 1 : 0,
                 "scrim_hittable": exists ? (scrim.isHittableOnScreen ? 1 : 0) : nil,
-                "rule_hittable_on_screen": landed ? 1 : (rule.exists ? (rule.isHittableOnScreen ? 1 : 0) : nil),
+                "landed": landed ? 1 : 0,
+                "rule_hittable_on_screen": rule.exists ? (rule.isHittableOnScreen ? 1 : 0) : nil,
                 "rule_x_pt": pt(ruleFrame?.minX), "rule_y_pt": pt(ruleFrame?.minY),
                 "rule_width_pt": pt(ruleFrame?.width), "rule_height_pt": pt(ruleFrame?.height),
                 "scrim_x_pt": pt(scrimFrame?.minX), "scrim_y_pt": pt(scrimFrame?.minY),
@@ -328,10 +329,39 @@ final class GramTests: XCTestCase {
     /// unread badge/count automatically without tapping Read all (both iPhone and iPad).
     func testVisibleUnreadMessagesAreMarkedReadAutomaticallyWithoutReadAll() {
         let start = hasSidebar ? ProcessInfo.processInfo.systemUptime : nil
-        let app = launchGram()
-        assertOpensAtTheUnreadRule(app, count: 3, measureFrom: start)
+        // Leave enough read messages below g2 that opening at the newest cannot show g2–g4.
+        let app = hasSidebar
+            ? XCUIApplication.launched(mock: "list", environment: ["HERDR_MOCK_GRAM_NEWER": "1"])
+            : launchGram()
+        let tab = app.buttons["Gram"].firstMatch
+        var overlay = false
+        if hasSidebar {
+            XCTAssertTrue(poll(10, every: 0.25) { tab.exists && tab.value as? String == "3 unread" },
+                          "the sidebar should show three unread messages before opening Gram")
+            overlay = app.sidebarScrim.exists
+            openGramTab(app)
+        }
+        if overlay {
+            // The dim covers the rule. Don't touch the feed or hide the badge to clear it.
+            XCTAssertTrue(app.descendants(matching: .any)["gram-unread-rule"].exists(within: 10),
+                          "the unread rule should draw behind the sidebar")
+        } else {
+            assertOpensAtTheUnreadRule(app, count: 3, measureFrom: start)
+        }
         XCTAssertTrue(waitUntilUnreadBadgeClears(app, timeout: 6),
                       "visible unread messages should clear the unread count automatically without tapping Read all")
+        if hasSidebar {
+            XCTAssertTrue(poll(6, every: 0.25) {
+                guard tab.exists else { return false }
+                let value = tab.value
+                return value == nil || value as? String == ""
+            }, "visible unread messages should clear the badge on the still-open Gram tab")
+        }
+        if overlay {
+            XCTAssertTrue(app.sidebarScrim.isHittableOnScreen, "the sidebar should remain open until dismissed")
+            app.dismissOverlaySidebar()
+            assertOpensAtTheUnreadRule(app, count: 3, measureFrom: start)
+        }
     }
 
     /// With `HERDR_MOCK_GRAM_NEWER=unread` (10 unread total: `g4`–`g2` visible at open, 7
