@@ -347,7 +347,7 @@ final class JobTimelineTests: XCTestCase {
             XCTAssertEqual(names([short, bashStep("s2", at: 20, "Second run", script), told("a", at: 21)]), ["Second run"], script)
         }
         // Run in the foreground or only mentioned, it did not: not even when no other step is there.
-        for script in ["cd /work\nbun run test &&\ngit commit -m done", "cd /work\nbun run test &> /tmp/out.log", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'"] {
+        for script in ["cd /work\nbun run test &&\ngit commit -m done", "cd /work\nbun run test &> /tmp/out.log", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'", "ssh build 'bun run test' &", "echo bun run test \\& more"] {
             let other = bashStep("s2", at: 20, "Something else", script)
             XCTAssertEqual(names([short, other, told("a", at: 21)]), ["Running all tests"], script)
             XCTAssertEqual(names([other, told("a", at: 21)]), ["job-1"], script)
