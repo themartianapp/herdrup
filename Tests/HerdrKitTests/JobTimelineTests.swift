@@ -304,6 +304,13 @@ final class JobTimelineTests: XCTestCase {
         let relay = bashStep("s1", at: 1, "Testing the relay", "\(long) --filter Relay")
         let chat = bashStep("s2", at: 2, "Testing the chat", "\(long) --filter Chat")
         XCTAssertEqual(names([relay, chat, report("a", at: 3, body: "built", label: "job-1", command: long)]), ["job-1"])
+        // The very command beats a later, longer one that holds it.
+        let short = bashStep("s1", at: 1, "Running all tests", "bun run test")
+        let longer = bashStep("s2", at: 20, "Testing the timeline only", "bun run test test/jobTimeline.test.ts")
+        XCTAssertEqual(names([short, longer, report("a", at: 21, body: "built", label: "job-1", command: "bun run test")]), ["Running all tests"])
+        // The very command twice, for two different things: no guess.
+        let again = bashStep("s2", at: 2, "Testing once more", "bun run test")
+        XCTAssertEqual(names([short, again, report("a", at: 3, body: "built", label: "job-1", command: "bun run test")]), ["job-1"])
         // Started again long after: the newest start, and each job keeps the step that started it.
         let later = bashStep("s3", at: 20, "Testing the relay again", "\(long) --filter Relay2")
         XCTAssertEqual(
@@ -514,6 +521,13 @@ final class JobTimelineTests: XCTestCase {
 
         let failedWaitEntries = [report("a", at: 1, body: "one"), waitStep("w1", at: 2, status: .error)]
         XCTAssertEqual(items(failedWaitEntries, working: false).map(tag), ["job:a", "work:w1"])
+    }
+
+    func testAnOpenedFoldStaysOpenWhenAReloadDropsTheFirstReports() {
+        let entries = (1..<11).map { report("r\($0)", at: UInt64($0), body: "line \($0)") }
+        var expanded = Set<String>()
+        jobs(entries)[0].toggleFold(in: &expanded)
+        XCTAssertTrue(jobs(Array(entries.dropFirst(2)))[0].isFoldOpen(in: expanded))
     }
 
     func testAnOpenedFoldStaysOpenWhenAnOlderPageBringsEarlierReports() {
