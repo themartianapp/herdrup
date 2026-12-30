@@ -494,6 +494,12 @@ final class ChatViewTests: XCTestCase {
             app.buttons.matching(identifier: "chat-agent-group-toggle")
                 .matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
         }
+        /// Scrolls up until `element` can be pressed: on a phone the header's Chat and Terminal
+        /// switch floats over the first rows, and a press there switches to the terminal.
+        func bringDown(_ element: XCUIElement) {
+            let header = app.buttons["Terminal"].firstMatch.frame.maxY
+            for _ in 0..<8 where !element.isHittableOnScreen || element.frame.minY < header { chat.swipeDown(velocity: .slow) }
+        }
         let later = fold("4 messages with herdrup-ci, Gitmoot and isim")
         XCTAssertTrue(later.exists(within: 8), app.debugDescription)
         let earlier = fold("3 messages with isim and jarvis")
@@ -518,7 +524,9 @@ final class ChatViewTests: XCTestCase {
         app.buttons["chat-note-done"].tap()
         XCTAssertTrue(sheet.gone(within: 5))
 
+        bringDown(earlier)
         XCTAssertTrue(earlier.waitForHittable(timeout: 5), app.debugDescription)
+        earlier.waitForSettledFrame()
         let place = earlier.frame.minY
         earlier.tap()
         XCTAssertTrue(poll(5, every: 0.2) { earlier.label.hasSuffix("expanded") }, "the messages open")
@@ -529,7 +537,7 @@ final class ChatViewTests: XCTestCase {
 
         let more = app.buttons["chat-agent-more"].firstMatch
         XCTAssertTrue(more.exists(within: 5), app.debugDescription)
-        for _ in 0..<8 where !more.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        bringDown(more)
         XCTAssertEqual(more.value as? String, "Collapsed")
         more.tap()
         XCTAssertTrue(poll(8, every: 0.2) { more.value as? String == "Expanded" }, "the cut message is read whole")
@@ -538,7 +546,7 @@ final class ChatViewTests: XCTestCase {
         XCTAssertGreaterThan(answer.frame.minY, more.frame.minY, "the answer stands under its message")
         attach(app, "chat-board-message-open")
 
-        for _ in 0..<8 where !earlier.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        bringDown(earlier)
         earlier.tap()
         XCTAssertTrue(poll(5, every: 0.2) { earlier.label.hasSuffix("collapsed") }, "the messages close")
         XCTAssertTrue(answer.gone(within: 5))
@@ -557,7 +565,7 @@ final class ChatViewTests: XCTestCase {
         let said = app.descendants(matching: .any).matching(identifier: "chat-helper-message")
         XCTAssertTrue(poll(5, every: 0.2) { said.count == 2 }, "a press shows all it wrote: \(app.debugDescription)")
         attach(app, "chat-board-helper-open")
-        for _ in 0..<8 where !review.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        bringDown(review)
         review.tap()
         XCTAssertTrue(poll(5, every: 0.2) { said.count == 0 }, "the messages close")
         XCTAssertTrue(app.buttons.matching(identifier: "chat-note")
