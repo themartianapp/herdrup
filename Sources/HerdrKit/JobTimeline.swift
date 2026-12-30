@@ -430,7 +430,7 @@ public enum JobTimeline {
 
     /// True when `entry` closes open job timelines (a reply, a prompt, or any other row that is no
     /// note, work, plan or quiet turn end).
-    private static func endsOpenTimelines(_ entry: TranscriptEntry) -> Bool {
+    static func endsOpenTimelines(_ entry: TranscriptEntry) -> Bool {
         switch entry.kind {
         case .thinking, .step, .note, .plan, .unknown:
             return false

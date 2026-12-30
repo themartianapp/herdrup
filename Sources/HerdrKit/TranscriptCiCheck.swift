@@ -630,7 +630,7 @@ public struct TranscriptCiCheckCounts: Equatable, Sendable {
         self.cancelled = cancelled
     }
 
-    /// Summary shown after `CI CHECKS · ` in the card header.
+    /// Summary shown after "Checks" in the card header.
     public var headerSummary: String {
         if active > 0 {
             let parts = [
@@ -684,12 +684,8 @@ public struct TranscriptCiCardModel: Equatable, Sendable {
         check.displayState(activeColdIDs: activeColdIDs)
     }
 
-    public var headerTitle: String {
-        "CI CHECKS · \(counts.headerSummary.uppercased())"
-    }
-
     public var accessibilityHeaderLabel: String {
-        "CI checks, \(counts.headerSummary.replacingOccurrences(of: " · ", with: ", "))"
+        "Checks, \(counts.headerSummary.replacingOccurrences(of: " · ", with: ", "))"
     }
 }
 
