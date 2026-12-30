@@ -1861,16 +1861,38 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(underHeader(),
                       "and it stayed under the header throughout (reply \(replyFrameProbe.label), top \(headerTop), foot \(edge.frame))")
 
-        // Below the header's foot it shows, and once it has held for the dwell it is read.
+        // Behind the status line's open board it is not seen either (#1701). One quick drag takes it
+        // there: it must not rest in the open part of the chat for the dwell.
+        let status = app.buttons["chat-status-line"].firstMatch
+        XCTAssertTrue(status.waitForHittable(timeout: 5), "the chat's status line")
+        status.tap()
+        let board = app.descendants(matching: .any)["chat-status-board"].firstMatch
+        XCTAssertTrue(board.exists(within: 5), "the status line opens its board")
+        board.waitForSettledFrame()
         guard let beforeDrag = replySpan() else {
             XCTFail("reply geometry missing before scroll (\(replyFrameProbe.label))")
             return
         }
-        dragRows(down: edge.frame.maxY - beforeDrag.minY + 60)
+        let from = chat.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: chat.frame.width / 2, dy: edge.frame.maxY - chat.frame.minY + 24))
+        from.press(forDuration: 0.05,
+                   thenDragTo: from.withOffset(CGVector(dx: 0, dy: board.frame.minY - beforeDrag.minY + 30)),
+                   withVelocity: .fast, thenHoldForDuration: 0.3)
         waitForSettledReplySpan()
-        let afterDrag = replySpan()
-        XCTAssertTrue(afterDrag.map { $0.minY >= edge.frame.maxY && $0.maxY <= chat.frame.maxY } ?? false,
-                      "the reply scrolled into view (reply \(replyFrameProbe.label), foot \(edge.frame), chat \(chat.frame))")
+        func behindBoard() -> Bool {
+            replySpan().map { $0.minY >= board.frame.minY && $0.maxY <= status.frame.maxY } ?? false
+        }
+        XCTAssertTrue(behindBoard(), "precondition: the reply lies behind the board (reply \(replyFrameProbe.label), board \(board.frame))")
+        attach(app, "chat-reply-behind-board")
+        XCTAssertFalse(poll(2.5, every: 0.25) { probe(app).label != "none" },
+                       "a reply behind the board is not seen: nothing is marked after the dwell (\(probe(app).label))")
+        XCTAssertTrue(behindBoard(), "and it stayed behind the board throughout (reply \(replyFrameProbe.label))")
+
+        // With the board closed it shows, and once it has held for the dwell it is read.
+        status.tap()
+        XCTAssertTrue(board.gone(within: 5), "the status line closes the board")
+        XCTAssertTrue(replySpan().map { $0.minY >= edge.frame.maxY && $0.minY < status.frame.minY } ?? false,
+                      "the reply is in view (reply \(replyFrameProbe.label), foot \(edge.frame), line \(status.frame))")
         XCTAssertTrue(poll(6, every: 0.25) { probe(app).label == "pl-q37" },
                       "a reply in view is marked read on its own (\(probe(app).label))")
         attach(app, "chat-reply-in-view-read")

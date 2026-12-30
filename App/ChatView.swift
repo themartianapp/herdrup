@@ -99,13 +99,17 @@ final class ChatModel {
     private(set) var turnsRevision = 0
     /// The reply rows on the reader's screen once the chat has landed (`ChatView`), each with
     /// the sample it reported: the prompt history reads a reply once its row is seen, and only
-    /// a sample taken at the current `turnsRevision` and `composerCover` that has held for the
+    /// a sample taken at the current `turnsRevision` and `bottomCover` that has held for the
     /// dwell proves that (`PromptLogRowSample.isSeen`). Not tracked: nothing here draws it.
     @ObservationIgnored private(set) var seenReplies: [String: PromptLogRowSample] = [:]
     /// How far the page's composer covers the chat's bottom now, as the page last measured it
     /// (`setComposerCover`). A change outdates every sample taken under the old cover until
     /// its row reports again.
     @ObservationIgnored private(set) var composerCover: Double = 0
+    /// How far the status line and its open board cover the chat above the composer (`ChatView`).
+    @ObservationIgnored private(set) var statusCover: Double = 0
+    /// All that covers the chat's bottom: a row behind it is not on the reader's screen.
+    var bottomCover: Double { composerCover + statusCover }
     /// When (`SeenClock`) the turns, the cover, the landed read or whether rows are reported
     /// at all last changed: a reply's dwell starts no earlier (`PromptLogSeenChat`'s `since`).
     @ObservationIgnored private(set) var seenSince: Double = -.infinity
@@ -113,7 +117,7 @@ final class ChatModel {
     /// launch, or one a failed reload left, may not be the session as it is now, so the
     /// prompt history marks nothing from it.
     @ObservationIgnored private(set) var transcriptLanded = false
-    /// Called when `seenReplies`, `composerCover`, `transcriptLanded` or the turns change.
+    /// Called when `seenReplies`, `bottomCover`, `transcriptLanded` or the turns change.
     @ObservationIgnored var onSeenChange: (() -> Void)?
 
     func setSeenReplies(_ samples: [String: PromptLogRowSample]) {
@@ -126,6 +130,13 @@ final class ChatModel {
     func setComposerCover(_ cover: Double) {
         guard cover != composerCover else { return }
         composerCover = cover
+        seenSince = SeenClock.now
+        onSeenChange?()
+    }
+
+    func setStatusCover(_ cover: Double) {
+        guard cover != statusCover else { return }
+        statusCover = cover
         seenSince = SeenClock.now
         onSeenChange?()
     }
@@ -1882,6 +1893,8 @@ struct ChatView: View {
     @State private var statusBoardOpen = false
     @State private var chatHeight: CGFloat = 0
     @State private var statusLineHeight: CGFloat = 44
+    /// The status line with its open board, as measured: opaque over the rows behind it.
+    @State private var statusCover: CGFloat = 0
     @State private var atBottom = true
     @State private var followingLatest = true
     @State private var userScrolling = false
@@ -2116,8 +2129,10 @@ struct ChatView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
         .onChange(of: statusLine == nil) { _, hidden in
             if hidden, statusBoardOpen { statusBoardOpen = false }
+            if hidden { setStatusCover(0) }
         }
         .onAppear {
+            model.setStatusCover(Double(statusCover))
             model.setShowDetails(showDetails)
             model.setFoldAgentMessages(foldAgentMessages)
             syncOpenGroups()
@@ -2157,6 +2172,7 @@ struct ChatView: View {
         let statusLift: CGFloat = activeStatus != nil ? statusLineHeight : 0
         return ScrollView {
             transcriptColumn(proxy, hits: hits)
+                .environment(\.chatComposerCover, composerCover + statusCover)
                 .modifier(ChatTailClearance(extraBottom: statusLift))
         }
         .coordinateSpace(name: Self.scrollSpace)
@@ -2256,6 +2272,7 @@ struct ChatView: View {
         .overlay(alignment: .bottom) {
             if let activeStatus {
                 statusOverlay(activeStatus)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setStatusCover($0) }
                     .padding(.bottom, composerCover)
             }
         }
@@ -3828,6 +3845,12 @@ struct ChatView: View {
     }
 
     // MARK: - Status line and board panel (design S1)
+
+    private func setStatusCover(_ height: CGFloat) {
+        guard statusCover != height else { return }
+        statusCover = height
+        model.setStatusCover(Double(height))
+    }
 
     private func statusOverlay(_ status: ChatStatusLine) -> some View {
         VStack(spacing: DesignTokens.Space.stackSmall) {

@@ -376,7 +376,7 @@ final class PromptLogStore: ObservableObject {
         let now = SeenClock.now
         let chat = PromptLogSeenChat(paneID: seen.paneID, entries: seen.model.store.entries,
                                      revision: seen.model.turnsRevision,
-                                     cover: seen.model.composerCover,
+                                     cover: seen.model.bottomCover,
                                      drawnReplies: seen.model.seenReplies,
                                      since: max(seen.since, seen.model.seenSince), now: now)
         if let due = chat.pendingUntil {
