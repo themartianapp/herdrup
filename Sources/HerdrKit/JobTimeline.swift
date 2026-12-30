@@ -300,22 +300,26 @@ public enum JobTimeline {
         return found
     }
 
-    /// The labels of the jobs an ending note is about.
-    public static func endedLabels(note: TranscriptNote) -> [String] {
-        if let service = AgentMessages.serviceEnd(title: note.title)?.name {
-            return [service]
+    /// The labels of the jobs an ending is about, each with the note that says how it ended, if one
+    /// tells only that.
+    private static func endings(note: TranscriptNote) -> [(label: String, end: TranscriptNote?)] {
+        let services = AgentMessages.serviceEnds(note: note)
+        if !services.isEmpty {
+            return services.compactMap { end in
+                AgentMessages.serviceEnd(title: end.title).map { (label: $0.name, end: end) }
+            }
         }
         guard note.source == .asyncResult else { return [] }
         let title = note.title
         let titleRange = NSRange(title.startIndex..., in: title)
         if let match = singleEndedRegex.firstMatch(in: title, range: titleRange),
            let labelRange = Range(match.range(at: 1), in: title) {
-            return [String(title[labelRange])]
+            return [(label: String(title[labelRange]), end: note)]
         }
         let body = note.body
         let bodyRange = NSRange(body.startIndex..., in: body)
         return multiEndedRegex.matches(in: body, range: bodyRange).compactMap { match in
-            Range(match.range(at: 1), in: body).map { String(body[$0]) }
+            Range(match.range(at: 1), in: body).map { (label: String(body[$0]), end: nil) }
         }
     }
 
@@ -356,12 +360,19 @@ public enum JobTimeline {
 
     /// Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
     /// ("&&" runs it in the foreground, and so does "&>", which names a file for its output). A quote
-    /// before the "&" is the command's own (`quoted`), or the line only mentions the command.
-    private static func inBackground(_ whole: String, quoted: Bool) -> NSRegularExpression? {
+    /// or a backslash before the "&" is one that `command` ends in, or the line only mentions the
+    /// command.
+    private static func inBackground(_ whole: String, command: String) -> NSRegularExpression? {
         let letters = whole.map { NSRegularExpression.escapedPattern(for: String($0)) }
+        let tail = command.range(of: #"(?:\\n|[\s;)&\\"'])*$"#, options: .regularExpression)
+            .map { command[$0].replacingOccurrences(of: #"\n"#, with: "") } ?? ""
+        let close = [(#"""#, #"""#), ("'", "'"), (#"\"#, #"\\"#)].filter { tail.contains($0.0) }.map(\.1).joined()
         return try? NSRegularExpression(
-            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + (quoted ? #"[\s)"']*"# : #"[\s)]*"#) + "&(?![&>])")
+            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"(?:\\n|\\\n|[\s;)"# + close + #"])*&(?![&>])"#)
     }
+
+    /// One step can start several jobs, each with a command of its own.
+    private static func claim(_ stepID: String, _ command: String) -> String { "\(stepID)\n\(command)" }
 
     private static func bareDetail(
         for stepID: String,
@@ -408,8 +419,7 @@ public enum JobTimeline {
         // Only a title that is not cut says where the command ends. A step that ran it in the
         // foreground, ran a longer one or only mentions it did not start the job.
         let cut = command.contains("…")
-        let last = command.last { !$0.isWhitespace && $0 != ")" && $0 != "&" }
-        let background = cut || whole.count < minCommand ? nil : inBackground(whole, quoted: last == "\"" || last == "'")
+        let background = cut || whole.count < minCommand ? nil : inBackground(whole, command: command)
 
         if whole.count >= minCommand, index > 0 {
             for i in stride(from: index - 1, through: 0, by: -1) {
@@ -428,7 +438,7 @@ public enum JobTimeline {
 
         // A step that started another job may have started this one too, or not: no guess at an older one.
         let chosen: Candidate?
-        if let newest = wholes.first, (claimed[newest.id] ?? label) == label {
+        if let newest = wholes.first, (claimed[claim(newest.id, command)] ?? label) == label {
             let rival = wholes.contains { candidate in
                 candidate.intent != newest.intent
                     && (newest.tsMs <= candidate.tsMs || newest.tsMs - candidate.tsMs < rivalMs)
@@ -513,7 +523,7 @@ public enum JobTimeline {
                         )
                     }
                     if let start {
-                        claimed[start.stepID] = report.label
+                        claimed[claim(start.stepID, report.command)] = report.label
                     }
                     if !report.ended { started[report.label] = (command: report.command, step: start) }
                     begun[entry.id, default: []].append(rows.count)
@@ -526,16 +536,20 @@ public enum JobTimeline {
                     if begun[entry.id] == nil { held.insert(entry.id) }
                     continue
                 }
-                let ended = endedLabels(note: note)
-                for label in ended {
-                    started[label] = nil
-                    guard let job = open.removeValue(forKey: label) else { continue }
+                let ended = endings(note: note)
+                var told = 0
+                for (place, ending) in ended.enumerated() {
+                    started[ending.label] = nil
+                    guard let job = open.removeValue(forKey: ending.label) else { continue }
                     rows[job.row].endMs = entry.tsMs
-                    if ended.count == 1 {
-                        rows[job.row].end = JobTimelineReport(id: entry.id, tsMs: entry.tsMs, note: note)
-                        held.insert(entry.id)
+                    if let end = ending.end {
+                        rows[job.row].end = JobTimelineReport(
+                            id: place == 0 ? entry.id : "\(entry.id)/\(place)", tsMs: entry.tsMs, note: end)
+                        told += 1
                     }
                 }
+                // The timelines say all of it, or the note stays: it also tells of a job without one.
+                if told > 0, told == ended.count { held.insert(entry.id) }
                 continue
             }
             if endsOpenTimelines(entry) {

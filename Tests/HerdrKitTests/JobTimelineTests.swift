@@ -275,6 +275,24 @@ final class JobTimelineTests: XCTestCase {
         XCTAssertEqual(other.map { $0.end?.id }, [nil])
     }
 
+    func testANoteWithSeveralServiceEndingsEndsEachAndStaysWhileOneHasNoTimeline() {
+        func note(_ id: String, at minutes: UInt64, _ title: String, _ body: String = "") -> TranscriptEntry {
+            TranscriptEntry(id: id, tsMs: minutes * minMs, kind: .note(TranscriptNote(source: .other, title: title, body: body)))
+        }
+        let web = note("a", at: 1, "Supervised process web is still running.")
+        let api = note("b", at: 1, "Supervised process api is still running.")
+        let both = note("z", at: 3, "Supervised process web exited with exit code 0.", "Supervised process api failed with exit code 3.")
+        let found = jobs([web, api, both], working: true)
+        XCTAssertEqual(found.map(\.running), [false, false])
+        XCTAssertEqual(found.map { $0.end?.id }, ["z", "z/1"])
+        XCTAssertEqual(found.compactMap { $0.end.map { AgentMessages.jobWords(for: $0.note).ending } }, ["finished", "failed"])
+        XCTAssertEqual(items([web, api, both], working: true).map(\.id), ["a", "b"])
+        XCTAssertEqual(items([web, both], working: true).map(\.id), ["a", "z"])
+        if case .note(let whole) = both.kind {
+            XCTAssertEqual(HelperTeam.noticeWords(whole), "2 supervised processes ended, 1 failed")
+        }
+    }
+
     func testJobNeverTakesAnotherCommandsName() {
         func names(_ entries: [TranscriptEntry]) -> [String] {
             jobs(entries).map(\.name)
@@ -379,13 +397,27 @@ final class JobTimelineTests: XCTestCase {
             ]),
             ["First run", "Second run"]
         )
-        // One step that starts two jobs names the first; the second does not take an older step.
+        // One step that starts two jobs names both; neither takes an older step.
         let old = bashStep("s1", at: 1, "Trying loop b", "bun run loop-b")
         let two = bashStep("s2", at: 60, "Starting both loops", "(bun run loop-a) &\n(bun run loop-b) &")
         XCTAssertEqual(
             names([old, two, told("a", at: 61, "job-1", "bun run loop-a"), told("b", at: 61, "job-2", "bun run loop-b")]),
-            ["Starting both loops", "job-2"]
+            ["Starting both loops", "Starting both loops"]
         )
+        // What stands between the command and its "&": its own ending, a semicolon, a line break. A
+        // quote it does not end in only mentions it.
+        for (command, line, name) in [
+            ("for i in 1; do sleep 9; done", "(for i in 1; do sleep 9; done;) &\necho on", "Sent it off"),
+            ("bash -c 'sleep 90;'", "bash -c 'sleep 90;' &\necho on", "Sent it off"),
+            (#"find . -exec ls {} \;"#, #"find . -exec ls {} \; &"# + "\necho on", "Sent it off"),
+            ("bun run test:all", "bun run test:all \\\n &\necho on", "Sent it off"),
+            ("bash -c 'sleep 90'", #"echo "bash -c 'sleep 90'" & true"#, "Ran it before"),
+            (#"grep -c "sleep 90""#, #"echo 'grep -c "sleep 90"' & true"#, "Ran it before"),
+        ] {
+            XCTAssertEqual(
+                names([bashStep("s1", at: 1, "Ran it before", command), bashStep("s2", at: 30, "Sent it off", line), told("a", at: 31, "job-1", command)]),
+                [name], command)
+        }
         // The same words for both starts: no doubt.
         XCTAssertEqual(
             names([bashStep("s1", at: 1, "Testing the relay", long), bashStep("s2", at: 2, "Testing the relay", long), report("a", at: 3, body: "built", label: "job-1", command: long)]),
