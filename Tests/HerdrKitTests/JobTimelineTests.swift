@@ -335,6 +335,14 @@ final class JobTimelineTests: XCTestCase {
             names([loop, told("a", at: 2, "job-1", "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone")]),
             ["Counting to three"]
         )
+        // omp leaves a leading "cd dir &&" out of the title. A step that runs more than that is another command.
+        for dir in ["/work/app", "\"/work/my app\"", "/work/my\\ app"] {
+            let step = bashStep("s1", at: 1, "Testing the app", "cd \(dir) && bun run test")
+            XCTAssertEqual(names([step, told("a", at: 2)]), ["Testing the app"], dir)
+        }
+        for more in ["cd /work/app && bun run test && git push", "cd /work/app || bun run test", "cd /work/app && make && bun run test"] {
+            XCTAssertEqual(names([bashStep("s1", at: 1, "Something else", more), told("a", at: 2)]), ["job-1"], more)
+        }
         // Two commands that begin alike, and the title is cut before they differ: no guess.
         let long = "/usr/local/bin/fleet-job auto --spare 300s -- env PATH=/opt/swift/usr/bin swift test"
         let relay = bashStep("s1", at: 1, "Testing the relay", "\(long) --filter Relay")

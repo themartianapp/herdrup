@@ -358,6 +358,12 @@ public enum JobTimeline {
         return String(s)
     }
 
+    /// `command` without a leading `cd dir &&`, which omp leaves out of a title. Nil if it has none.
+    private static func withoutCd(_ command: String) -> String? {
+        command.range(of: #"^\s*cd\s+(?:"[^"]*"|'[^']*'|\\.|[^\s;&|"'\\])+\s*&&"#, options: .regularExpression)
+            .map { String(command[$0.upperBound...]) }
+    }
+
     /// Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
     /// ("&&" runs it in the foreground, and so does "&>", which names a file for its output). A quote
     /// or a backslash before the "&" is one that `command` ends in, or the line only mentions the
@@ -437,6 +443,7 @@ public enum JobTimeline {
                 let bareStep = bareDetail(for: entry.id, detail: detail, cache: cache)
                 guard bareStep.contains(whole) else { continue }
                 guard cut || trimParensAndAmp(bareStep) == whole
+                    || withoutCd(detail).map({ trimParensAndAmp(bare($0)) }) == whole
                     || background?.firstMatch(in: detail, range: NSRange(detail.startIndex..., in: detail)) != nil
                 else { continue }
                 wholes.append((entry.id, intent, entry.tsMs))
