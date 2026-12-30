@@ -1882,8 +1882,10 @@ final class ChatViewTests: XCTestCase {
             .withOffset(CGVector(dx: chat.frame.width / 2, dy: edge.frame.maxY - chat.frame.minY + 24))
         from.press(forDuration: 0.05,
                    thenDragTo: from.withOffset(CGVector(dx: 0, dy: board.frame.minY - beforeDrag.minY + 30)),
-                   withVelocity: .fast, thenHoldForDuration: 0.3)
+                   withVelocity: XCUIGestureVelocity(rawValue: 5000), thenHoldForDuration: 0.3)
         waitForSettledReplySpan()
+        // `.fast` (750 points a second) kept it in the open part for longer than the 0.5 s dwell.
+        XCTAssertEqual(probe(app).label, "none", "precondition: the drag crossed the open part within the dwell")
         func behindBoard() -> Bool {
             replySpan().map { $0.minY >= board.frame.minY && $0.maxY <= status.frame.maxY } ?? false
         }
