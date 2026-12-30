@@ -354,11 +354,12 @@ public enum JobTimeline {
         return String(s)
     }
 
-    /// Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows.
+    /// Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
+    /// ("&&" runs it in the foreground, and so does "&>", which names a file for its output).
     private static func inBackground(_ whole: String) -> NSRegularExpression? {
         let letters = whole.map { NSRegularExpression.escapedPattern(for: String($0)) }
         return try? NSRegularExpression(
-            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"[\s)]*&(?!&)"#)
+            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"(?:\\n|[\s;\\"')])*&(?![&>])"#)
     }
 
     private static func bareDetail(
@@ -487,6 +488,7 @@ public enum JobTimeline {
                         id: place == 0 ? entry.id : "\(entry.id)/\(place)", tsMs: entry.tsMs, note: report.note)
                     // A report can be the last word: a supervised process that ended just after it.
                     let endMs = report.ended ? entry.tsMs : nil
+                    let known = started[report.label]
                     if report.ended { started[report.label] = nil }
                     if let job = open[report.label], job.command == report.command {
                         rows[job.row].reports.append(line)
@@ -495,7 +497,7 @@ public enum JobTimeline {
                         continue
                     }
                     let start: (stepID: String, intent: String, tsMs: UInt64)?
-                    if let known = started[report.label], known.command == report.command {
+                    if let known, known.command == report.command {
                         start = known.step
                     } else {
                         start = startedBy(

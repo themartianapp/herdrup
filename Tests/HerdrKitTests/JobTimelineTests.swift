@@ -347,18 +347,34 @@ final class JobTimelineTests: XCTestCase {
             XCTAssertEqual(names([short, bashStep("s2", at: 20, "Second run", script), told("a", at: 21)]), ["Second run"], script)
         }
         // Run in the foreground or only mentioned, it did not: not even when no other step is there.
-        for script in ["cd /work\nbun run test &&\ngit commit -m done", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'"] {
+        for script in ["cd /work\nbun run test &&\ngit commit -m done", "cd /work\nbun run test &> /tmp/out.log", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'"] {
             let other = bashStep("s2", at: 20, "Something else", script)
             XCTAssertEqual(names([short, other, told("a", at: 21)]), ["Running all tests"], script)
             XCTAssertEqual(names([other, told("a", at: 21)]), ["job-1"], script)
         }
-        // A job that said it has ended is over: the next with its label has its own step.
-        let over = TranscriptEntry(
-            id: "z", tsMs: 3 * minMs,
-            kind: .note(TranscriptNote(source: .other, title: "Background job job-1 (bun run test) has since ended", body: "done")))
+        // A command that ends in a quote.
+        let quoted = "ssh build 'tail -f /var/log/app.log'"
+        XCTAssertEqual(
+            names([bashStep("s1", at: 1, "Earlier run", quoted), bashStep("s2", at: 20, "Second run", "cd /work\n\(quoted) &"), told("a", at: 21, "job-1", quoted)]),
+            ["Second run"]
+        )
+        func ended(at minutes: UInt64) -> TranscriptEntry {
+            TranscriptEntry(
+                id: "z", tsMs: minutes * minMs,
+                kind: .note(TranscriptNote(source: .other, title: "Background job job-1 (bun run test) has since ended", body: "done")))
+        }
+        // The word that it ended, below a reply, still belongs to the step that started it.
         XCTAssertEqual(
             names([
-                bashStep("s1", at: 1, "First run", "bun run test"), told("a", at: 2), over, reply("r", at: 4),
+                bashStep("s1", at: 1, "First run", "bun run test"), told("a", at: 2), reply("r", at: 3),
+                bashStep("s2", at: 20, "Second run", "bun run test"), ended(at: 21), told("b", at: 22, "job-2"),
+            ]),
+            ["First run", "First run", "Second run"]
+        )
+        // A job that said it has ended is over: the next with its label has its own step.
+        XCTAssertEqual(
+            names([
+                bashStep("s1", at: 1, "First run", "bun run test"), told("a", at: 2), ended(at: 3), reply("r", at: 4),
                 bashStep("s2", at: 20, "Second run", "bun run test"), told("b", at: 21),
             ]),
             ["First run", "Second run"]
