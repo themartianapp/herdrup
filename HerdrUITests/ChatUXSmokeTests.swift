@@ -357,6 +357,101 @@ final class ChatUXSmokeTests: XCTestCase {
         button.tap()
     }
 
+    /// The button beside Chat | Terminal brings the panel out on iPad in either orientation, with
+    /// the agent list shown or put away, with the app's real motion, more than once (owner
+    /// 2026-12-29: "pressing the right toolbar icon in chatview does nothing").
+    func testRightToolbarComesOutInEveryIPadLayout() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
+        rotated = true
+        var missing: [String] = []
+        for (orientation, name) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape")] {
+            XCUIDevice.shared.orientation = orientation
+            let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
+            let panel = element(app, "chat-tools-panel")
+            for list in ["list as opened", "list toggled"] {
+                if list == "list toggled" {
+                    if let hide = app.sidebarToggle("Hide sidebar") { hide.tap() } else { app.showSidebarIfHidden() }
+                    app.dismissOverlaySidebar()
+                }
+                for press in 1...2 {
+                    let place = "\(name), \(list), press \(press)"
+                    tapFrontToolsToggle(in: app)
+                    let out = poll(5, every: 0.2) { panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true }
+                    record(app, "Right toolbar - \(place)", fullScreen: true)
+                    guard out else { missing.append(place + ": " + (panel.exists ? "\(panel.frame)" : "no panel")); continue }
+                    app.buttons["chat-tools-close"].firstMatch.tap()
+                    if !panel.gone(within: 5) { missing.append(place + ": does not close") }
+                }
+            }
+        }
+        XCTAssertEqual(missing, [])
+    }
+
+    /// The way an iPad is used: a long chat, and another one kept open behind it. The panel comes
+    /// out of one press in each.
+    func testRightToolbarComesOutInALongChatAndASecondOne() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
+        // Sideways the agents stay beside the chat, to switch between two.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        rotated = true
+        let app = launch(longSession: true, environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
+        let panel = element(app, "chat-tools-panel")
+        var missing: [String] = []
+        func press(_ place: String) {
+            let button = app.buttons.matching(identifier: "chat-tools-toggle").allElementsBoundByIndex
+                .first { $0.isHittableOnScreen }
+            guard let button else { missing.append("\(place): no button to press"); return }
+            button.tap()
+            let out = poll(10, every: 0.1) { panel.exists && panel.frameOnScreen.map { $0.width >= 300 } == true }
+            record(app, "Right toolbar - \(place)", fullScreen: true)
+            guard out else { missing.append("\(place): \(panel.exists ? "\(panel.frame)" : "no panel")"); return }
+            app.buttons["chat-tools-close"].firstMatch.tap()
+            if !panel.gone(within: 10) { missing.append("\(place): does not close") }
+        }
+        press("long chat")
+        selectAgent("llm-opt", in: app)
+        XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+        press("second chat")
+        selectAgent("herdr-app", in: app)
+        XCTAssertTrue(element(app, "chat-view").exists(within: 10), app.debugDescription)
+        press("back in the long chat")
+        XCTAssertEqual(missing, [])
+    }
+
+    /// A finger rarely meets the middle of the button, stays a moment and slips a little: the
+    /// whole button answers all of it.
+    func testRightToolbarButtonAnswersAFingerAnywhereOnIt() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layouts") }
+        let app = launch(environment: ["HERDR_NO_ANIMATIONS": "0", "HERDR_CHAT_UX_TOOLS": "1"])
+        let panel = element(app, "chat-tools-panel")
+        let button = app.buttons["chat-tools-toggle"].firstMatch
+        XCTAssertTrue(button.waitForHittable(timeout: 10), app.debugDescription)
+        var unanswered: [String] = []
+        let places: [(String, CGVector)] = [
+            ("middle", CGVector(dx: 0.5, dy: 0.5)), ("left", CGVector(dx: 0.12, dy: 0.5)),
+            ("right", CGVector(dx: 0.88, dy: 0.5)), ("top", CGVector(dx: 0.5, dy: 0.12)),
+            ("bottom", CGVector(dx: 0.5, dy: 0.88)),
+        ]
+        for (place, offset) in places {
+            let point = button.coordinate(withNormalizedOffset: offset)
+            let presses: [(String, () -> Void)] = [
+                ("tap", { point.tap() }),
+                ("press of 0.3 s", { point.press(forDuration: 0.3) }),
+                ("press that slips", {
+                    point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 3, dy: 3)))
+                }),
+            ]
+            for (kind, press) in presses {
+                press()
+                guard poll(3, every: 0.2, { panel.exists }) else { unanswered.append("\(place), \(kind)"); continue }
+                app.buttons["chat-tools-close"].firstMatch.tap()
+                XCTAssertTrue(panel.gone(within: 5), "\(place), \(kind): the panel closes")
+            }
+        }
+        record(app, "Right toolbar button - after every press", fullScreen: true)
+        XCTAssertEqual(unanswered, [])
+    }
+
     func testRightToolbarKeepsTabAndTerminalPerAgentAcrossSwitch() {
         let wide = UIDevice.current.userInterfaceIdiom == .pad
         if wide {

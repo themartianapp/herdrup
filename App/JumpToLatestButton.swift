@@ -64,7 +64,7 @@ struct JumpToLatestButton: View {
             if reduceTransparency {
                 content.background(Palette.surfaceRaised, in: Circle())
             } else if #available(iOS 26.0, *) {
-                content.glassEffect((regular ? Glass.regular : Glass.clear).interactive(), in: Circle())
+                content.glassEffect(regular ? .regular : .clear, in: Circle())
             } else {
                 content.background(regular ? Material.regularMaterial : Material.ultraThinMaterial, in: Circle())
                     .overlay(Circle().strokeBorder(Palette.hairline, lineWidth: 1))

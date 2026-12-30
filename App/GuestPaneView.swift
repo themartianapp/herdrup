@@ -929,9 +929,10 @@ struct GuestPaneView: View {
                         .font(.system(size: DesignTokens.Size.icon, weight: .medium))
                         .foregroundStyle(toolsVisible ? Palette.brand : Palette.text)
                         .frame(width: DesignTokens.Size.topBarRow, height: DesignTokens.Size.control)
-                        .gramGlass(Capsule(), interactive: true)
+                        .gramGlass(Capsule())
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PaneHeaderCirclePressStyle())
                 .accessibilityLabel(toolsVisible ? "Hide chat tools" : "Show chat tools")
                 .accessibilityIdentifier("chat-tools-toggle")
             }
