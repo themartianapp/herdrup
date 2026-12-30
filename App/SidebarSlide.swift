@@ -101,9 +101,9 @@ struct SidebarSlide: ViewModifier {
         return ZStack(alignment: .topLeading) {
             if overlays {
                 // Mounted while the panel is away too, taking no touches then. Taken out of the
-                // tree instead, both layers stay on top and touchable until the closing spring
-                // has fully run out, longer than it looks: a press on the pane's own buttons
-                // right after picking an agent was lost to them.
+                // tree instead, it stays on top and touchable until the closing spring has fully
+                // run out, longer than it looks: a press on the pane's own buttons right after
+                // picking an agent was lost to it.
                 Palette.sidebarScrim
                     .opacity(progress)
                     .ignoresSafeArea()
@@ -113,19 +113,21 @@ struct SidebarSlide: ViewModifier {
                     .accessibilityHidden(true)
                 // The dim's accessibility element covers only the pane beside the panel. Over the
                 // whole window it lay across the panel too, and the panel's own controls read as
-                // covered (not hittable) while the sidebar was out.
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { setShown(false) }
-                    .accessibilityElement()
-                    .accessibilityLabel("Close sidebar")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { setShown(false) }
-                    .accessibilityIdentifier("sidebar-scrim")
-                    .accessibilityHidden(!shown)
-                    .padding(.leading, travel)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(shown)
+                // covered (not hittable) while the sidebar was out. It goes at once, not with the
+                // spring: kept and hidden, it still read as an element of the pane.
+                if shown {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { setShown(false) }
+                        .accessibilityElement()
+                        .accessibilityLabel("Close sidebar")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { setShown(false) }
+                        .accessibilityIdentifier("sidebar-scrim")
+                        .padding(.leading, travel)
+                        .ignoresSafeArea()
+                        .transition(.identity)
+                }
             }
             content
                 .offset(x: reduceMotion ? 0 : offset)
