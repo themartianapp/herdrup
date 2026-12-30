@@ -128,6 +128,13 @@ final class SidePanelModelTests: XCTestCase {
         stateOtherHost.phoneDetent = .half
         store.save(stateOtherHost, for: keyOtherHost)
 
+        XCTAssertEqual(store.fileTabs.map(\.path), ["report.pdf"])
+        stateA.closeTab(stateA.tabs[0].id)
+        store.save(stateA, for: keyA)
+        XCTAssertEqual(store.fileTabs.map(\.path), [], "a closed tab keeps no page running")
+        stateA.openFile(sampleFile(id: "r1", title: "Report", path: "report.pdf"))
+        store.save(stateA, for: keyA)
+
         // Unseen agent B starts closed on start page.
         let restoredB = store.restore(for: keyB, canDockSideBySide: true)
         XCTAssertFalse(restoredB.shouldShow)
