@@ -807,7 +807,8 @@ final class AccountLocalSyncTests: XCTestCase {
     func testEditDuringEitherWaitOutlivesRemoteDeletionAndRelaunch() async throws {
         let id = localID.uuidString.lowercased()
         for wait in ["GET", "POST"] {
-            for action in ["keep", "remove here", "untouched"] {
+            for action in ["keep", "remove here", "untouched", "recreated", "pruned", "delete again",
+                           "failed conflict pull", "edit queued restore"] {
                 useNewAccount()
                 let service = self.service!
                 let states = InMemorySyncStateStore()
@@ -845,9 +846,58 @@ final class AccountLocalSyncTests: XCTestCase {
                 }
                 let saved = try JSONEncoder().encode(XCTUnwrap(states.loadSyncState()))
                 let disk = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: saved))
-                let retry = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: disk), store: store)
-                _ = try await retry.run()
-                let keep = action == "keep"
+                func relaunched() throws -> AccountLocalSync {
+                    try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: disk), store: store)
+                }
+                let retry = try relaunched()
+                if action == "pruned" { service.pruneTombstones() }
+                if action == "failed conflict pull" || action == "edit queued restore" {
+                    AccountServiceStub.handler = { request in
+                        if request.method == "POST" { return .init(status: 204, body: "", failure: .networkConnectionLost) }
+                        return service.handle(request)
+                    }
+                    do {
+                        _ = try await retry.run()
+                        XCTFail("the restore should still be queued")
+                    } catch AccountError.unreachable {}
+                    if action == "edit queued restore" { store.putMachine(machine("newer")) }
+                }
+                if action == "recreated" || action == "failed conflict pull" || action == "edit queued restore" {
+                    accountHost(localID, host: "pi.local", nickname: "web", authKind: "key")
+                    service.write("prompts", id, body: ["text": "web"])
+                    if action == "failed conflict pull" {
+                        AccountServiceStub.handler = { request in
+                            if request.method == "GET" { return .init(status: 204, body: "", failure: .networkConnectionLost) }
+                            return service.handle(request)
+                        }
+                        do {
+                            _ = try await retry.run()
+                            XCTFail("the pull after the conflict should fail")
+                        } catch AccountError.unreachable {}
+                    }
+                    AccountServiceStub.handler = { service.handle($0) }
+                    let recovered = try await relaunched().run()
+                    XCTAssertEqual(recovered.conflicts, 2, action)
+                    XCTAssertEqual(accountNickname, "web", action)
+                    XCTAssertEqual(store.machines.first { $0.id == localID }, machine("web"), action)
+                    XCTAssertEqual(store.prompts, [prompt("web")], action)
+                    let settled = try await relaunched().run()
+                    XCTAssertNil(settled.problems, action)
+                    continue
+                }
+                let restored = try await retry.run()
+                XCTAssertEqual(restored.conflicts, 0, action)
+                if action == "delete again" {
+                    service.write("hosts", id, body: nil)
+                    store.refuseRemoval = true
+                    _ = try await retry.run()
+                    store.refuseRemoval = false
+                    _ = try await relaunched().run()
+                    XCTAssertNil(accountNickname)
+                    XCTAssertFalse(store.machines.contains { $0.id == localID })
+                    continue
+                }
+                let keep = action == "keep" || action == "pruned"
                 XCTAssertEqual(store.hasSecret(localID, kind: .key), keep, wait)
                 XCTAssertEqual(store.machines.first { $0.id == localID }, keep ? machine("edited") : nil, wait)
                 XCTAssertEqual(store.prompts, keep ? [prompt("edited")] : [], wait)
@@ -856,8 +906,8 @@ final class AccountLocalSyncTests: XCTestCase {
                 if keep {
                     let changes = try XCTUnwrap(lastPush().json["changes"] as? [[String: Any]])
                     let byKind = Dictionary(uniqueKeysWithValues: changes.map { ($0["collection"] as? String, $0["base_rev"] as? Int) })
-                    XCTAssertEqual(byKind["hosts"] ?? nil, hostRev)
-                    XCTAssertEqual(byKind["prompts"] ?? nil, promptRev)
+                    XCTAssertEqual(byKind["hosts"] ?? nil, action == "pruned" ? 0 : hostRev)
+                    XCTAssertEqual(byKind["prompts"] ?? nil, action == "pruned" ? 0 : promptRev)
                 }
             }
         }
@@ -1525,7 +1575,9 @@ final class FakeLocalStore: AccountLocalStore {
         return true
     }
 
+    var refuseRemoval = false
     func removeMachine(_ id: UUID) -> Bool {
+        guard !refuseRemoval else { return false }
         machines.removeAll { $0.id == id }
         keys.remove(id)
         passwords.remove(id)

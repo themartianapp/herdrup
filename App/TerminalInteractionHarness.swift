@@ -595,6 +595,7 @@ final class TerminalInteractionHarness: ObservableObject {
     private struct Surface {
         weak var view: TerminalView?
         let requestFit: (Int, Int) -> Void
+        let heldRows: () -> Int?
         let isCovered: () -> Bool
         let coverInstalls: () -> Int
         let lastCoverMilliseconds: () -> Int
@@ -720,12 +721,13 @@ final class TerminalInteractionHarness: ObservableObject {
     }
 
     static func register(paneID: String, view: TerminalView,
-                         requestFit: @escaping (Int, Int) -> Void, isCovered: @escaping () -> Bool,
+                         requestFit: @escaping (Int, Int) -> Void, heldRows: @escaping () -> Int?,
+                         isCovered: @escaping () -> Bool,
                          coverInstalls: @escaping () -> Int,
                          lastCoverMilliseconds: @escaping () -> Int,
                          isForeground: @escaping () -> Bool) {
         guard enabled else { return }
-        shared.surfaces[paneID] = Surface(view: view, requestFit: requestFit,
+        shared.surfaces[paneID] = Surface(view: view, requestFit: requestFit, heldRows: heldRows,
                                          isCovered: isCovered, coverInstalls: coverInstalls,
                                          lastCoverMilliseconds: lastCoverMilliseconds,
                                          isForeground: isForeground)
@@ -967,6 +969,7 @@ final class TerminalInteractionHarness: ObservableObject {
         if let surface = surfaces[id] {
             value.merge(surface.isCovered() ? (surface.retained ?? surface.painted) : surface.painted) { _, rhs in rhs }
             value["covered"] = surface.isCovered()
+            if let rows = surface.heldRows() { value["heldRows"] = rows }
             value["coverInstalls"] = surface.coverInstalls()
             value["lastCoverMs"] = surface.lastCoverMilliseconds()
             value["stableMs"] = noteStability(paneID: id, surface)

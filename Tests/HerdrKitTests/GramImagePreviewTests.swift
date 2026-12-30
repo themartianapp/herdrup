@@ -30,6 +30,10 @@ final class GramImagePreviewTests: XCTestCase {
                      "the file is no picture")
         XCTAssertNil(GramImagePreview.prefetchRetryDelay(after: CocoaError(.fileWriteOutOfSpace), retries: 0),
                      "this device is full")
+        XCTAssertNil(GramImagePreview.prefetchRetryDelay(after: POSIXError(.ENOSPC), retries: 5),
+                     "the download could not be moved into the cache")
+        XCTAssertNil(GramImagePreview.prefetchRetryDelay(after: CancellationError(), retries: 0),
+                     "a waiting tile must not restart a download the reader cancelled")
     }
 
     func testSlotsAdmitTheLimitThenQueueInOrder() async throws {

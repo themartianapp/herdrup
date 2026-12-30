@@ -846,15 +846,10 @@ public struct PromptLogPeerFilter: Equatable, Sendable {
         unsupportedAt[alias] = now
     }
 
-    public mutating func recordSupported(alias: String?) {
+    /// A successful read or a transient error ends the unsupported backoff (herdrup#1595).
+    public mutating func clearUnsupported(alias: String?) {
         guard let alias, !alias.isEmpty else { return }
         unsupportedAt.removeValue(forKey: alias)
-    }
-
-    /// A read of `alias` failed for a passing reason: the next poll asks again, so its failure
-    /// does not outlast it (herdrup#1595).
-    public mutating func recordFailed(alias: String?) {
-        unsupportedAt.removeValue(forKey: alias ?? "")
     }
 
     /// Clears cached unsupported peers whose `PeerSummary.reachability` changed (e.g. peer

@@ -119,4 +119,27 @@ final class InAppTerminalSearchTests: InAppTestCase {
         assertHolds(await counterMoves(from: second),
                       "previous must move back")
     }
+
+    /// No UI original: XCUITest waits for idle between taps. Deliver SwiftTerm's delayed
+    /// responder request immediately after the reply takes focus, within the same turn.
+    func testReplyFieldKeepsFocusRightAfterATerminalTap() async throws {
+        try await launchResize()
+        let pane = try require(await waitForNode {
+            $0.element.object is LiveTerminalView.ReadOnlyTerminalView && $0.isHittable
+        })
+        let field = try await headerButton("terminal-reply-input")
+        let terminal = try XCTUnwrap(pane.element.object as? LiveTerminalView.ReadOnlyTerminalView)
+        let reply = try XCTUnwrap(field.element.object as? UITextView)
+        let sent = probe()["input"] as? String
+
+        XCTAssertTrue(terminal.becomeFirstResponder())
+        XCTAssertTrue(reply.becomeFirstResponder())
+        XCTAssertFalse(terminal.becomeFirstResponder(), "the delayed single tap reclaimed focus")
+        XCTAssertTrue(reply.isFirstResponder)
+
+        try await type("draft")
+        assertHolds(await waitUntilTrue(timeout: 5) { reply.text == "draft" },
+                    "the reply field lost focus")
+        XCTAssertEqual(probe()["input"] as? String, sent, "the draft went to the terminal")
+    }
 }

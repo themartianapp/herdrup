@@ -131,8 +131,10 @@ private struct ConversationColumnResizing: ViewModifier {
             .background(alignment: .top) { widthProbe("\(surface.rawValue)-width-area") }
             .overlay {
                 // No handles where the column has no room to narrow (iPhone Duo's inner
-                // display held tall beside the sidebar): there a drag could not move it.
-                if sizeClass == .regular, ConversationColumnWidth.isResizable(available: Double(area.width)) {
+                // display held tall beside the sidebar): there a drag could not move it. Nor on
+                // the iPad while no scroll view carries the drag (Gram empty or without matches).
+                if sizeClass == .regular, touches?.hasScrollView ?? true,
+                   ConversationColumnWidth.isResizable(available: Double(area.width)) {
                     ConversationColumnResizer(surface: surface, available: area.width, readoutTop: readoutTop,
                                               leadingClearance: max(0, sidebarResizeEdge - area.minX),
                                               touches: touches)
@@ -175,14 +177,53 @@ private final class ColumnEdgeTouches: NSObject, UIGestureRecognizerDelegate {
     /// Double taps in a band so far.
     private(set) var doubleTaps = 0
 
-    /// The handles' views on screen: a touch inside one is in its band.
-    @ObservationIgnored let bands = NSHashTable<ColumnResizePointer.HoverOnlyView>.weakObjects()
+    /// Whether a scroll view carries the resize drag. Without one the handles are not shown.
+    private(set) var hasScrollView = false
+
+    /// The handles' bands on screen: a touch inside one may resize.
+    @ObservationIgnored let bands = NSHashTable<ColumnResizeBand.BandView>.weakObjects()
+    /// The columns on screen in a scroll view, newest last. Two while one feed fades into
+    /// another: the newest one's scroll view carries the drag, and the older one's leaving
+    /// does not take it away.
+    @ObservationIgnored private var columns: [Column] = []
     @ObservationIgnored private weak var scrollView: UIScrollView?
     @ObservationIgnored private var recognizers: [UIGestureRecognizer] = []
     /// Where the drag's finger went down (window coordinates; the handle moves with the column).
     @ObservationIgnored private var start: (edge: ConversationColumnWidth.Edge, point: CGPoint)?
 
-    func attach(to scrollView: UIScrollView) {
+    private struct Column {
+        let probe: ObjectIdentifier
+        weak var scrollView: UIScrollView?
+    }
+
+    /// `probe`'s column came on screen in `scrollView`.
+    func enter(_ probe: UIView, in scrollView: UIScrollView) {
+        columns.removeAll { $0.probe == ObjectIdentifier(probe) }
+        columns.append(Column(probe: ObjectIdentifier(probe), scrollView: scrollView))
+        followNewestColumn()
+    }
+
+    /// `probe`'s column left the screen.
+    func leave(_ probe: UIView) {
+        columns.removeAll { $0.probe == ObjectIdentifier(probe) }
+        followNewestColumn()
+    }
+
+    private func followNewestColumn() {
+        if let newest = columns.last(where: { $0.scrollView != nil })?.scrollView {
+            attach(to: newest)
+        } else {
+            detach()
+        }
+        // Columns come and go inside a SwiftUI update, so the handles follow just after it. One
+        // feed replacing another in that update then never takes them away.
+        Task { @MainActor in
+            let attached = self.scrollView != nil
+            if self.hasScrollView != attached { self.hasScrollView = attached }
+        }
+    }
+
+    private func attach(to scrollView: UIScrollView) {
         guard scrollView !== self.scrollView else { return }
         detach()
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
@@ -199,7 +240,7 @@ private final class ColumnEdgeTouches: NSObject, UIGestureRecognizerDelegate {
         self.scrollView = scrollView
     }
 
-    func detach() {
+    private func detach() {
         for recognizer in recognizers { recognizer.view?.removeGestureRecognizer(recognizer) }
         recognizers = []
         scrollView = nil
@@ -246,7 +287,8 @@ private final class ColumnEdgeTouches: NSObject, UIGestureRecognizerDelegate {
 }
 
 /// Sits in a conversation column and hands the scroll view it scrolls in, if any, to
-/// `ColumnEdgeTouches`. A composer or header column has none.
+/// `ColumnEdgeTouches` for as long as the column is on screen. A composer or header column has
+/// none.
 private struct ColumnEdgeTouchesProbe: UIViewRepresentable {
     let touches: ColumnEdgeTouches
 
@@ -264,14 +306,77 @@ private struct ColumnEdgeTouchesProbe: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil else { return }
+            guard window != nil else {
+                touches?.leave(self)
+                return
+            }
             var ancestor = superview
             while let view = ancestor {
                 if let scrollView = view as? UIScrollView {
-                    touches?.attach(to: scrollView)
+                    touches?.enter(self, in: scrollView)
                     return
                 }
                 ancestor = view.superview
+            }
+        }
+    }
+}
+
+/// One edge's resize band on the iPad: where a touch may start a resize (`ColumnEdgeTouches`
+/// finds it by this view's frame) and where a pointer shows the handle. Takes hover events only,
+/// so touches still reach the conversation under it. It shows `ColumnResizePointer`'s beam itself:
+/// a hover reaches only the topmost view, so a pointer view beside it would take it away.
+private struct ColumnResizeBand: UIViewRepresentable {
+    let edge: ConversationColumnWidth.Edge
+    let touches: ColumnEdgeTouches
+    let onHover: (Bool) -> Void
+
+    func makeUIView(context: Context) -> BandView {
+        let view = BandView(edge: edge)
+        view.backgroundColor = .clear
+        view.isAccessibilityElement = false
+        view.addGestureRecognizer(UIHoverGestureRecognizer(target: context.coordinator,
+                                                           action: #selector(Coordinator.hovered(_:))))
+        view.addInteraction(UIPointerInteraction(delegate: context.coordinator.pointer))
+        touches.bands.add(view)
+        return view
+    }
+
+    func updateUIView(_ view: BandView, context: Context) {
+        context.coordinator.onHover = onHover
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onHover: onHover) }
+
+    final class BandView: UIView {
+        let edge: ConversationColumnWidth.Edge
+
+        init(edge: ConversationColumnWidth.Edge) {
+            self.edge = edge
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard event?.type == .hover else { return nil }
+            return super.hitTest(point, with: event)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        /// Kept here: the interaction holds its delegate weakly.
+        let pointer = ColumnResizePointer.Coordinator()
+        var onHover: (Bool) -> Void
+
+        init(onHover: @escaping (Bool) -> Void) { self.onHover = onHover }
+
+        @objc func hovered(_ recognizer: UIHoverGestureRecognizer) {
+            switch recognizer.state {
+            case .began, .changed: onHover(true)
+            default: onHover(false)
             }
         }
     }
@@ -402,7 +507,7 @@ private struct ConversationColumnResizer: View {
                 grip
                     .allowsHitTesting(false)
                     .background {
-                        ColumnResizePointer(edge: edge, bands: touches.bands) { hover(edge, inside: $0) }
+                        ColumnResizeBand(edge: edge, touches: touches) { hover(edge, inside: $0) }
                     }
             } else {
                 grip
@@ -490,40 +595,24 @@ private struct ConversationColumnResizer: View {
 }
 
 /// The iPad's resize pointer over a handle (with a trackpad or mouse): a vertical beam with
-/// left and right arrows. Takes hover events only, so touches still reach what is under it: the
-/// sidebar strip's SwiftUI gesture, or the conversation, whose resizer finds its bands through
-/// `edge` and `bands`. Not on the Mac: a Designed-for-iPad app cannot name AppKit's column-resize cursor
+/// left and right arrows. Takes hover events only, so touches still reach the handle's SwiftUI
+/// gesture. Not on the Mac: a Designed-for-iPad app cannot name AppKit's column-resize cursor
 /// (SwiftUI's `pointerStyle` is macOS/visionOS only), and a beam there would read as a text
 /// cursor; the hover hairline and grip mark the edge instead.
 struct ColumnResizePointer: UIViewRepresentable {
-    var edge: ConversationColumnWidth.Edge?
-    var bands: NSHashTable<HoverOnlyView>?
-    var onHover: ((Bool) -> Void)?
-
     func makeUIView(context: Context) -> HoverOnlyView {
         let view = HoverOnlyView()
-        view.edge = edge
-        bands?.add(view)
-        if onHover != nil {
-            view.addGestureRecognizer(UIHoverGestureRecognizer(target: context.coordinator,
-                                                               action: #selector(Coordinator.hovered(_:))))
-        }
         view.backgroundColor = .clear
         view.isAccessibilityElement = false
         view.addInteraction(UIPointerInteraction(delegate: context.coordinator))
         return view
     }
 
-    func updateUIView(_ view: HoverOnlyView, context: Context) {
-        context.coordinator.onHover = onHover
-    }
+    func updateUIView(_ view: HoverOnlyView, context: Context) {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class HoverOnlyView: UIView {
-        /// The conversation column's edge this view is the resize band of, if it is one.
-        var edge: ConversationColumnWidth.Edge?
-
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             guard event?.type == .hover else { return nil }
             return super.hitTest(point, with: event)
@@ -531,15 +620,6 @@ struct ColumnResizePointer: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UIPointerInteractionDelegate {
-        var onHover: ((Bool) -> Void)?
-
-        @objc func hovered(_ recognizer: UIHoverGestureRecognizer) {
-            switch recognizer.state {
-            case .began, .changed: onHover?(true)
-            default: onHover?(false)
-            }
-        }
-
         func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
             let style = UIPointerStyle(shape: .verticalBeam(length: 24), constrainedAxes: [])
             style.accessories = [UIPointerAccessory.arrow(.left), UIPointerAccessory.arrow(.right)]

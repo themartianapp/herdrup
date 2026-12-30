@@ -634,7 +634,8 @@ final class GramReplyTests: XCTestCase {
         var inbox = GramInbox()
         var jump = GramReplyJumpState()
         var pagesLoaded = 0
-        var failsLoading = false
+        var pageResult: GramReplyJumpState.PageResult = .grew
+        var concurrentPage = false
 
         init(total: Int, deleted: String? = nil) {
             ids = (0..<total).map { "g-\($0)" }.filter { $0 != deleted }
@@ -662,9 +663,12 @@ final class GramReplyTests: XCTestCase {
                 },
                 hasOlder: { inbox.nextCursor != nil },
                 loadOlder: {
-                    guard !failsLoading, let cursor = inbox.nextCursor else { return false }
-                    pagesLoaded += 1
-                    return inbox.appendPage(page(after: cursor), generation: inbox.generation)
+                    guard let cursor = inbox.nextCursor else { return .unchanged }
+                    if pageResult == .grew || concurrentPage {
+                        pagesLoaded += 1
+                        _ = inbox.appendPage(page(after: cursor), generation: inbox.generation)
+                    }
+                    return pageResult
                 }
             )
         }
@@ -675,12 +679,12 @@ final class GramReplyTests: XCTestCase {
     func testTappingAQuoteOfADeletedMessageSaysItIsGone() async {
         let loaded = QuoteTap(total: 20, deleted: "g-7")
         let gone = await loaded.tap("g-7")
-        XCTAssertEqual(gone, .unavailable)
+        XCTAssertEqual(gone, .missed(.unavailable))
         XCTAssertEqual(loaded.pagesLoaded, 0)
 
         let paged = QuoteTap(total: 100, deleted: "g-70")
         let goneAfterPaging = await paged.tap("g-70")
-        XCTAssertEqual(goneAfterPaging, .unavailable)
+        XCTAssertEqual(goneAfterPaging, .missed(.unavailable))
         XCTAssertEqual(paged.pagesLoaded, 2, "only once every page is loaded")
     }
 
@@ -689,7 +693,7 @@ final class GramReplyTests: XCTestCase {
     func testTappingAQuoteFurtherBackThanFivePagesOffersToGoOn() async {
         let feed = QuoteTap(total: 400)
         let first = await feed.tap("g-247")
-        XCTAssertEqual(first, .notFoundYet)
+        XCTAssertEqual(first, .missed(.notFoundYet))
         XCTAssertEqual(feed.pagesLoaded, 5)
         let second = await feed.tap("g-247")
         XCTAssertEqual(second, .found(.init(targetID: "g-247", renderLimit: 248, clearsSearch: false)))
@@ -699,9 +703,31 @@ final class GramReplyTests: XCTestCase {
     @MainActor
     func testTappingAQuoteReportsAPageThatDidNotLoad() async {
         let feed = QuoteTap(total: 400)
-        feed.failsLoading = true
+        feed.pageResult = .failed
         let result = await feed.tap("g-60")
-        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(result, .missed(.failed))
+    }
+
+    @MainActor
+    func testBusyPageOffersAnotherQuoteTapInsteadOfReportingFailure() async {
+        let feed = QuoteTap(total: 400)
+        feed.pageResult = .unchanged
+        let first = await feed.tap("g-60")
+        XCTAssertEqual(first, .missed(.notFoundYet))
+        feed.pageResult = .grew
+        let second = await feed.tap("g-60")
+        XCTAssertEqual(second, .found(.init(targetID: "g-60", renderLimit: 80, clearsSearch: false)))
+    }
+
+    @MainActor
+    func testQuoteArrivingInAnotherFetchWinsOverAStaleOrFailedPage() async {
+        for outcome in [GramReplyJumpState.PageResult.unchanged, .failed] {
+            let feed = QuoteTap(total: 400)
+            feed.concurrentPage = true
+            feed.pageResult = outcome
+            let result = await feed.tap("g-60")
+            XCTAssertEqual(result, .found(.init(targetID: "g-60", renderLimit: 80, clearsSearch: false)))
+        }
     }
 
     /// Leaving the page or tapping another quote cancels the look: no late note.

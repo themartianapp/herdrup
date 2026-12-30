@@ -4058,28 +4058,19 @@ struct TerminalHomeView: View {
         // Prompt history: initial fetch, live `prompt_log.changed` stream, and 30 s backstop poll.
         .task(id: scenePhase != .background) {
             guard !isDemo, scenePhase != .background else { return }
-            await promptLog.readSavedMachines(client: client)
-            await refreshPromptLog()
+            await promptLog.start(client: client, localLabel: host.isEmpty ? "This machine" : host,
+                                  peers: PeerSummary.peerSummaries(from: agents), includeGuests: promptLogIncludeGuests)
             // A failed capability ping is not a "no": the live loop's backstop asks again.
             guard promptLog.maySupport, !Task.isCancelled else { return }
-            await promptLog.runLiveLoop(client: client) { promptLogMachines() }
+            await promptLog.runLiveLoop(client: client)
         }
         .onChange(of: promptLogIncludeGuests) { _, includeGuests in
             Task {
-                await promptLog.setIncludeGuests(includeGuests, client: client,
-                                                 machines: promptLogMachines())
+                await promptLog.setIncludeGuests(includeGuests, client: client)
             }
         }
         .onChange(of: PeerSummary.peerSummaries(from: agents)) { _, summaries in
-            guard promptLog.maySupport else { return }
-            Task {
-                await promptLog.peersChanged(
-                    summaries,
-                    client: client,
-                    machines: promptLogMachines(),
-                    includeGuests: promptLogIncludeGuests
-                )
-            }
+            Task { await promptLog.peersChanged(summaries, client: client) }
         }
         // First launch: show the gestures tutorial once — but NOT over a pending push
         // deep-link (openGramIfPending / applyDeepLink would dismiss it to show Gram or
@@ -4625,22 +4616,6 @@ struct TerminalHomeView: View {
         PromptLogOpener(agents: displayedRoster.agents, livePaneIDs: livePaneIDs) { item, target in
             openPromptLogItem(item, target: target)
         }
-    }
-
-    private func promptLogMachines() -> [GuestMachine] {
-        GuestMachine.directory(
-            localLabel: host.isEmpty ? "This machine" : host,
-            savedMachines: promptLog.savedMachines,
-            agentPeers: PeerSummary.peerSummaries(from: agents)
-        )
-    }
-
-    private func refreshPromptLog() async {
-        await promptLog.refresh(
-            client: client,
-            machines: promptLogMachines(),
-            includeGuests: promptLogIncludeGuests
-        )
     }
 
     /// Opens the prompt's own live pane, resolved by the row the reader tapped
@@ -7444,7 +7419,10 @@ struct TerminalPaneContent: View {
     /// Local fallback wake phase when `TerminalPaneContent` is hosted standalone.
     @State private var localWakePhase: AgentWakePhase
     @State private var editingAvatar = false
-    @State private var loadingReplyAttachment = false
+    /// Pastes, picks and drops still loading, in turn: a drop waits for a slow paste or
+    /// photo, and Send waits for them all.
+    @State private var replyLoads = ComposerLoadLine()
+    private var loadingReplyAttachment: Bool { replyLoads.isLoading }
     /// The paperclip's attach sheet (`composerAttachPicker`), the third way in beside
     /// paste and drag-and-drop.
     @State private var showReplyAttachSheet = false
@@ -9578,7 +9556,7 @@ struct TerminalPaneContent: View {
         // Picks land in the same chip strip and send through the same
         // `sendPromptWithAttachments` as a paste or a drop.
         .composerAttachPicker(
-            isPresented: $showReplyAttachSheet, loading: $loadingReplyAttachment,
+            isPresented: $showReplyAttachSheet, loads: replyLoads,
             room: { ComposerStaging.maxAttachments - replyAttachments.count }
         ) { outcome in
             let picked = outcome.files.map {
@@ -9689,7 +9667,7 @@ struct TerminalPaneContent: View {
     }
     /// Stages every DROPPED file. A drop hands over the whole selection at once and has to be
     /// asked for all of it here (`PastedFile.startStaging`); the files then land one after
-    /// another, in drag order, with `loadingReplyAttachment` held until the last.
+    /// another, in drag order, after any paste or pick still loading (`replyLoads`).
     ///
     /// Only the FILES in a drop are staged: a text item beside them (a Finder drag also
     /// vends the path as text) is not an attachment. The composer bar and the terminal
@@ -9705,16 +9683,11 @@ struct TerminalPaneContent: View {
         guard !sending, replyTakesAttachment() else { return true }
         let room = ComposerStaging.maxAttachments - replyAttachments.count
         let loads = PastedFile.startStaging(files, room: room)
-        Task { @MainActor in
-            // A paste or pick still loading lands first, unless it takes over five seconds.
-            for _ in 0..<100 where loadingReplyAttachment {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
+        ctrlArmed = false
+        replyLoads.add {
             for (index, load) in loads.enumerated() {
                 // The files past the room stage only in the place of one that failed.
                 guard index < room || replyTakesAttachment() else { break }
-                loadingReplyAttachment = true
-                ctrlArmed = false
                 let staged = await load()
                 finishReplyAttachmentPaste(staged.attachment)
                 if let refusal = staged.refusal { setActionNote(refusal) }
@@ -9738,9 +9711,8 @@ struct TerminalPaneContent: View {
         // Which representation to stage, and how, is `PastedFile`'s rule, shared with the
         // guest pane's terminal drop.
         guard let type = PastedFile.stagingType(of: provider) else { return false }
-        loadingReplyAttachment = true
         ctrlArmed = false
-        Task { @MainActor in
+        replyLoads.add {
             let staged = await PastedFile.stage(provider, as: type)
             finishReplyAttachmentPaste(staged.attachment)
             if let refusal = staged.refusal { setActionNote(refusal) }
@@ -9771,13 +9743,12 @@ struct TerminalPaneContent: View {
     }
 
     private func finishReplyAttachmentPaste(_ attachment: ComposerAttachment?) {
-        loadingReplyAttachment = false
         guard let attachment else {
             setActionNote("Couldn't add that attachment.")
             return
         }
-        // `loadingReplyAttachment` serialises pastes, but a drop counts its room before an
-        // earlier paste has landed. This is the only place that knows the staged bytes exist.
+        // `replyLoads` runs one load at a time, but a drop counts its room before an earlier
+        // paste or pick has landed. This is the only place that knows the staged bytes exist.
         guard replyAttachments.count < ComposerStaging.maxAttachments else {
             if let staged = attachment.staged {
                 try? FileManager.default.removeItem(at: staged.dir)
@@ -10769,6 +10740,7 @@ struct SettingsView: View {
     /// Saved machines include profiles that have no agents yet; the agent-derived
     /// peer list remains a fallback for an older daemon without `machine.status`.
     @State private var savedMachines: [SavedMachineStatus]?
+    @State private var machineRead = 0
     /// Why the last `machine.status` failed, if it did: a machine may be missing from
     /// `savedMachines`, so Shared access and Federation say so.
     @State private var savedMachinesFailure: GuestAccessModel.Failure?
@@ -11253,18 +11225,26 @@ struct SettingsView: View {
     /// Reads the saved machines, then who has access on each: a saved machine that runs no
     /// agents is only known from `machine.status`, and it can still hold guests. A failed read
     /// keeps the last machines; a herdr without `machine.status` has none to name.
-    private func reloadMachines() async {
+    private func reloadMachines(afterChange: Bool = false) async {
         guard case .owner(let client) = mode else { return }
+        // A slower initial read must not start another guest load after a successful pull.
+        machineRead += 1
+        let read = machineRead
         do {
-            savedMachines = try await client.machineStatuses()
+            let machines = try await client.machineStatuses()
+            guard read == machineRead, !Task.isCancelled else { return }
+            savedMachines = machines
             savedMachinesFailure = nil
         } catch {
-            if GuestAccessModel.isMissingFeature(error) {
+            guard read == machineRead, !Task.isCancelled else { return }
+            if let api = error as? APIError,
+               api.code == "unsupported" || HerdrClient.isUnknownMethod(api, "machine.status") {
                 savedMachinesFailure = nil
-            } else if !Task.isCancelled {
+            } else {
                 savedMachinesFailure = GuestAccessModel.Failure(
                     machine: GuestMachine(alias: nil, label: machineName),
                     message: GuestAdminError.message(error))
+                if afterChange { federationError = "Change applied, but status could not refresh: \(error)" }
             }
         }
         await loadGuestAccess()
@@ -11980,8 +11960,10 @@ struct SettingsView: View {
             .padding(.horizontal, DesignTokens.Space.screenInset)
             if let savedMachinesFailure {
                 Text(savedMachinesFailure.text)
-                    .font(Typography.app(13)).foregroundStyle(Palette.waiting)
-                    .padding(.horizontal, 32).padding(.top, 8)
+                    .font(Typography.app(DesignTokens.Text.CardSubtitle.size, DesignTokens.Text.CardSubtitle.weight))
+                    .foregroundStyle(Palette.waiting)
+                    .padding(.horizontal, DesignTokens.Space.screenInset + DesignTokens.Space.rowTrail)
+                    .padding(.top, DesignTokens.Space.stackMedium)
             }
         }
     }
@@ -11996,12 +11978,7 @@ struct SettingsView: View {
             federationError = "Change failed: \(error)"
             return
         }
-        do {
-            savedMachines = try await client.machineStatuses()
-            savedMachinesFailure = nil
-        } catch {
-            federationError = "Change applied, but status could not refresh: \(error)"
-        }
+        await reloadMachines(afterChange: true)
     }
 
     private func savedMachineRow(_ machine: SavedMachineStatus, peer: PeerSummary?) -> some View {

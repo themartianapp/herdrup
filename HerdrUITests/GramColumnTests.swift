@@ -54,9 +54,9 @@ final class GramColumnTests: XCTestCase {
     /// A real touch drag on the column's right-edge handle: press just inside the edge (still
     /// on the handle's band, and clear of a window edge when the column is Full) at the feed's
     /// mid-height, below the floating header, then drag `dx` points sideways.
-    private func dragRightEdge(_ app: XCUIApplication, by dx: CGFloat) {
+    private func dragRightEdge(_ app: XCUIApplication, by dx: CGFloat, in feedID: String = "gram-feed") {
         let column = element(app, "gram-column").frame
-        let feed = app.scrollViews["gram-feed"].frame
+        let feed = app.scrollViews[feedID].frame
         let origin = app.frame.origin
         let start = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: column.maxX - 6 - origin.x, dy: feed.midY - origin.y))
@@ -276,6 +276,72 @@ final class GramColumnTests: XCTestCase {
         XCTAssertEqual(minimum, 560, accuracy: 0.5, "the column stops at its 560 pt minimum")
         assertAgentBubbleFollowsColumn(again, atMinimum: true, "Minimum")
         record(again, "Gram column at its minimum, the agent's bubble at 520")
+    }
+
+    /// Drags the right edge in and expects the column to follow, so the feed on screen is the
+    /// one that carries the handles' drag.
+    private func assertEdgeResizes(_ app: XCUIApplication, in feedID: String, _ moment: String) {
+        let column = element(app, "gram-column")
+        let wide = min(1000, element(app, "gram-width-area").frame.width)
+        let before = settle({ column.frame.width }, until: { abs($0 - wide) < 0.5 })
+        dragRightEdge(app, by: -60, in: feedID)
+        let after = settle({ column.frame.width }, until: { $0 < before - 60 })
+        XCTAssertLessThan(after, before - 60, "\(moment): dragging the edge should narrow the column")
+    }
+
+    /// With nothing saved, Saved has no feed to carry a resize, so it shows no handles; back in
+    /// the inbox they return and work.
+    func testNoWidthHandlesWhileSavedIsEmpty() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the column width is resizable on regular width only")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        rotated = true
+        let app = launchGram()
+        let left = element(app, "gram-width-handle-left")
+        let right = element(app, "gram-width-handle-right")
+        XCTAssertTrue(right.exists(within: 10), app.debugDescription)
+
+        let saved = app.buttons["gram-saved-toggle"]
+        XCTAssertTrue(saved.waitForHittable(timeout: 5), app.debugDescription)
+        saved.tap()
+        XCTAssertTrue(app.staticTexts["No saved messages yet"].exists(within: 5), app.debugDescription)
+        XCTAssertTrue(right.gone(within: 3), "an empty Saved should show no right handle")
+        XCTAssertTrue(left.gone(within: 3), "an empty Saved should show no left handle")
+        record(app, "iPad empty Saved without edge handles")
+
+        saved.tap()
+        XCTAssertTrue(right.exists(within: 5), "the inbox should show its handles again")
+        assertEdgeResizes(app, in: "gram-feed", "Back in the inbox")
+    }
+
+    /// The handles stay when one feed replaces another, go when a search matches nothing, and
+    /// work again once the search is cleared.
+    func testWidthHandlesFollowTheFeedOnScreen() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the column width is resizable on regular width only")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        rotated = true
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_SAVED": "3"])
+        let right = element(app, "gram-width-handle-right")
+        XCTAssertTrue(right.exists(within: 10), app.debugDescription)
+
+        let saved = app.buttons["gram-saved-toggle"]
+        XCTAssertTrue(saved.waitForHittable(timeout: 5), app.debugDescription)
+        saved.tap()
+        XCTAssertTrue(app.scrollViews["gram-saved-feed"].exists(within: 5), app.debugDescription)
+        XCTAssertTrue(app.scrollViews["gram-feed"].gone(within: 5), "Saved should replace the inbox")
+        XCTAssertTrue(right.exists(within: 3), "Saved's feed should show the handles")
+        assertEdgeResizes(app, in: "gram-saved-feed", "In Saved")
+
+        app.showSidebarIfHidden()
+        let field = app.textFields["gram-search-field"]
+        XCTAssertTrue(field.waitForHittable(timeout: 5), "the sidebar should hold the Gram search")
+        field.tap()
+        field.typeText("zzzz")
+        XCTAssertTrue(app.staticTexts["No matches"].exists(within: 5), app.debugDescription)
+        XCTAssertTrue(right.gone(within: 3), "a search without matches should show no handles")
+
+        app.buttons["Clear search"].firstMatch.tap()
+        XCTAssertTrue(app.scrollViews["gram-saved-feed"].exists(within: 5), app.debugDescription)
+        XCTAssertTrue(right.exists(within: 5), "clearing the search should bring the handles back")
     }
 
     /// A swipe up or down that starts on the column's edge scrolls the conversation, as one in

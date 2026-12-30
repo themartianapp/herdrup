@@ -59,12 +59,13 @@ struct ChatInlineMedia: Identifiable, Equatable {
 final class ChatMediaPlayerController {
     static let speeds: [Float] = [1.0, 1.25, 1.5, 2.0]
 
-    let player: AVPlayer
+    private(set) var player: AVPlayer
     let url: URL
     let kind: ChatMediaKind
 
-    /// The device has no decoder for this file, or its data is broken: it will never play.
-    private(set) var isUnplayable = false
+    enum PlaybackFailure { case retryable, unsupported }
+    private(set) var failure: PlaybackFailure?
+    var isUnplayable: Bool { failure == .unsupported }
     private(set) var isPlaying = false
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
@@ -99,46 +100,7 @@ final class ChatMediaPlayerController {
         self.autoPlayPending = autoPlay
         let item = AVPlayerItem(url: url)
         self.player = AVPlayer(playerItem: item)
-        self.player.actionAtItemEnd = .pause
-
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        self.timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let seconds = time.seconds
-                if seconds.isFinite && seconds >= 0 {
-                    self.currentTime = seconds
-                }
-            }
-        }
-
-        self.rateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            let playing = player.timeControlStatus == .playing
-            Task { @MainActor [weak self] in
-                self?.isPlaying = playing
-            }
-        }
-
-        self.statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            guard item.status == .failed else { return }
-            Task { @MainActor [weak self] in
-                self?.isUnplayable = true
-                self?.pause()
-            }
-        }
-
-        self.endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.isPlaying = false
-                self.currentTime = self.duration > 0 ? self.duration : self.currentTime
-                self.deactivateSession()
-            }
-        }
+        observePlayback(item)
 
         self.interruptObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -175,6 +137,59 @@ final class ChatMediaPlayerController {
         }
     }
 
+    private func observePlayback(_ item: AVPlayerItem) {
+        player.actionAtItemEnd = .pause
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak item] time in
+            MainActor.assumeIsolated {
+                guard let self, let item, self.player.currentItem === item, self.failure == nil else { return }
+                let seconds = time.seconds
+                if seconds.isFinite && seconds >= 0 {
+                    self.currentTime = seconds
+                }
+            }
+        }
+
+        rateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            Task { @MainActor [weak self, weak player] in
+                guard let self, let player, self.player === player, self.rateObservation != nil else { return }
+                self.isPlaying = self.failure == nil && player.timeControlStatus == .playing
+            }
+        }
+
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.player.currentItem === item, self.statusObservation != nil else { return }
+                self.playbackFailed(item.error)
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self, weak item] _ in
+            MainActor.assumeIsolated {
+                guard let self, let item, self.player.currentItem === item else { return }
+                self.isPlaying = false
+                self.currentTime = self.duration > 0 ? self.duration : self.currentTime
+                self.deactivateSession()
+            }
+        }
+    }
+
+    func playbackFailed(_ error: Error?) {
+        autoPlayPending = false
+        pause()
+        switch (error as? AVError)?.code {
+        case .fileFormatNotRecognized, .fileFailedToParse, .decodeFailed, .decoderNotFound:
+            failure = .unsupported
+        default:
+            failure = .retryable
+        }
+    }
+
     func startIfPending() {
         guard autoPlayPending else { return }
         autoPlayPending = false
@@ -191,7 +206,16 @@ final class ChatMediaPlayerController {
 
     func play() {
         guard !isUnplayable else { return }
-        if duration > 0, currentTime >= duration - 0.1 {
+        let restart = duration > 0 && currentTime >= duration - 0.1
+        if failure == .retryable {
+            // A media-services reset can invalidate the player itself. Rebuild only on Play.
+            removePlaybackObservers()
+            let item = AVPlayerItem(url: url)
+            player = AVPlayer(playerItem: item)
+            failure = nil
+            observePlayback(item)
+            seek(to: restart ? 0 : currentTime)
+        } else if restart {
             seek(to: 0)
         }
         activateSession()
@@ -236,6 +260,15 @@ final class ChatMediaPlayerController {
         waveformTask?.cancel()
         durationTask = nil
         waveformTask = nil
+        if let interruptObserver {
+            NotificationCenter.default.removeObserver(interruptObserver)
+            self.interruptObserver = nil
+        }
+        removePlaybackObservers()
+        pause()
+    }
+
+    private func removePlaybackObservers() {
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -244,17 +277,10 @@ final class ChatMediaPlayerController {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
-        if let interruptObserver {
-            NotificationCenter.default.removeObserver(interruptObserver)
-            self.interruptObserver = nil
-        }
         rateObservation?.invalidate()
         rateObservation = nil
         statusObservation?.invalidate()
         statusObservation = nil
-        player.pause()
-        isPlaying = false
-        deactivateSession()
     }
 
     private func activateSession() {
@@ -382,8 +408,8 @@ struct ChatMediaPreview: View {
                 controller.pause()
             }
         }
-        .onChange(of: controller.isUnplayable) { _, unplayable in
-            if unplayable { showingFullScreen = false }
+        .onChange(of: controller.failure) { _, failure in
+            if failure != nil { showingFullScreen = false }
         }
         // Paused, not torn down: `ChatTools` keeps the player, and coming back shows it where
         // it was, still paused.

@@ -138,7 +138,7 @@ struct GramView: View {
     /// Bounded older-page fetch when jumping to a quoted parent that isn't loaded yet.
     @State private var jumpFetchTask: Task<Void, Never>?
     /// Why the last tap on a quote did not reach the original, shown in the banner for a moment.
-    @State private var jumpMiss: GramReplyJumpState.SearchResult?
+    @State private var jumpMiss: GramReplyJumpState.Miss?
     /// Generation-guarded route state preserving an explicit `@recipient` across a
     /// partially-failed multi-attachment send after the captioned file cleared `draft`.
     @State private var attachmentRoute = GramAttachmentRouteState()
@@ -891,7 +891,7 @@ struct GramView: View {
         case .unavailable: return "Original message is no longer available"
         case .notFoundYet: return "Original not found yet. Tap again to look further back."
         case .failed: return "Couldn't load older messages."
-        case .found, nil: return nil
+        case nil: return nil
         }
     }
 
@@ -2195,10 +2195,11 @@ struct GramView: View {
                 loadOlder: { await loadMore() }
             )
             guard let result else { return }
-            if case .found(let plan) = result {
+            switch result {
+            case .found(let plan):
                 applyJumpPlan(plan)
-            } else {
-                jumpMiss = result
+            case .missed(let miss):
+                jumpMiss = miss
                 if let text = jumpMissText { AccessibilityNotification.Announcement(text).post() }
                 try? await Task.sleep(nanoseconds: Self.jumpMissNanos)
                 guard !Task.isCancelled else { return }
@@ -2670,42 +2671,40 @@ struct GramView: View {
     /// change (a queue item being grabbed) counts as a change — and the sentinel's task
     /// is keyed on the cursor, so nothing else would re-fire.
     ///
-    /// Returns whether the loaded list actually grew, so a search looping over older pages
-    /// (`loadOlderMatches`) can tell a page that landed from a stuck one.
-    @discardableResult
-    private func loadMore() async -> Bool {
+    /// A busy or stale page stops the search without reporting a network failure.
+    private func loadMore() async -> GramReplyJumpState.PageResult {
         await waitWhile { isLoadingPage }
-        guard !isLoadingPage else { return false }
+        guard !isLoadingPage, !Task.isCancelled else { return .unchanged }
         isLoadingPage = true
         defer { isLoadingPage = false }
         for _ in 0..<2 {
             await waitWhile { isLoading }
-            guard let cursor = inboxStore.inbox.nextCursor else { return false }
+            guard !Task.isCancelled, let cursor = inboxStore.inbox.nextCursor else { return .unchanged }
             let generation = inboxStore.inbox.generation
             do {
                 let answer = try await client.gramList(limit: Self.pageSize, beforeID: cursor)
                 if inboxStore.inbox.appendPage(answer, generation: generation) {
                     savedGrams.expireFiles(in: answer.messages ?? [])
                     pageError = nil
-                    return true
+                    return .grew
                 }
                 // Refused as stale, or an answer of ids already held. Retry once against
                 // the current generation; a second miss ends the attempt without a note,
                 // since nothing failed — the list simply did not grow.
-                guard inboxStore.inbox.generation != generation else { return false }
+                guard inboxStore.inbox.generation != generation else { return .unchanged }
             } catch {
                 // A cancelled fetch is not a failure: the reader changed or cleared the
                 // search (which cancels its fetch) or left. Reporting it would flash an
                 // error for every keystroke.
-                guard !Task.isCancelled else { return false }
+                guard !Task.isCancelled else { return .unchanged }
                 // Surfaced ON the sentinel, not in `refreshNote`: a successful head poll
                 // clears that note within six seconds and the reader would be left with a
                 // spinner, no message and no way to retry.
                 pageError = "Couldn't load older messages."
-                return false
+                return .failed
             }
         }
-        return false
+        return .unchanged
     }
 
     /// Up to two seconds of yielding while `condition` holds. Two seconds because that
@@ -2737,7 +2736,7 @@ struct GramView: View {
         searchingOlder = true
         defer { if !Task.isCancelled { searchingOlder = false } }
         for _ in 0..<Self.searchPagesPerArrival {
-            guard !Task.isCancelled, search == query, await loadMore() else { return false }
+            guard !Task.isCancelled, search == query, await loadMore() == .grew else { return false }
             if visibleMessages.count > before {
                 searchedOlderWithoutMatch = nil
                 return true
@@ -3379,7 +3378,7 @@ struct GramView: View {
     private func loadUnreadIntoWindow() async {
         guard search.isEmpty else { return }
         while !Task.isCancelled, inboxStore.inbox.isMissingUnread {
-            guard await loadMore() else { return }
+            guard await loadMore() == .grew else { return }
         }
     }
 
@@ -3532,7 +3531,7 @@ struct GramView: View {
         } else {
             let grew: Bool
             if search.isEmpty {
-                grew = await loadMore()
+                grew = await loadMore() == .grew
             } else {
                 grew = await loadOlderMatches()
             }
