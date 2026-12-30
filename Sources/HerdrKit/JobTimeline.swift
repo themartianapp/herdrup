@@ -355,11 +355,12 @@ public enum JobTimeline {
     }
 
     /// Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
-    /// ("&&" runs it in the foreground, and so does "&>", which names a file for its output).
-    private static func inBackground(_ whole: String) -> NSRegularExpression? {
+    /// ("&&" runs it in the foreground, and so does "&>", which names a file for its output). A quote
+    /// before the "&" is the command's own (`quoted`), or the line only mentions the command.
+    private static func inBackground(_ whole: String, quoted: Bool) -> NSRegularExpression? {
         let letters = whole.map { NSRegularExpression.escapedPattern(for: String($0)) }
         return try? NSRegularExpression(
-            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"(?:\\n|[\s;\\"')])*&(?![&>])"#)
+            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + (quoted ? #"[\s)"']*"# : #"[\s)]*"#) + "&(?![&>])")
     }
 
     private static func bareDetail(
@@ -407,7 +408,8 @@ public enum JobTimeline {
         // Only a title that is not cut says where the command ends. A step that ran it in the
         // foreground, ran a longer one or only mentions it did not start the job.
         let cut = command.contains("…")
-        let background = cut || whole.count < minCommand ? nil : inBackground(whole)
+        let last = command.last { !$0.isWhitespace && $0 != ")" && $0 != "&" }
+        let background = cut || whole.count < minCommand ? nil : inBackground(whole, quoted: last == "\"" || last == "'")
 
         if whole.count >= minCommand, index > 0 {
             for i in stride(from: index - 1, through: 0, by: -1) {
