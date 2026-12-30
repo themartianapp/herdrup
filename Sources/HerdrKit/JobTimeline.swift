@@ -212,12 +212,7 @@ public enum JobTimeline {
         pattern: #"^── Job (\S+) \("#,
         options: [.anchorsMatchLines]
     )
-    private static let commandSplitRegex = try! NSRegularExpression(
-        pattern: #"\\n|\n|…"#,
-        options: []
-    )
     private static let minCommand = 8
-    private static let minLine = 12
     private static let rivalMs: UInt64 = 5 * 60_000
 
     /// What one job reported in a note: `note` is the whole one, or the job's part of a note about
@@ -371,42 +366,32 @@ public enum JobTimeline {
         } else {
             wholePrefix = command
         }
-        let linePrefix: String
-        let commandRange = NSRange(command.startIndex..., in: command)
-        if let split = commandSplitRegex.firstMatch(in: command, range: commandRange),
-           let splitRange = Range(split.range, in: command) {
-            linePrefix = String(command[..<splitRange.lowerBound])
-        } else {
-            linePrefix = command
-        }
-
         let whole = trimParensAndAmp(bare(wholePrefix))
-        let line = trimParensAndAmp(bare(linePrefix))
 
-        typealias Candidate = (id: String, intent: String, tsMs: UInt64, bareDetail: String)
+        typealias Candidate = (id: String, intent: String, tsMs: UInt64, detail: String, bareDetail: String)
+        // Only steps that started no other job: the label is better than a guess.
         var wholes: [Candidate] = []
-        var lines: [Candidate] = []
 
         if whole.count >= minCommand, index > 0 {
             for i in stride(from: index - 1, through: 0, by: -1) {
                 let entry = entries[i]
                 guard case .step(let step) = entry.kind else { continue }
                 let intent = step.intent.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !intent.isEmpty, let detail = step.detail, !detail.isEmpty else { continue }
+                guard !intent.isEmpty, let detail = step.detail, !detail.isEmpty,
+                      (claimed[entry.id] ?? label) == label else { continue }
                 let bareStep = bareDetail(for: entry.id, detail: detail, cache: cache)
                 if bareStep.contains(whole) {
-                    wholes.append((entry.id, intent, entry.tsMs, bareStep))
-                } else if line.count >= minLine, bareStep.contains(line) {
-                    lines.append((entry.id, intent, entry.tsMs, bareStep))
+                    wholes.append((entry.id, intent, entry.tsMs, detail, bareStep))
                 }
             }
         }
 
-        // The very command beats a longer one that holds it.
-        let exact = wholes.filter { trimParensAndAmp($0.bareDetail) == whole }
+        // The very command, alone or on a line of its own, beats a longer one that holds it.
+        let exact = wholes.filter { candidate in
+            trimParensAndAmp(candidate.bareDetail) == whole
+                || candidate.detail.split(separator: "\n").contains { trimParensAndAmp(bare(String($0))) == whole }
+        }
         if !exact.isEmpty { wholes = exact }
-        let free = wholes.filter { (claimed[$0.id] ?? label) == label }
-        if !free.isEmpty { wholes = free }
 
         let chosen: Candidate?
         if let newest = wholes.first {
@@ -416,7 +401,7 @@ public enum JobTimeline {
             }
             chosen = rival ? nil : newest
         } else {
-            chosen = lines.count == 1 ? lines[0] : nil
+            chosen = nil
         }
 
         cache.starts[firstID] = JobTimelineStartCache.CachedStart(
