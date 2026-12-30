@@ -1216,6 +1216,14 @@ final class ChatMockConversation: @unchecked Sendable {
         let quietThree = """
         gitmoot reply event for org-reply:herdr-app: message 901012 [message, no answer needed] thread 901012 from isim; gitmoot message show 901012: Notes synced to the shared board.
         """
+        /// A message from one of the agent's helpers, as omp writes it to the agent.
+        func helper(_ id: String, _ after: UInt64, from name: String, _ text: String) -> [String: Any] {
+            Self.entry(id, ts + after, [
+                "kind": "note", "source": "other",
+                "title": "Incoming IRC message from agent `\(name)`:",
+                "body": "\(text)\n\nIf response expected, reply with `write agent://\(name)`.",
+            ])
+        }
         return [
             Self.entry("cb1u", ts, [
                 "kind": "user", "author": "owner",
@@ -1279,12 +1287,28 @@ final class ChatMockConversation: @unchecked Sendable {
                 "title": "Background job watch-build (make watch) has completed.",
                 "body": "Resume your work using the result below.\nThe build is up.\n[took 12.4s]",
             ]),
+            helper("cb1h1", 21_800, from: "MermaidRender",
+                   "The diagram is drawn: 4 boxes, 3 arrows. It fits a phone without scrolling."),
+            helper("cb1h2", 21_850, from: "AppHeadReview",
+                   "Half way. The rows keep their place when a message opens.\n\nStill to read: the search."),
+            helper("cb1h3", 21_900, from: "AppHeadReview",
+                   "The search is fine too. One thing to decide: **3 or 4 lines** before a message is cut. I took 4."),
+            Self.entry("cb1l", ts + 21_950, [
+                "kind": "note", "source": "other",
+                "title": "Late LSP diagnostics arrived after the edit returned:",
+                "body": "Diagnostics for `ChatView.swift`:\nno problems",
+            ]),
             Self.entry("cb1p", ts + 22_000, [
                 "kind": "plan",
                 "items": [
-                    ["text": "Port agent message bubbles and mascots", "done": true, "status": "completed"],
-                    ["text": "Move status cards behind the status line", "done": false, "status": "in_progress"],
-                    ["text": "Capture iPhone and iPad simulator screenshots", "done": false, "status": "pending"],
+                    ["text": "Invite two testers", "done": true, "status": "completed", "phase": "First steps"],
+                    ["text": "Port agent message bubbles and mascots", "done": true, "status": "completed", "phase": "Chat design"],
+                    ["text": "Name every job after its work", "done": true, "status": "completed", "phase": "Chat design"],
+                    ["text": "Move status cards behind the status line", "done": false, "status": "in_progress", "phase": "Chat design"],
+                    ["text": "Capture iPhone and iPad simulator screenshots", "done": false, "status": "pending", "phase": "Chat design"],
+                    ["text": "Write the store text", "done": true, "status": "completed", "phase": "Release"],
+                    ["text": "Send the build to Apple", "done": false, "status": "pending", "phase": "Release"],
+                    ["text": "Pictures for the post", "done": false, "status": "blocked", "phase": "Release", "blocker": "Store approval"],
                 ],
             ]),
             Self.entry("cb1r", ts + 25_000, [
