@@ -1455,77 +1455,27 @@ private final class ChatPromptTops {
         guard let edge = boundaryTracker.edges[turnID] else { return false }
         return edge == .atTop || edge == .belowTop
     }
-    enum PendingOlderFollowUp: Int, Comparable {
-        case none = 0
-        case revealOnly = 1
-        case fetchAllowed = 2
-        case retryFetch = 3
-
-        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-    }
-
     /// Live Find state, mirrored by reference so async paging continuations never read a stale
     /// `findRequest` captured from an earlier `ChatView` value.
     var finding = false
-    /// Navigation generation that currently owns an in-flight scroll-anchor restore, so close-
-    /// triggered reveals and completing older-page fetches cannot schedule competing restores.
-    private var restoringNavigation: Int?
-    /// Follow-up work requested for the active restore: initialized by the owner (`.revealOnly`
-    /// for a loaded-window reveal, `.none` for a freshly fetched page) and upgraded if an
-    /// overlapping reveal (`.revealOnly`), fetch-eligible top-sentinel event (`.fetchAllowed`),
-    /// or explicit Retry tap (`.retryFetch`) arrives while `restoringNavigation` owns the anchor.
-    private var pendingOlder: PendingOlderFollowUp = .none
-
-    /// Whether the current navigation generation already owns an in-flight older-page restore.
-    var isRestoringOlder: Bool { restoringNavigation == navigation }
-
-    /// Claims restore ownership for `generation` with `initialFollowUp`. Returns false if
-    /// `generation` is stale or already restoring (upgrading any pending follow-up to at least
-    /// `.revealOnly` without downgrading a deferred fetch or retry).
-    func claimOlderRestore(for generation: Int, initialFollowUp: PendingOlderFollowUp = .none) -> Bool {
-        guard generation == navigation else { return false }
-        if restoringNavigation == generation {
-            pendingOlder = max(pendingOlder, max(.revealOnly, initialFollowUp))
-            return false
-        }
-        restoringNavigation = generation
-        pendingOlder = initialFollowUp
-        return true
-    }
-
-    /// Preserves a fetch-eligible top-sentinel event or explicit Retry tap that arrived during an
-    /// active restore so releasing ownership honors it once.
-    func deferOlderFetch(for generation: Int, retry: Bool = false) {
-        guard generation == navigation, restoringNavigation == generation else { return }
-        pendingOlder = max(pendingOlder, retry ? .retryFetch : .fetchAllowed)
-    }
-
-    func hasPendingOlder(for generation: Int) -> Bool {
-        restoringNavigation == generation && pendingOlder != .none
-    }
-
-    /// Releases restore ownership for `generation` and returns any follow-up deferred while
-    /// this restore owned the anchor.
-    func releaseOlderRestore(for generation: Int) -> PendingOlderFollowUp {
-        guard restoringNavigation == generation else { return .none }
-        restoringNavigation = nil
-        let pending = pendingOlder
-        pendingOlder = .none
-        return pending
-    }
+    /// Puts the chat back in its place after older rows were drawn above it, one at a time.
+    var olderRestore = OlderRowsRestore()
 
     /// The reader moved the chat (a drag, a deceleration, a wheel or trackpad scroll, or a settle
     /// sample that saw it move): the one fail-safe retirement path (#1242). The prompt arrows
     /// search from where they are now, any pending jump or `Up` older-page search stops
     /// immediately (review of #649, F1), and neither an older-page fetch in flight nor a restore
-    /// already queued (by a landed page or a settled jump) may scroll back to its old anchor. A
+    /// already queued (by a landed page or a settled jump) may scroll back to its old anchor; one
+    /// whose rows are drawn shifts the chat by their height instead (`OlderRowsRestore`). A
     /// top-sentinel check the jump deferred waits for `readerTakeoverSettled`.
     func readerInput() {
+        let before = navigation
         let hadSettledJump = lastJump != nil
         settle.readerInput()
         lastJump = nil
         scrollIssuedGeneration = nil
         jumpCoordinator.readerInput(hadSettledJump: hadSettledJump)
+        olderRestore.readerInput(from: before, to: navigation)
     }
 
     /// The reader's takeover settled: whether the top sentinel should be paged once now.
@@ -1543,8 +1493,7 @@ private final class ChatPromptTops {
         lastJump = nil
         scrollIssuedGeneration = nil
         jumpCoordinator.cancel()
-        restoringNavigation = nil
-        pendingOlder = .none
+        olderRestore.cancel()
     }
 }
 
@@ -3475,37 +3424,43 @@ struct ChatView: View {
         showOlder(proxy, fetches: false)
     }
 
-    /// Widens the rendered window to `targetStart` and restores `anchor` to the top under a single
-    /// restore owner for `navigation`. The owner's initial follow-up (`.revealOnly` for a
-    /// loaded-window reveal, `.none` for a newly fetched page) may be upgraded while this restore
-    /// owns the anchor, and the released follow-up is dispatched once after the scroll settles.
+    /// Widens the rendered window to `targetStart` and puts the chat back in its place under a
+    /// single restore owner (`OlderRowsRestore`): `anchor` back at the top, or, when the reader
+    /// moves the chat meanwhile, down by the height of the new rows. The owner's follow-up
+    /// (`.revealOnly` for a loaded-window reveal, `.none` for a newly fetched page) may be upgraded
+    /// while it runs, and is dispatched once after the scroll settles.
     private func restoreOlderWindow(_ proxy: ScrollViewProxy, to anchor: String,
                                     targetStart: Int, navigation: Int,
-                                    initialFollowUp: ChatPromptTops.PendingOlderFollowUp) {
-        guard promptTops.claimOlderRestore(for: navigation, initialFollowUp: initialFollowUp) else { return }
+                                    initialFollowUp: OlderRowsRestore.FollowUp) {
+        guard let claim = promptTops.olderRestore.claim(for: navigation, navigation: promptTops.navigation,
+                                                        followUp: initialFollowUp) else { return }
         let heightBefore = scrollPosition.contentHeight
         drawWindow = windowStarting(at: targetStart)
         Task {
             try? await Task.sleep(nanoseconds: 30_000_000)
-            guard promptTops.navigation == navigation else {
-                // The reader's drag retired the anchor, but the rows are drawn above by now: the
-                // chat moves down by their height, or it would jump back by a whole window. A new
-                // jump or search goes to its own place.
-                if promptTops.lastJump == nil, promptTops.jumpCoordinator.operation == .idle, !promptTops.finding,
-                   let heightBefore, let height = scrollPosition.contentHeight {
+            // A busy phone may not have laid the new rows out yet: their height is what a shift needs.
+            for _ in 0..<10 where scrollPosition.contentHeight == heightBefore {
+                guard promptTops.olderRestore.placement(for: claim, navigation: promptTops.navigation) == .shift
+                else { break }
+                try? await Task.sleep(nanoseconds: 8_000_000)
+            }
+            switch promptTops.olderRestore.placement(for: claim, navigation: promptTops.navigation) {
+            case nil:
+                return
+            case .shift:
+                if let heightBefore, let height = scrollPosition.contentHeight {
                     scrollPosition.adjustOffset(by: height - heightBefore)
                 }
-                return
+            case .anchor:
+                proxy.scrollTo(drawnID(of: anchor), anchor: .top)
             }
-            proxy.scrollTo(drawnID(of: anchor), anchor: .top)
             promptTops.jumpCoordinator.anchorRestoreSettled(generation: navigation)
-            if promptTops.hasPendingOlder(for: navigation) {
+            if promptTops.olderRestore.hasFollowUp {
                 // Give layout a beat to re-measure top-sentinel visibility after the scroll before
                 // honoring the follow-up once ownership is released.
                 try? await Task.sleep(nanoseconds: 150_000_000)
-                guard promptTops.navigation == navigation else { return }
             }
-            let pending = promptTops.releaseOlderRestore(for: navigation)
+            let pending = promptTops.olderRestore.release(claim, navigation: promptTops.navigation)
             guard landed else { return }
             switch pending {
             case .none:
@@ -3556,8 +3511,8 @@ struct ChatView: View {
     private func loadOlder(_ proxy: ScrollViewProxy, retry: Bool = false) {
         guard landed, !promptTops.finding,
               model.hasOlder, !model.loadingOlder, retry || !model.olderFailed else { return }
-        if promptTops.isRestoringOlder {
-            promptTops.deferOlderFetch(for: promptTops.navigation, retry: retry)
+        if promptTops.olderRestore.isActive(navigation: promptTops.navigation) {
+            promptTops.olderRestore.deferFetch(navigation: promptTops.navigation, retry: retry)
             return
         }
         let anchor = anchorRowID
