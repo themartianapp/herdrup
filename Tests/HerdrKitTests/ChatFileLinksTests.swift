@@ -65,6 +65,38 @@ final class ChatFileLinksTests: XCTestCase {
         XCTAssertNil(ChatFileLinks.internalURL(for: "icon.svg"))
     }
 
+    // MARK: - Links to files the app may not show
+
+    func testEveryLinkToALocalFileNamesItsPath() {
+        let paths = [
+            "/work/model.bin": "/work/model.bin", "file:///work/my%20model.bin#top": "/work/my model.bin",
+            "build/": "build/", "/work/.hidden.md": "/work/.hidden.md", "../other/model.bin": "../other/model.bin",
+            ".env": ".env", "~/notes.md": "~/notes.md", "report.pdf": "report.pdf", "main.c:10": "main.c",
+            "./server.log:3:7": "server.log", "/home/x/.cache/app/foo.ts:12": "/home/x/.cache/app/foo.ts",
+        ]
+        for (href, path) in paths { XCTAssertEqual(ChatFileLinks.linkedPath(href), path, href) }
+        for href in [
+            "https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "file:////evil/x",
+            "mailto:a@example.com", "a@example.com", "javascript:x", "#top", "www.example.com", "example.com/docs",
+            "example.com:8080", "localhost:3000", "127.0.0.1:8080", "tel:12345",
+        ] { XCTAssertNil(ChatFileLinks.linkedPath(href), href) }
+    }
+
+    func testARefusedFileSaysWhy() {
+        func why(_ path: String, _ cwd: String? = "/work") -> String? { ChatFile.refusal(for: path, cwd: cwd) }
+        XCTAssertEqual(why("build/"), ChatFileError.notRegularFile.description)
+        XCTAssertEqual(why("/work/.hidden.md"), ChatFileError.hiddenFileNotAllowed.description)
+        XCTAssertEqual(why("../other/model.bin"), ChatFileError.pathTraversalNotAllowed.description)
+        XCTAssertEqual(why(".env"), ChatFileError.secretFileNotAllowed.description)
+        XCTAssertEqual(why("~/notes.md"), ChatFileError.homeRelativeNotAllowed.description)
+        XCTAssertEqual(why("/etc/hosts"), ChatFileError.blockedSystemPath.description)
+        // The viewer shows these, or says itself that it cannot.
+        for path in ["/work/model.bin", "report.pdf", "main.c"] { XCTAssertNil(why(path), path) }
+        XCTAssertNil(why("/home/x/.cache/app/foo.ts", "/home/x/.cache/app"))
+        XCTAssertTrue(ChatFile.hasTextOrImagePreview("main.c"))
+        XCTAssertFalse(ChatFile.hasTextOrImagePreview("report.pdf"))
+    }
+
     // MARK: - Seeded edge & ChatFilePolicy compatibility fuzz tests
 
     func testSeededEdgeInputsNeverCrashAndAlwaysSatisfyChatFilePolicy() {
