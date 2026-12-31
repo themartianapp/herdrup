@@ -158,11 +158,8 @@ final class ChatModel {
     private(set) var showingCached = false
     private(set) var failure: String?
     private(set) var manualRefreshing = false
-    /// A manual refresh's result: "Up to date" goes by itself after a moment; a failure stays
-    /// until dismissed (`refreshFailed`).
-    var refreshReceipt: String?
-    private(set) var refreshFailed = false
-    @ObservationIgnored private var refreshReceiptExpiry: Task<Void, Never>?
+    /// A failed manual refresh, shown until dismissed. A refresh that worked says nothing.
+    var refreshFailure: String?
     private(set) var hasOlder = false
     private(set) var loadingOlder = false
     private(set) var olderFailed = false
@@ -390,20 +387,12 @@ final class ChatModel {
     func manualRefresh(client: HerdrClient) async {
         guard !manualRefreshing else { return }
         manualRefreshing = true
-        refreshReceiptExpiry?.cancel()
-        refreshReceipt = nil
+        refreshFailure = nil
         await runWithInitialRefreshTracking {
             await store.refresh(client: client)
         }
         manualRefreshing = false
-        refreshFailed = failure != nil
-        refreshReceipt = failure.map { "Refresh failed: \($0)" } ?? "Up to date"
-        guard !refreshFailed else { return }
-        refreshReceiptExpiry = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled, let self, !self.manualRefreshing else { return }
-            self.refreshReceipt = nil
-        }
+        refreshFailure = failure.map { "Refresh failed: \($0)" }
     }
 
     /// Snapshot of visible row IDs captured synchronously right before `store.loadOlder` merges
@@ -2674,23 +2663,22 @@ struct ChatView: View {
         }
     }
 
-    /// A manual refresh as the app's `Notice`: the spinner while it runs, then a done dot and
-    /// "Up to date" that goes by itself, or a failure dot and the error with Dismiss.
+    /// A manual refresh as the app's `Notice`: the spinner while it runs, then nothing, or a
+    /// failure dot and the error with Dismiss.
     private var refreshStatus: some View {
         let refreshing = model.manualRefreshing
-        let failed = !refreshing && model.refreshFailed
         return ZStack {
-            if refreshing || model.refreshReceipt != nil {
-                Notice(refreshing ? "Refreshing chat…" : model.refreshReceipt ?? "",
-                       mark: refreshing ? .working : .status(failed ? .died : .done),
+            if refreshing || model.refreshFailure != nil {
+                Notice(refreshing ? "Refreshing chat…" : model.refreshFailure ?? "",
+                       mark: refreshing ? .working : .status(.died),
                        textIdentifier: "chat-refresh-result",
-                       action: failed
-                           ? Notice.Action(title: "Dismiss", identifier: "chat-refresh-dismiss") { model.refreshReceipt = nil }
-                           : nil)
+                       action: refreshing
+                           ? nil
+                           : Notice.Action(title: "Dismiss", identifier: "chat-refresh-dismiss") { model.refreshFailure = nil })
                     .transition(AppMotion.noticeTransition(reduceMotion: reduceMotion))
             }
         }
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: refreshing || model.refreshReceipt != nil)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: refreshing || model.refreshFailure != nil)
     }
 
     /// A row's inputs. Each is narrowed to the row (its own expanded keys, its own hits, the
