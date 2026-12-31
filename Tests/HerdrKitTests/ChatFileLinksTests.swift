@@ -78,7 +78,7 @@ final class ChatFileLinksTests: XCTestCase {
         for href in [
             "https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "file:////evil/x",
             "mailto:a@example.com", "a@example.com", "javascript:x", "#top", "www.example.com", "example.com/docs",
-            "example.com:8080", "localhost:3000", "127.0.0.1:8080", "tel:12345",
+            "example.com:8080", "example.com:8080/docs", "localhost:3000", "127.0.0.1:8080", "127.0.0.1:8080/docs", "tel:12345",
         ] { XCTAssertNil(ChatFileLinks.linkedPath(href), href) }
     }
 

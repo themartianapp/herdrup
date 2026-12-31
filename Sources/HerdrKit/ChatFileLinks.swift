@@ -145,7 +145,8 @@ public enum ChatFileLinks {
     public static func linkedPath(_ href: String) -> String? {
         guard var path = namedPath(href, fromLink: true, allowSpaces: false)?.path else { return nil }
         while path.hasPrefix("./"), path.count > 2 { path = String(path.dropFirst(2)) }
-        let first = String(path.prefix { $0 != "/" })
+        // Without a port: `127.0.0.1:8080/docs` is an address too.
+        let first = String(path.prefix { $0 != "/" }).replacingOccurrences(of: ":[0-9]+$", with: "", options: .regularExpression)
         if looksLikeDomainSegment(first) { return nil }
         let numbers = first.split(separator: ".", omittingEmptySubsequences: false)
         if numbers.count == 4, numbers.allSatisfy({ UInt8($0) != nil }) { return nil }
