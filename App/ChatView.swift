@@ -3661,9 +3661,6 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-subagents")
     }
@@ -3722,9 +3719,6 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-gitmoot-reviews")
     }
@@ -3778,10 +3772,6 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(DesignTokens.Space.stackLarge)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
-            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ci-checks")
     }
@@ -3837,6 +3827,17 @@ struct ChatView: View {
         return max(180, min(460, half))
     }
 
+    /// The board is the card; what it holds are its sections, parted by a line.
+    private func boardSection(first: Bool, fromBottom: Int, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
+            if !first {
+                Rectangle().fill(Palette.hairline).frame(height: DesignTokens.Size.hairline)
+            }
+            content()
+        }
+        .modifier(ChatBoardCardEntrance(fromBottom: fromBottom))
+    }
+
     private var statusBoardPanel: some View {
         let hasPlan = !model.currentPlan.isEmpty
         let hasReviews = !model.reviews.isEmpty
@@ -3849,24 +3850,22 @@ struct ChatView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
                 if hasPlan {
-                    ChatPlanTopicsView(items: model.currentPlan, expanded: expanded) { key, open in
-                        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
-                            PlanTopics.setOpen(open, key, in: &expanded)
+                    boardSection(first: true, fromBottom: planFromBottom) {
+                        ChatPlanTopicsView(items: model.currentPlan, expanded: expanded) { key, open in
+                            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                                PlanTopics.setOpen(open, key, in: &expanded)
+                            }
                         }
                     }
-                        .modifier(ChatBoardCardEntrance(fromBottom: planFromBottom))
                 }
                 if hasReviews {
-                    reviewsCard(model.reviews)
-                        .modifier(ChatBoardCardEntrance(fromBottom: reviewsFromBottom))
+                    boardSection(first: !hasPlan, fromBottom: reviewsFromBottom) { reviewsCard(model.reviews) }
                 }
                 if hasChecks {
-                    ciChecksCard(model.ciChecks)
-                        .modifier(ChatBoardCardEntrance(fromBottom: checksFromBottom))
+                    boardSection(first: !hasPlan && !hasReviews, fromBottom: checksFromBottom) { ciChecksCard(model.ciChecks) }
                 }
                 if hasAgents {
-                    subagentsCard(model.subagents)
-                        .modifier(ChatBoardCardEntrance(fromBottom: agentsFromBottom))
+                    boardSection(first: !hasPlan && !hasReviews && !hasChecks, fromBottom: agentsFromBottom) { subagentsCard(model.subagents) }
                 }
             }
             .padding(DesignTokens.Space.stackLarge)

@@ -2,7 +2,8 @@ import HerdrKit
 import SwiftUI
 
 /// The to-do by topic: each topic with how much of it is left, only the one the agent works on
-/// open; what is finished stays behind a line (owner 2026-12-30).
+/// open; what is finished stays behind a line (owner 2026-12-30). A section of the opened status,
+/// which draws the card.
 struct ChatPlanTopicsView: View {
     let items: [TranscriptPlanItem]
     let expanded: Set<String>
@@ -45,11 +46,6 @@ struct ChatPlanTopicsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, DesignTokens.Space.stackLarge)
-        .padding(.vertical, DesignTokens.Space.stackSmall)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
-            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-plan")
     }
