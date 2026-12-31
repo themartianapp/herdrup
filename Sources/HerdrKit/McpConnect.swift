@@ -912,6 +912,21 @@ public struct McpApproveMachinePayload: Codable, Equatable, Sendable {
     }
 }
 
+extension McpApproveMachinePayload {
+    /// The machine as the gateway stores it, from the grant just made there for
+    /// `targetCount` agents.
+    init(grant: McpGrantCreated, machineLabel: String, targetCount: Int) {
+        self.init(
+            hostID: grant.hostID,
+            nodePub: grant.nodePub,
+            relayURL: grant.relayURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+            grantID: grant.grantID,
+            machineLabel: machineLabel,
+            agentCount: grant.agents.isEmpty ? targetCount : grant.agents.count
+        )
+    }
+}
+
 /// Authenticated HTTP client for `https://mcp.herdrup.app/v1/mcp/*`.
 /// Uses `AccountSession.authorized` so 401 triggers single-flight token refresh and one retry,
 /// matching desktop's `mcpGatewayDo`. Never logs bearer tokens, codes, or secrets.
@@ -1103,6 +1118,87 @@ public struct McpGatewayClient: Sendable {
         throw Self.mapGatewayError(status: status, data: data)
     }
 
+    // MARK: - Invites (`/v1/mcp/invites`: the AI app part of a share link)
+
+    /// Makes an invite nobody can use yet. Its `url` is a secret: never logged, stored or
+    /// quoted in an error.
+    func createInvite(session: AccountSession) async throws -> McpInviteDraft {
+        let (status, data) = try await perform(
+            gateway: McpConnectModel.gatewayOrigin,
+            method: "POST",
+            path: "/v1/mcp/invites",
+            body: Optional<EmptyBody>.none,
+            session: session
+        )
+        guard status == 200 else {
+            throw Self.mapGatewayError(status: status, data: data)
+        }
+        guard let draft = try? JSONDecoder().decode(McpInviteDraft.self, from: data),
+              McpConnectModel.isValidID(draft.inviteID), !draft.devicePub.isEmpty,
+              ShareLinkURL.isInvite(draft.url)
+        else {
+            throw McpGatewayError.malformed("Unexpected MCP gateway invite response.")
+        }
+        return draft
+    }
+
+    /// Gives the invite its machine and makes its link usable.
+    func finishInvite(id: String, label: String, from: String, what: String,
+                      machines: [McpApproveMachinePayload], session: AccountSession) async throws {
+        struct FinishBody: Encodable {
+            let label: String
+            let from: String
+            let what: String?
+            let machines: [McpApproveMachinePayload]
+        }
+        let (status, data) = try await perform(
+            gateway: McpConnectModel.gatewayOrigin,
+            method: "PUT",
+            path: "/v1/mcp/invites/\(id)",
+            body: FinishBody(label: label, from: from, what: what.isEmpty ? nil : what, machines: machines),
+            session: session
+        )
+        guard status == 200 else {
+            throw Self.mapGatewayError(status: status, data: data)
+        }
+    }
+
+    /// The finished invites nobody opened yet, or nil on a gateway from before invites.
+    func listInvites(session: AccountSession) async throws -> [McpInvite]? {
+        let (status, data) = try await perform(
+            gateway: McpConnectModel.gatewayOrigin,
+            method: "GET",
+            path: "/v1/mcp/invites",
+            body: Optional<EmptyBody>.none,
+            session: session
+        )
+        if status == 404 { return nil }
+        guard status == 200 else {
+            throw Self.mapGatewayError(status: status, data: data)
+        }
+        do {
+            return try JSONDecoder().decode([McpInvite].self, from: data)
+        } catch {
+            throw McpGatewayError.malformed("Unexpected MCP gateway invites response.")
+        }
+    }
+
+    /// Withdraws an invite. One already gone or used counts as withdrawn.
+    func deleteInvite(id: String, session: AccountSession) async throws {
+        guard McpConnectModel.isValidID(id) else {
+            throw McpGatewayError.message("That link isn't valid.")
+        }
+        let (status, data) = try await perform(
+            gateway: McpConnectModel.gatewayOrigin,
+            method: "DELETE",
+            path: "/v1/mcp/invites/\(id)",
+            body: Optional<EmptyBody>.none,
+            session: session
+        )
+        if status == 200 || status == 404 { return }
+        throw Self.mapGatewayError(status: status, data: data)
+    }
+
     // MARK: - HTTP helper
 
     private struct EmptyBody: Encodable {}
@@ -1171,6 +1267,35 @@ public struct McpGatewayClient: Sendable {
         case 429: return .rateLimited
         default: return .serverError(status: status, code: code)
         }
+    }
+}
+
+/// A new gateway invite, before it is finished.
+struct McpInviteDraft: Decodable, Sendable {
+    let inviteID: String
+    let devicePub: String
+    let url: String
+
+    enum CodingKeys: String, CodingKey {
+        case inviteID = "invite_id"
+        case devicePub = "device_pub"
+        case url
+    }
+}
+
+/// A finished gateway invite nobody opened yet.
+struct McpInvite: Decodable, Sendable {
+    let inviteID: String
+    let label: String
+    let machines: [McpConnectionMachine]
+    let createdMs: Int64
+    let expiresMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case inviteID = "invite_id"
+        case label, machines
+        case createdMs = "created_ms"
+        case expiresMs = "expires_ms"
     }
 }
 
@@ -1488,6 +1613,133 @@ public actor McpConnectCoordinator {
         let grantID: String
     }
 
+    /// What came of asking one machine for a grant.
+    enum GrantAttempt: Sendable {
+        case created(McpGrantCreated)
+        case unreachable(Error)
+        case unsupported
+        /// `cleanup` says what could not be taken back when the grant may exist anyway.
+        case failed(Error, cleanup: String?)
+    }
+
+    /// Opens `machine` and creates one grant there. When the answer is lost, looks for the
+    /// grant and revokes it.
+    private static func attemptGrant(
+        on machine: McpConnectMachine,
+        label: String,
+        devicePub: String,
+        targets: [McpAgentTarget],
+        timeout: TimeInterval
+    ) async -> GrantAttempt {
+        let link: McpMachineLink
+        do {
+            link = try await withTimeout(timeout, { try await machine.open() }, late: {
+                if case .success(let l) = $0 { await l.close() }
+            })
+        } catch {
+            return .unreachable(error)
+        }
+        let caps: ServerCapabilities?
+        do {
+            (_, caps) = try await withTimeout(timeout, {
+                try await link.client.serverVersionAndCapabilities()
+            })
+        } catch {
+            await link.close()
+            return .failed(error, cleanup: nil)
+        }
+        guard caps?.mcpGrants == true else {
+            await link.close()
+            return .unsupported
+        }
+        let failure: Error
+        let uncertain: Bool
+        do {
+            let created = try await withTimeout(timeout, {
+                try await link.client.mcpGrantCreate(McpGrantCreateParams(
+                    label: label,
+                    devicePub: devicePub,
+                    agents: targets,
+                    machineLabel: machine.label,
+                    machine: machine.innerID
+                ))
+            }, late: { late in
+                // If the grant completed after the deadline, revoke it before closing the link.
+                if case .success(let res) = late {
+                    _ = try? await withTimeout(timeout, {
+                        try await link.client.mcpGrantRevoke(grantID: res.grantID, machine: machine.innerID)
+                    })
+                }
+                await link.close()
+            })
+            await link.close()
+            return .created(created)
+        } catch let api as APIError {
+            // herdr answered with an error: no grant was created, unless the machine in
+            // between lost the other one after passing the call on.
+            await link.close()
+            uncertain = ["delivery_unknown", "stale_peer_generation"].contains(api.code)
+            failure = api
+        } catch WebAccessApproval.Failure.timedOut {
+            // Keep link open so the `late` closure can revoke and close if a reply arrives.
+            uncertain = true
+            failure = WebAccessApproval.Failure.timedOut
+        } catch {
+            // Transport failed after sending create: the grant may have been stored.
+            await link.close()
+            uncertain = true
+            failure = error
+        }
+        let cleanup = uncertain
+            ? await rollbackUncertainGrant(machine: machine, devicePub: devicePub, timeout: timeout) : nil
+        return .failed(failure, cleanup: cleanup)
+    }
+
+    // MARK: - Share links (see `ShareLinks`)
+
+    /// Creates the grant of a share link on a saved machine, or on the one behind it that
+    /// `innerID` names. `label` is the machine's name for the person.
+    func createShareGrant(
+        on saved: McpConnectMachine,
+        innerID: String?,
+        label: String,
+        person: String,
+        devicePub: String,
+        targets: [McpAgentTarget]
+    ) async -> GrantAttempt {
+        let machine = innerID.map { saved.behind(innerID: $0, label: label) }
+            ?? McpConnectMachine(id: saved.id, label: label, originMachineID: saved.originMachineID, open: saved.open)
+        let attempt = await Self.attemptGrant(
+            on: machine, label: person, devicePub: devicePub, targets: targets, timeout: machineTimeout)
+        if case .created(let grant) = attempt {
+            rememberHostMachine(hostID: grant.hostID, machineID: machine.id)
+            if innerID != nil { innerLabels[machine.id] = label }
+        }
+        return attempt
+    }
+
+    /// Revokes one grant of a share link where it was made. Returns why it could not; a grant
+    /// already gone counts as revoked.
+    func revokeShareGrant(
+        hostID: String,
+        grantID: String,
+        machineID: String,
+        label: String,
+        saved: [McpConnectMachine]
+    ) async -> String? {
+        rememberHostMachine(hostID: hostID, machineID: machineID)
+        return await revokeGrantOnMachines(
+            McpConnectionMachine(hostID: hostID, machineLabel: label, grantID: grantID, agentCount: 0), saved: saved)
+    }
+
+    /// Tells the coordinator where grants live. After a restart only the share records know
+    /// the machines behind others.
+    func rememberShareMachines(_ machineIDs: [String: String]) {
+        for (hostID, machineID) in machineIDs where hostMachineCache[hostID] == nil {
+            rememberHostMachine(hostID: hostID, machineID: machineID)
+        }
+    }
+
     /// Creates per-machine MCP grants and submits approval to the gateway.
     /// On any non-200 failure, revokes every grant created in this call and reports any cleanup failure.
     public func approve(
@@ -1554,107 +1806,30 @@ public actor McpConnectCoordinator {
         let timeout = machineTimeout
 
         for item in chosen {
-            let link: McpMachineLink
-            do {
-                link = try await Self.withTimeout(timeout, { try await item.machine.open() }, late: {
-                    if case .success(let l) = $0 { await l.close() }
-                })
-            } catch {
-                let rb = await rollbackCreatedGrants(created)
+            switch await Self.attemptGrant(
+                on: item.machine, label: cleanLabel, devicePub: cleanPub, targets: item.targets, timeout: timeout
+            ) {
+            case .unreachable(let error):
                 throw Self.wrapRollback(
                     "Couldn't reach \(item.machine.label): \(McpConnectModel.describeError(error))",
-                    rollback: rb
+                    rollback: await rollbackCreatedGrants(created)
                 )
-            }
-            let grantResult: Result<McpGrantCreated, Error>
-            var grantUncertain = false
-            var closedInLate = false
-            do {
-                let (_, caps) = try await Self.withTimeout(timeout, {
-                    try await link.client.serverVersionAndCapabilities()
-                })
-                guard caps?.mcpGrants == true else {
-                    await link.close()
-                    let rb = await rollbackCreatedGrants(created)
-                    throw Self.wrapRollback("\(item.machine.label) does not support MCP grants; update herdr.", rollback: rb)
-                }
-                do {
-                    let res = try await Self.withTimeout(timeout, {
-                        try await link.client.mcpGrantCreate(McpGrantCreateParams(
-                            label: cleanLabel,
-                            devicePub: cleanPub,
-                            agents: item.targets,
-                            machineLabel: item.machine.label,
-                            machine: item.machine.innerID
-                        ))
-                    }, late: { late in
-                        // If the grant completed after the deadline, revoke it before closing the link.
-                        if case .success(let res) = late {
-                            _ = try? await Self.withTimeout(timeout, {
-                                try await link.client.mcpGrantRevoke(
-                                    grantID: res.grantID, machine: item.machine.innerID)
-                            })
-                        }
-                        await link.close()
-                    })
-                    grantResult = .success(res)
-                } catch let api as APIError {
-                    // herdr answered with an error: no grant was created, unless the machine in
-                    // between lost the other one after passing the call on.
-                    grantUncertain = ["delivery_unknown", "stale_peer_generation"].contains(api.code)
-                    grantResult = .failure(api)
-                } catch WebAccessApproval.Failure.timedOut {
-                    // Keep link open so the `late` closure can revoke and close if a reply arrives.
-                    closedInLate = true
-                    grantUncertain = true
-                    grantResult = .failure(WebAccessApproval.Failure.timedOut)
-                } catch {
-                    // Transport failed after sending create: the grant may have been stored.
-                    grantUncertain = true
-                    grantResult = .failure(error)
-                }
-            } catch let err as McpGatewayError {
-                await link.close()
-                throw err
-            } catch {
-                grantResult = .failure(error)
-            }
-            if !closedInLate {
-                await link.close()
-            }
-
-            switch grantResult {
-            case .failure(let error):
-                var rollbackParts: [String] = []
-                if grantUncertain,
-                   let uncertainErr = await Self.rollbackUncertainGrant(
-                       machine: item.machine,
-                       devicePub: cleanPub,
-                       timeout: timeout
-                   ) {
-                    rollbackParts.append(uncertainErr)
-                }
-                if let rb = await rollbackCreatedGrants(created) {
-                    rollbackParts.append(rb)
-                }
-                let combined = rollbackParts.isEmpty ? nil : rollbackParts.joined(separator: "; ")
+            case .unsupported:
+                throw Self.wrapRollback(
+                    "\(item.machine.label) does not support MCP grants; update herdr.",
+                    rollback: await rollbackCreatedGrants(created)
+                )
+            case .failed(let error, let cleanup):
+                let rollbackParts = [cleanup, await rollbackCreatedGrants(created)].compactMap { $0 }
                 throw Self.wrapRollback(
                     "Couldn't create grant on \(item.machine.label): \(McpConnectModel.describeError(error))",
-                    rollback: combined
+                    rollback: rollbackParts.isEmpty ? nil : rollbackParts.joined(separator: "; ")
                 )
-            case .success(let res):
+            case .created(let res):
                 created.append(CreatedGrant(machine: item.machine, grantID: res.grantID))
                 rememberHostMachine(hostID: res.hostID, machineID: item.machine.id)
-                let count = res.agents.isEmpty ? item.targets.count : res.agents.count
-                let cleanRelay = res.relayURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 payloads.append(McpApproveMachinePayload(
-                    hostID: res.hostID,
-                    nodePub: res.nodePub,
-                    relayURL: cleanRelay,
-                    grantID: res.grantID,
-                    machineLabel: item.machine.label,
-                    agentCount: count
-                ))
+                    grant: res, machineLabel: item.machine.label, targetCount: item.targets.count))
             }
         }
 
