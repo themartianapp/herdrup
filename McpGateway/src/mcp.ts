@@ -27,8 +27,8 @@ const rpcFailure = (id: unknown, code: number, message: string) => ({ jsonrpc: "
 
 /** 401 pointing the client at the protected resource metadata (RFC 9728 §5.1); with
  *  error="invalid_token" when a token came and is no good (RFC 6750 §3.1). */
-function unauthorized(invalidToken: boolean): Response {
-  const challenge = invalidToken ? `Bearer error="invalid_token", resource_metadata="${RESOURCE_METADATA_URL}"` : `Bearer resource_metadata="${RESOURCE_METADATA_URL}"`;
+function unauthorized(invalidToken: boolean, metadata: string): Response {
+  const challenge = invalidToken ? `Bearer error="invalid_token", resource_metadata="${metadata}"` : `Bearer resource_metadata="${metadata}"`;
   return json(401, { error: invalidToken ? "invalid_token" : "unauthorized" }, { "WWW-Authenticate": challenge });
 }
 
@@ -79,7 +79,9 @@ async function dispatch(message: RpcMessage, token: AccessToken, env: Env, clock
   }
 }
 
-export async function handleMcp(request: Request, env: Env, clock: Clock = realClock): Promise<Response> {
+/** `metadata` is the resource metadata of the URL called: /mcp's, or an invite's (/i/S/mcp).
+ *  Either way the token alone decides access. */
+export async function handleMcp(request: Request, env: Env, clock: Clock = realClock, metadata = RESOURCE_METADATA_URL): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
   if (!originAllowed(env, request.headers.get("Origin"))) {
     log("/mcp", "bad_origin");
@@ -92,7 +94,7 @@ export async function handleMcp(request: Request, env: Env, clock: Clock = realC
   const text = bearer(request);
   if (text === null) {
     if (!(await underLimit(env.MCP_LIMIT, request))) return limited();
-    return unauthorized(false);
+    return unauthorized(false, metadata);
   }
   let keys: Keyring;
   try {
@@ -109,11 +111,11 @@ export async function handleMcp(request: Request, env: Env, clock: Clock = realC
   const now = clock.now();
   if (token === null || token.exp <= now) {
     log("/mcp", "bad_token");
-    return unauthorized(true);
+    return unauthorized(true, metadata);
   }
   if (!(await accountStub(env, token.acct).use(token.cid, now))) {
     log("/mcp", "revoked");
-    return unauthorized(true);
+    return unauthorized(true, metadata);
   }
 
   let body: unknown;

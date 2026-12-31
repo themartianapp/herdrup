@@ -6,10 +6,11 @@
 // it. Approving needs the human code the authorize page shows, which the owner types in the app.
 
 import { accountStub } from "./accounts";
-import { b64url, fromB64url, ID_PATTERN } from "./bytes";
+import { b64url, fromB64url, ID_PATTERN, randomId } from "./bytes";
 import { redirectHost } from "./clients";
 import { APP_ORIGIN, MAX_MACHINES, RELAY_ORIGINS, type Env } from "./env";
 import { BodyError, bearer, cleanText, clientIp, isRecord, json, log, readJsonObject, underLimit } from "./http";
+import { DRAFT_TTL_MS, INVITE_TTL_MS, inviteIdOf, inviteStub, inviteUrls } from "./invites";
 import type { ApprovedMachine } from "./requests";
 import { ConfigError, Keyring, noisePublic } from "./seal";
 
@@ -30,6 +31,7 @@ function parseHumanCode(value: unknown): string | null {
 
 const REQUEST_PATH = /^\/v1\/mcp\/requests\/([^/]+)(?:\/(approve|deny))?$/;
 const CONNECTION_PATH = /^\/v1\/mcp\/connections(?:\/([^/]+))?$/;
+const INVITE_PATH = /^\/v1\/mcp\/invites(?:\/([^/]+))?$/;
 
 function cors(request: Request): Record<string, string> {
   return request.headers.get("Origin") === APP_ORIGIN ? { "Access-Control-Allow-Origin": APP_ORIGIN, Vary: "Origin" } : { Vary: "Origin" };
@@ -41,7 +43,7 @@ function preflight(request: Request): Response {
     status: 204,
     headers: {
       "Access-Control-Allow-Origin": APP_ORIGIN,
-      "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Access-Control-Max-Age": "600",
       Vary: "Origin",
@@ -176,6 +178,67 @@ async function connectionRoute(request: Request, env: Env, account: string, cid:
   return json(405, { error: "method_not_allowed" }, { Allow: "PATCH, DELETE" });
 }
 
+/** Invites: the app creates one (and gets its link once), finishes it with the label and
+ *  machines, lists the open ones and withdraws them. The link's secret is never stored or logged:
+ *  only its hash, the invite id, is. */
+async function inviteRoute(request: Request, env: Env, account: string, inviteId: string | undefined): Promise<Response> {
+  const stub = accountStub(env, account);
+  const now = Date.now();
+  if (inviteId === undefined) {
+    if (request.method === "GET") return json(200, await stub.listInvites(now));
+    if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "GET, POST" });
+    let keys: Keyring;
+    try {
+      keys = Keyring.fromEnv(env);
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      log("/v1/mcp", "config_error");
+      return json(500, { error: "server_error" });
+    }
+    const secret = randomId(32);
+    const id = await inviteIdOf(secret);
+    const expires = await stub.createInvite(id, keys.current, now);
+    if (expires === null) {
+      log("/v1/mcp", "too_many_invites");
+      return json(409, { error: "too_many_invites" });
+    }
+    // The pointer outlives any ready invite: a draft finished at its last moment lives 7 more days.
+    await inviteStub(env, id).init(account, now + DRAFT_TTL_MS + INVITE_TTL_MS);
+    const noise = await keys.noiseSecret(keys.current, id);
+    if (noise === null) throw new Error("current key missing");
+    log("/v1/mcp", "invite_created");
+    return json(200, { invite_id: id, device_pub: b64url(noisePublic(noise)), expires_ms: expires, url: inviteUrls(secret).resource });
+  }
+  if (!ID_PATTERN.test(inviteId)) return json(404, { error: "not_found" });
+  if (request.method === "DELETE") {
+    const withdrawn = await stub.withdrawInvite(inviteId, now);
+    log("/v1/mcp", withdrawn ? "invite_withdrawn" : "not_found");
+    return withdrawn ? json(200, { ok: true }) : json(404, { error: "not_found" });
+  }
+  if (request.method !== "PUT") return json(405, { error: "method_not_allowed" }, { Allow: "PUT, DELETE" });
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonObject(request, MAX_BODY);
+  } catch (error) {
+    if (!(error instanceof BodyError)) throw error;
+    return json(400, { error: "invalid_body" });
+  }
+  const label = cleanLabel(body.label, MAX_LABEL);
+  const machines = parseMachines(body.machines);
+  const from = body.from === undefined || body.from === null ? null : cleanLabel(body.from, MAX_LABEL);
+  if (label === null || machines === null || (from === null && body.from !== undefined && body.from !== null)) return json(400, { error: "invalid_body" });
+  const finished = await stub.finishInvite(inviteId, label, from, machines, now);
+  log("/v1/mcp", finished.outcome === "ok" ? "invite_ready" : finished.outcome);
+  switch (finished.outcome) {
+    case "ok":
+      return json(200, { ok: true, expires_ms: finished.expires_ms });
+    case "not_found":
+      return json(404, { error: "not_found" });
+    case "not_draft":
+      return json(409, { error: "not_draft" });
+  }
+}
+
 export async function handleApp(request: Request, env: Env, path: string): Promise<Response> {
   if (request.method === "OPTIONS") return preflight(request);
   const headers = cors(request);
@@ -186,7 +249,8 @@ export async function handleApp(request: Request, env: Env, path: string): Promi
   if (!(await underLimit(env.APP_LIMIT, request))) return respond(json(429, { error: "rate_limited" }));
   const requestMatch = REQUEST_PATH.exec(path);
   const connectionMatch = requestMatch === null ? CONNECTION_PATH.exec(path) : null;
-  if (requestMatch === null && connectionMatch === null) return respond(json(404, { error: "not_found" }));
+  const inviteMatch = requestMatch === null && connectionMatch === null ? INVITE_PATH.exec(path) : null;
+  if (requestMatch === null && connectionMatch === null && inviteMatch === null) return respond(json(404, { error: "not_found" }));
   const account = await verifyAccount(env, request);
   if (account === "unavailable") {
     log("/v1/mcp", "accounts_unavailable");
@@ -194,5 +258,6 @@ export async function handleApp(request: Request, env: Env, path: string): Promi
   }
   if (account === null) return respond(json(401, { error: "invalid_token" }, { "WWW-Authenticate": "Bearer" }));
   if (requestMatch !== null) return respond(await requestRoute(request, env, account, requestMatch[1]!, requestMatch[2]));
+  if (inviteMatch !== null) return respond(await inviteRoute(request, env, account, inviteMatch[1]));
   return respond(await connectionRoute(request, env, account, connectionMatch![1]));
 }

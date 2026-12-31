@@ -31,6 +31,40 @@ grant and serves only the MCP method set on the granted agents.
 | `PATCH /v1/mcp/connections/:cid` | App bearer: `{label}` |
 | `DELETE /v1/mcp/connections/:cid` | App bearer: deletes the connection, live or ended, and with it every token that names it. The app revokes the herdr grants itself first. |
 | `POST /mcp` | MCP Streamable HTTP, stateless, JSON responses. `GET /mcp` is 405 |
+| `POST /v1/mcp/invites` | App bearer: a draft invite, `{invite_id, device_pub, expires_ms, url}`. `url` is `https://mcp.herdrup.app/i/S/mcp`, the only time the gateway hands out `S`. 409 `{error: "too_many_invites"}` at 20 open invites |
+| `PUT /v1/mcp/invites/:id` | App bearer: `{label, machines, from?}` (machines as for an approval; `from` 1–64 chars or absent/null). Finishes the draft once: `{ok: true, expires_ms}`. 404 for another account's or an unknown id, 409 `{error: "not_draft"}` once finished |
+| `GET /v1/mcp/invites` | App bearer: `[{invite_id, label, from, machines, created_ms, expires_ms}]`, the finished, unused invites. Never the URL |
+| `DELETE /v1/mcp/invites/:id` | App bearer: withdraws an unused invite, draft or finished; 404 for another account's. The app revokes its herdr grants itself |
+| `GET /i/S` | The link as a person opens it: "{from} shared {label} with you", the number of agents, the MCP address to copy and folded help per app. Reading it never uses the invite up |
+| `GET /i/S/CODE` | The same, with a guest chat invitation (`CODE`: exactly 34 letters and digits) offered first as "Chat in the browser" on `guest.herdrup.app/i/CODE`. The gateway does not look `CODE` up; once the invite is dead the chat is still offered |
+| `POST /i/S/mcp` | As `/mcp`; its 401 names `/.well-known/oauth-protected-resource/i/S/mcp` |
+| `GET /.well-known/oauth-protected-resource/i/S/mcp` | Resource `https://mcp.herdrup.app/i/S/mcp`, authorization server `https://mcp.herdrup.app/i/S` |
+| `GET /.well-known/oauth-authorization-server/i/S`, `/.well-known/openid-configuration/i/S`, `/i/S/.well-known/oauth-authorization-server`, `/i/S/.well-known/openid-configuration` | The invite's issuer `https://mcp.herdrup.app/i/S` and `authorization_endpoint` `…/i/S/oauth/authorize`; registration, token and revocation are shared |
+| `GET /i/S/oauth/authorize` | The invite's authorize page: "Connect {client} to HerdrUp", the label, the redirect host and one Connect button. Same parameter checks as `/oauth/authorize` |
+| `POST /i/S/oauth/authorize/A/connect` | The Connect button (fetch, same origin, bound to the invite's `__Host-` cookie): `{redirect}` to `redirect_uri?code&state&iss` with `iss` the invite's issuer |
+
+A used, expired, withdrawn or unknown invite link gets one answer everywhere: 410 with the same
+page (`/i/S`, the authorize page) or `{error: "gone", message}` (Connect).
+
+### An invite's life
+
+The owner picks agents in HerdrUp; the app calls `POST /v1/mcp/invites`, creates one herdr grant
+per machine for `device_pub`, then calls `PUT` with the label and machines. A draft that is not
+finished goes after 15 minutes. A finished invite connects for 7 days, to the first person who
+completes it:
+
+1. The colleague adds the URL to any MCP app and presses Connect there. The app finds the invite's
+   metadata, registers and opens `/i/S/oauth/authorize` in the browser.
+2. Pressing Connect on that page claims the invite's one live code for 60 s, for that browser. While
+   it is live, another browser gets the gone answer; the same browser may start again, which
+   replaces its code.
+3. Redeeming the code with the matching client, redirect, resource and PKCE verifier uses the invite
+   up and creates the connection (its id is the invite id, its label the invite's label). A
+   redemption that does not match spends the code and leaves the invite ready. A code that expires
+   unredeemed frees the invite for anyone with the link: retrying with the same link works.
+
+A finished invite that expires unused is recorded as an ended connection (`expired_unredeemed`,
+empty `client_name`), so the app revokes its grants. A withdrawn one leaves no row.
 
 The app API accepts the HerdrUp account bearer. The gateway verifies it with AccountService
 (`GET /v1/account` through the `ACCOUNTS_SVC` binding), and the account it returns owns the
@@ -83,8 +117,8 @@ npx wrangler deploy
 
   | Binding | Namespace | Limit | Key |
   |---|---|---|---|
-  | `OAUTH_LIMIT` | 3201 | 30 | IP: `/oauth/authorize`, `/continue`, and token or revoke calls whose token does not open |
-  | `TOKEN_LIMIT` | 3205 | 10 | `/oauth/token` and `/oauth/revoke`: the code's request or the token's connection |
+  | `OAUTH_LIMIT` | 3201 | 30 | IP: `/oauth/authorize`, `/continue`, `/approve/R`, the invite pages (`/i/S`, `/i/S/CODE`, `/i/S/oauth/authorize`, Connect), and token or revoke calls whose token does not open |
+| `TOKEN_LIMIT` | 3205 | 10 | `/oauth/token` and `/oauth/revoke`: the code's request or invite, or the token's connection |
   | `REGISTER_LIMIT` | 3206 | 300 | IP: `/oauth/register`, which stores nothing |
   | `STATUS_LIMIT` | 3202 | 60 | IP: the approval page's status poll |
   | `APP_LIMIT` | 3203 | 60 | IP: the apps' `/v1/mcp/*` API |
@@ -129,7 +163,7 @@ revokes the grants before it deletes the row:
 | `refresh_reused` | A spent refresh token was presented again |
 | `idle` | Unused for 90 days, the refresh token's lifetime |
 | `redemption_failed` | The code was redeemed with the wrong client, redirect, resource or verifier, or its kid was removed |
-| `expired_unredeemed` | The approved request expired before its code was redeemed |
+| `expired_unredeemed` | The approved request expired before its code was redeemed, or a finished invite expired unused (its row has an empty `client_name`) |
 | `too_many_connections` | The account already had 50 live connections |
 
 An ended row's tokens no longer work, and it does not count toward the 50. Only the app's
@@ -148,8 +182,17 @@ before `agent.prompt` is written, so a send whose outcome is unknown is never re
 The request expires after 15 minutes. An alarm erases it then, first recording an approved request
 in `McpAccount` as `expired_unredeemed`. It is also erased when its code is redeemed.
 
-Neither object stores a token or a Noise private key. A test dumps every table after a full flow
-and checks this.
+Invites live in `McpAccount` too, so the cap, finishing, claiming and redeeming are each one
+atomic step: the `invite` table holds the invite id (the first 16 bytes of
+`SHA-256("herdrup-mcp invite v1:" + S)`, base64url), the seal kid, the label, `from` and the
+machines once finished, and its times; `invite_attempt` holds each authorization started on its
+page (client, redirect, PKCE challenge, state, a hash of the browser cookie) and the claimed
+code's `jti` and expiry. `McpInvite` (migration `v2`) is one Durable Object per invite id holding
+only the account it belongs to, because the link names none; an alarm erases it after 15 minutes
+plus 7 days. The connection's Noise key is derived with the invite id as salt.
+
+No object stores a token, a Noise private key or an invite's `S`. Tests dump every table after a
+full flow and check this.
 
 Tokens are AES-256-GCM envelopes `v1.<kid>.<nonce>.<ciphertext>`, with the token type as AAD:
 
@@ -158,6 +201,7 @@ Tokens are AES-256-GCM envelopes `v1.<kid>.<nonce>.<ciphertext>`, with the token
 | Access | 1 h | `{cid, acct, exp, priv, machines}` |
 | Refresh | 90 d | the access fields, `gen` and `ch` (hash of the client id) |
 | Code | 60 s | `{rid, jti, exp}` |
+| Invite code | 60 s | `{inv, acct, aid, jti, exp}` (type `icode`) |
 
 `priv` is the connection's X25519 secret: `HKDF-SHA256(seal key, salt = request id, info =
 "herdrup-mcp noise v1")`. The approval page's `device_pub` is its public key.
@@ -186,10 +230,26 @@ message text.
   validated render HTML and never redirect.
 - **Approval needs the code from the page.** An attacker can start an authorization and send the
   owner its `herdrup://` link; approving it would hand the attacker's browser a connection. The
-  app API therefore never returns the human code: the owner types the code they see on the page
-  (or were sent by whoever has the page open) into the app, and the gateway compares it in constant time. Five wrong codes deny the request.
-  An attacker who also persuades the owner to type a code the attacker relays remains a phishing
-  risk the code cannot remove; the app says where the code must come from.
+  app API therefore never returns the human code: the owner types the code into the app, and the
+  gateway compares it in constant time. Five wrong codes deny the request. The code proves only
+  that the owner got it from someone who has the page open, not that the owner sees the page.
+- **Relaying the code is a normal path, and so is phishing it.** The approval page offers a
+  ready-made message with the `/approve/R` link and the code, so someone without the agents can
+  ask their owner. An attacker can start an authorization from their own AI account and send that
+  message as it stands; the redirect host the app shows is then a genuine one such as
+  `claude.ai`. The hosted link on `mcp.herdrup.app` and the ready-made text make this easier. What
+  stands against it is the owner: the `/approve/R` page says, before its button, that whoever sent
+  the link and code gets the picked agents in their own AI app, and to continue only for someone
+  known who was expected. The message leaves out the client name, which whoever registers the
+  client chooses, so no plain text the attacker picked travels in it.
+- **Invites need no code because the owner starts them.** An approval can be started by anyone,
+  which is why it needs the code. An invite is created by the owner in HerdrUp with the account
+  bearer, so an attacker cannot start one; the link connects nobody until the app finishes it.
+  Whoever holds the unused link gets the access, so the link is the secret: it is single use (the
+  first matching redemption ends it; racing browsers and redemptions are serialised in one Durable
+  Object), lives 7 days, can be withdrawn, and dead links are indistinguishable. The gateway
+  stores only the invite id, a hash of `S`, never logs `S`, and every `/i/` response sends
+  `Referrer-Policy: no-referrer`.
 - **App contract (slices 3 and 4).** The app asks for the code before it creates any herdr grant,
   sends it with the approval, and when the approval fails (wrong code, denied, expired) revokes
   the grants it just created. It lists ended connections, revokes their grants and then deletes

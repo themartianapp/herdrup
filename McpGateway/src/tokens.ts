@@ -32,3 +32,13 @@ export interface CodeToken {
   jti: string;
   exp: number;
 }
+
+/** A one-time code of an invite: the invite, its owner's account, the authorization that
+ *  claimed it, and the code's own id. Sealed as its own type, so it never opens as a CodeToken. */
+export interface InviteCodeToken {
+  inv: string;
+  acct: string;
+  aid: string;
+  jti: string;
+  exp: number;
+}

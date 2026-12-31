@@ -126,9 +126,9 @@ export class McpRequest extends DurableObject<Env> {
     return record.status === "code_issued" ? "approved" : record.status;
   }
 
-  /** Approves when `code` is the human code the authorize page shows, which proves the owner
-   *  sees the page that will receive the connection. Each wrong code counts; the last allowed
-   *  one denies the request, and the browser gets access_denied. */
+  /** Approves when `code` is the human code the authorize page shows. That proves only that the
+   *  owner got it from someone who has the page open, not that the owner sees it. Each wrong code
+   *  counts; the last allowed one denies the request, and the browser gets access_denied. */
   approve(account: string, label: string, machines: ApprovedMachine[], code: string, now: number): ApproveOutcome {
     const record = this.#load(now);
     if (record === null || record.status !== "pending") return { outcome: "not_pending" };
