@@ -283,9 +283,11 @@ public struct AccountLocalSync {
             }
         }
 
-        func survivingEdits(in local: Snapshot, state: SyncState) -> Set<SyncKey> {
-            guard !machines.isEmpty || !prompts.isEmpty || state.editedAfterRemoval != nil else { return [] }
-            var keys = Set<SyncKey>()
+        func survivingEdits(in local: Snapshot, state: SyncState, creates: [(SyncKey, SyncBody)]) -> Set<SyncKey> {
+            guard !machines.isEmpty || !prompts.isEmpty || state.editedAfterRemoval != nil || !creates.isEmpty else { return [] }
+            // A create over a tombstone is also a restore. Remember it before clearing
+            // refused copies so an unanswered push can still retry after pruning.
+            var keys = Set(creates.lazy.map(\.0))
             for host in local.machines {
                 let key = SyncKey(.hosts, AccountLocalSync.id(host.id))
                 if machines.contains(host.id) || state.editedAfterRemoval?.contains(key) == true { keys.insert(key) }
@@ -350,10 +352,11 @@ public struct AccountLocalSync {
             }
         }
         applying(true)
+        var creates: [(SyncKey, SyncBody)] = []
         var changes = mergeMachines(hostMirror, known: knownHosts, refused: afterState.refusedMachines,
-                                    dirty: edits.machines, into: &summary)
-        let creates = mergePrompts(promptMirror, known: knownPrompts, refused: afterState.refusedPrompts,
-                                   dirty: edits.prompts, into: &summary)
+                                    dirty: edits.machines, creates: &creates, into: &summary)
+        mergePrompts(promptMirror, known: knownPrompts, refused: afterState.refusedPrompts,
+                     dirty: edits.prompts, creates: &creates, into: &summary)
         changes += mergeSettings(
             settingMirror,
             agreed: result.agreed,
@@ -369,7 +372,7 @@ public struct AccountLocalSync {
         applying(false)
         local = snapshot()
 
-        let surviving = edits.survivingEdits(in: local, state: afterState)
+        let surviving = edits.survivingEdits(in: local, state: afterState, creates: creates)
         try await engine.recordMerge(refused: afterState.refusedPrompts, refusedMachines: afterState.refusedMachines,
                                      editedAfterRemoval: surviving, conflicts: summary.conflicts)
         for (key, body) in creates {
@@ -377,11 +380,7 @@ public struct AccountLocalSync {
             else { edits.refuse(key) }
         }
         for (key, body) in changes {
-            // A refused restore cleared the deletion marker. A later edit must still
-            // compete with any recreation since this pull, even after pruning (rev 0).
-            let retryingMachine = key.collection == .hosts && afterState.refusedMachines?[key.id] != nil
-            let base = surviving.contains(key) || retryingMachine ? await engine.serverRev(key) : nil
-            if try await stage(key, body, baseRev: base, into: &summary) { staged = true }
+            if try await stage(key, body, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
 
@@ -466,7 +465,8 @@ public struct AccountLocalSync {
 
     /// Writes the account's machines into the store; returns the changes to push.
     private func mergeMachines(_ mirror: [SyncItem], known: Set<String>, refused: [String: SyncHost]?,
-                               dirty: Set<UUID>, into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
+                               dirty: Set<UUID>, creates: inout [(SyncKey, SyncBody)],
+                               into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
         let dirtyIDs = Set(dirty.map(Self.id))
         let mirror = mirror.filter { !dirtyIDs.contains($0.key.id) }
         let byID = Dictionary(mirror.map { ($0.key.id, $0) }) { first, _ in first }
@@ -530,7 +530,7 @@ public struct AccountLocalSync {
         }
         for index in plan.push {
             let local = machines[index].1
-            changes.append((SyncKey(.hosts, local.id), .host(local.body)))
+            creates.append((SyncKey(.hosts, local.id), .host(local.body)))
             summary.machinesPushed += 1
         }
         return changes
@@ -584,7 +584,8 @@ public struct AccountLocalSync {
     }
 
     private func mergePrompts(_ mirror: [SyncItem], known: Set<String>, refused: [String: SyncPrompt]?,
-                              dirty: Set<UUID>, into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
+                              dirty: Set<UUID>, creates: inout [(SyncKey, SyncBody)],
+                              into summary: inout AccountSyncSummary) {
         let dirtyIDs = Set(dirty.map(Self.id))
         var remote: [String: SyncPrompt] = [:]
         for item in mirror where !dirtyIDs.contains(item.key.id) {
@@ -615,9 +616,9 @@ public struct AccountLocalSync {
         }
         if next != store.prompts { store.setPrompts(next) }
         summary.promptsChanged += changed
-        return toPush.map { prompt in
+        for prompt in toPush {
             let order = Double(next.firstIndex(of: prompt) ?? next.count)
-            return (SyncKey(.prompts, Self.id(prompt.id)), .prompt(Self.syncBody(prompt, order: order)))
+            creates.append((SyncKey(.prompts, Self.id(prompt.id)), .prompt(Self.syncBody(prompt, order: order))))
         }
     }
 
