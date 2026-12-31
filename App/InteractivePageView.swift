@@ -567,7 +567,7 @@ struct InteractivePageWebView: UIViewRepresentable {
     var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
     /// Set where the page may outlive this view (`InteractivePageKeeper`).
-    var keepKey: String? = nil
+    var keepKey: InteractivePageKeeper.Key? = nil
     var onStateChange: ((InteractivePageState) -> Void)? = nil
     var onContentHeightChange: ((CGFloat) -> Void)? = nil
     /// The kept page's file is another one now.
@@ -679,7 +679,7 @@ struct InteractivePageWebView: UIViewRepresentable {
         var onStateChange: ((InteractivePageState) -> Void)?
         var onContentHeightChange: ((CGFloat) -> Void)?
 
-        var keepKey: String?
+        var keepKey: InteractivePageKeeper.Key?
         /// The page to show again, between `InteractivePageKeeper.take` and `makeUIView`.
         var keptWebView: WKWebView?
         private var isLoaded = false
@@ -730,11 +730,11 @@ struct InteractivePageWebView: UIViewRepresentable {
             onStateChange?(.failedClosed(message))
         }
 
-        /// The view goes, the page stays as it is and reads nothing until `resume`.
+        /// The view goes, the page stays as it is and starts no read until `resume`. One already
+        /// started ends as usual: the page would wait for its answer for ever.
         func suspend() {
             heartbeatTask?.cancel()
             heartbeatTask = nil
-            schemeHandler.cancelAll()
             schemeHandler.loader = .closed
             onStateChange = nil
             onContentHeightChange = nil
@@ -966,7 +966,7 @@ struct InteractivePageView: View {
     var agentWorkingDirectory: String? = nil
     var sandboxConfig: InteractivePageSandboxConfig = .production
     var reloadTrigger: Int = 0
-    var keepKey: String? = nil
+    var keepKey: InteractivePageKeeper.Key? = nil
     var onSave: (() -> Void)? = nil
 
     /// The page on screen, so that Reload and Stop end it for good.
@@ -1154,13 +1154,19 @@ struct InteractivePageView: View {
         .accessibilityIdentifier("interactive-page-source")
     }
 
-    private func stop() {
+    /// Ends the running page for good, also one set aside while the source is shown.
+    private func endPage() {
         shown.coordinator?.keepKey = nil
+        if let keepKey { InteractivePageKeeper.shared.end(keepKey) }
+    }
+
+    private func stop() {
+        endPage()
         stopped = true
     }
 
     private func reload() {
-        shown.coordinator?.keepKey = nil
+        endPage()
         stopped = false
         showSource = false
         sourceText = nil

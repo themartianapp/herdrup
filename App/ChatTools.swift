@@ -37,9 +37,9 @@ extension ChatTool {
         didSet { InteractivePageKeeper.shared.prune() }
     }
 
-    /// Whether a remembered panel has the page (`InteractivePageKeeper.key`) open in a tab.
-    static func hasPage(_ key: String) -> Bool {
-        store.fileTabs.contains { InteractivePageKeeper.key(for: $0) == key }
+    /// Whether the remembered panel of the page's agent has it open in a tab.
+    static func hasPage(_ key: InteractivePageKeeper.Key) -> Bool {
+        store.hasFileTab(key.path, for: key.agent)
     }
 
     private static func loadInitial() -> SidePanelMemoryStore {
@@ -1025,6 +1025,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     controls: $tools.viewerControls,
                     preloadedData: fixtureData,
                     agentWorkingDirectory: agent?.workingDirectory,
+                    keptFor: ChatToolsAgentKey(machine: hostID, paneID: paneID),
                     reloadTrigger: tools.panel.openGeneration(for: file.id),
                     saveTrigger: saveTrigger,
                     shareTrigger: shareTrigger

@@ -55,12 +55,19 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
 
     /// The keys in `expanded` that hold this timeline's fold open; none once the reader closed it.
     public func openFoldKeys(in expanded: Set<String>) -> [String] {
-        guard !expanded.isEmpty, !wasClosed(in: expanded) else { return [] }
+        guard isFoldOpen(in: expanded) else { return [] }
         return reports.map { Self.foldKey($0.id) }.filter(expanded.contains)
     }
 
-    private func wasClosed(in expanded: Set<String>) -> Bool {
-        reports.contains { expanded.contains(Self.closedKey($0.id)) }
+    /// What the reader last did with the fold, nil when never touched. The latest marked report tells:
+    /// a press marks every loaded one, and those not loaded then are always earlier ones.
+    private func lastChoice(in expanded: Set<String>) -> Bool? {
+        guard !expanded.isEmpty else { return nil }
+        for report in reports.reversed() {
+            if expanded.contains(Self.foldKey(report.id)) { return true }
+            if expanded.contains(Self.closedKey(report.id)) { return false }
+        }
+        return nil
     }
 
     /// Every entry id absorbed by this timeline (all reports plus its end note if any).
@@ -72,23 +79,18 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
 
     /// True when the folded middle reports of this timeline are expanded in `expanded`.
     public func isFoldOpen(in expanded: Set<String>) -> Bool {
-        !openFoldKeys(in: expanded).isEmpty
+        lastChoice(in: expanded) == true
     }
 
     /// Sets whether the folded middle reports of this timeline are expanded in `expanded`.
     public func setFoldOpen(_ open: Bool, in expanded: inout Set<String>) {
-        if open {
-            // By every report: an older page can bring earlier ones, a reload can drop the first.
-            for report in reports {
-                expanded.insert(Self.foldKey(report.id))
-                expanded.remove(Self.closedKey(report.id))
-            }
-        } else {
-            // Its mark beats the open keys of reports that are not loaded now.
-            for report in reports {
-                expanded.remove(Self.foldKey(report.id))
-                expanded.insert(Self.closedKey(report.id))
-            }
+        // By every report: an older page can bring earlier ones, a reload can drop the first.
+        for report in reports {
+            let (now, before) = open
+                ? (Self.foldKey(report.id), Self.closedKey(report.id))
+                : (Self.closedKey(report.id), Self.foldKey(report.id))
+            expanded.insert(now)
+            expanded.remove(before)
         }
     }
 
@@ -97,10 +99,8 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
     /// reload keeps only those. Keys of reports not loaded now stay: not loaded is not closed.
     public static func syncFoldKeys(of jobs: [JobTimelineRow], in expanded: inout Set<String>) {
         for job in jobs {
-            if job.isFoldOpen(in: expanded) {
-                job.setFoldOpen(true, in: &expanded)
-            } else if job.wasClosed(in: expanded) {
-                job.setFoldOpen(false, in: &expanded)
+            if let open = job.lastChoice(in: expanded) {
+                job.setFoldOpen(open, in: &expanded)
             }
         }
     }
