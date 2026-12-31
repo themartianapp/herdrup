@@ -972,6 +972,7 @@ struct InteractivePageView: View {
     /// The page on screen, so that Reload and Stop end it for good.
     @MainActor private final class Shown { weak var coordinator: InteractivePageWebView.Coordinator? }
     @State private var shown = Shown()
+    @Environment(\.commentPage) private var commentPage
     @State private var reloadNonce = UUID()
     @State private var token = InteractivePageToken.generate()
     @State private var state: InteractivePageState = .loading
@@ -1067,7 +1068,10 @@ struct InteractivePageView: View {
                     state = newState
                 },
                 onOutdated: reload,
-                onWebViewCreated: { _, coordinator in shown.coordinator = coordinator }
+                onWebViewCreated: { web, coordinator in
+                    shown.coordinator = coordinator
+                    commentPage?.webView = web
+                }
             )
             .id(reloadNonce)
             .accessibilityIdentifier("interactive-page-webview")

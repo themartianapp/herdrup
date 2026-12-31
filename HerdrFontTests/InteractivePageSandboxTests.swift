@@ -495,6 +495,49 @@ final class InteractivePageSandboxTests: XCTestCase {
         XCTAssertEqual(tcpSink.hits, [])
     }
 
+    /// A comment on an agent's page names the element under the finger, in the shipping sandbox (herdrup#1555).
+    func testCommentLocatorNamesTheTappedElementOfAnAgentPage() async throws {
+        let staged = try stageFixtures(httpSinkPort: 9, udpSinkPort: 9)
+        defer { staged.cleanup() }
+        let page = try mountPage(
+            entryFile: "sample-calculator.html",
+            pageDir: staged.pageDir,
+            sandboxConfig: .production
+        )
+        defer { page.teardown() }
+        let ready = await waitUntilAsync(timeout: 8) { page.states.contains(.ready) }
+        XCTAssertTrue(ready, "sample calculator must finish loading (states: \(page.states))")
+
+        let web = try XCTUnwrap(page.webView)
+        let center = try await web.evaluateJavaScript(
+            """
+            (function () {
+              var r = document.querySelector('[data-key="7"]').getBoundingClientRect();
+              return [r.left + r.width / 2, r.top + r.height / 2];
+            })()
+            """,
+            in: nil,
+            contentWorld: .defaultClient
+        )
+        let xy = try XCTUnwrap(center as? [NSNumber])
+        let tap = CommentPickNonce.Point(x: xy[0].doubleValue, y: xy[1].doubleValue)
+        var tracker = CommentPickNonce()
+        let nonce = tracker.issue(at: tap)
+        let answer = await web.commentLocator(at: CGPoint(x: tap.x, y: tap.y), nonce: nonce)
+        let picked = try XCTUnwrap(CommentPickPayload.accept(
+            rawJSON: try XCTUnwrap(answer), commentModeActive: true, nonceTracker: &tracker
+        ))
+        XCTAssertEqual(picked.payload.label, "7")
+        XCTAssertEqual(picked.payload.role, "button")
+        XCTAssertFalse((picked.payload.selector ?? "").isEmpty)
+        XCTAssertNotNil(CommentPickPayload.validatedHighlightRect(
+            elementRect: picked.payload.elementRect,
+            tapPoint: tap,
+            viewportWidth: Double(web.bounds.width),
+            viewportHeight: Double(web.bounds.height)
+        ))
+    }
+
     // MARK: - 9. Scheme Handler Concurrency & Pre-Flight Byte Budget Cap (Finding 8)
 
     private func waitUntilAsync(timeout: TimeInterval = 2, _ condition: () -> Bool) async -> Bool {
