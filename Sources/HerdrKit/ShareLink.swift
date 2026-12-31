@@ -191,7 +191,8 @@ public struct SharedLink: Identifiable, Equatable, Sendable {
     /// Made on this device. Otherwise only its name says whose it is.
     public let known: Bool
     public let clientName: String
-    public let agents: [String]
+    /// As shared; the owner can change them later (`ShareLinks.agentNames`).
+    public var agents: [String]
     public let machines: [McpConnectionMachine]
     public let guestInviteID: String?
     public let createdMs: Int64
@@ -601,6 +602,11 @@ public struct Sharer: Identifiable, Sendable {
     public var hasAccess: Bool { !chats.isEmpty || !apps.isEmpty }
     /// AI apps that only have the person's name: maybe the owner's own.
     public var untiedApps: [SharedLink] { apps.filter { !$0.known } }
+
+    /// Fills in what is known of the AI apps now, such as their agents.
+    public mutating func updateApps(_ update: (SharedLink) -> SharedLink) {
+        apps = apps.map(update)
+    }
 
     public var lastUsedMs: UInt64? {
         (chats.compactMap(\.person.lastSeenMs) + apps.filter { $0.lastUsedMs > 0 }.map { UInt64($0.lastUsedMs) }).max()

@@ -30,9 +30,32 @@ final class McpConnectRouter: ObservableObject {
     private var busyPendingID: UUID?
     private var queuedPending: PendingMcpConnect?
 
+    /// Share links on this device's account and saved machines.
+    private lazy var liveShares = ShareLinks(
+        coordinator: coordinator, session: HerdrUpAccount.shared.session,
+        store: (try? FileShareRecordStore.standard()) ?? InMemoryShareRecordStore(),
+        machines: { await McpConnectMachines.current() })
+
     #if DEBUG
     var mockAPI: McpConnectMockAPI?
+    private var mockShares: ShareLinkMock?
     #endif
+
+    /// Makes, lists and ends share links.
+    var shares: any ShareBackend {
+        #if DEBUG
+        if let mockShares { return mockShares }
+        #endif
+        return liveShares
+    }
+
+    /// Whether a new share link may work in AI apps: the rest is known only once it is made.
+    var sharesWithAIApps: Bool {
+        #if DEBUG
+        if let mockShares { return mockShares.offered }
+        #endif
+        return HerdrUpAccount.shared.signedIn
+    }
 
     var isPresentingSheet: Bool { pending != nil }
 
@@ -41,6 +64,7 @@ final class McpConnectRouter: ObservableObject {
         if ScreenshotMock.mode != nil {
             let mock = McpConnectMockAPI.fromEnvironment()
             self.mockAPI = mock
+            self.mockShares = ShareLinkMock.fromEnvironment()
         }
         #endif
         self.coordinator = McpConnectCoordinator()
@@ -143,6 +167,7 @@ final class McpConnectRouter: ObservableObject {
         queuedPending = nil
         connectionsVersion = 0
         mockAPI = ScreenshotMock.mode != nil ? McpConnectMockAPI.fromEnvironment() : nil
+        mockShares = ScreenshotMock.mode != nil ? ShareLinkMock.fromEnvironment() : nil
         Task { await coordinator.clearCache() }
     }
     #endif
@@ -153,6 +178,15 @@ final class McpConnectRouter: ObservableObject {
 /// fail-closed revoke/edit can name them instead of silently dropping them.
 @MainActor
 enum McpConnectMachines {
+    /// The saved machine the app is connected to (`connectionMachineKey`), as `current` names
+    /// it; nil when it is not saved.
+    static func savedID(connectionKey: String) -> String? {
+        let store = SavedHostsStore.shared
+        return store.hosts.first { saved in
+            guard case .ready(let credentials) = store.connection(for: saved) else { return false }
+            return SessionChoice.machineKey(credentials) == connectionKey
+        }?.id.uuidString
+    }
     static func current() -> [McpConnectMachine] {
         let store = SavedHostsStore.shared
         return store.hosts.map { saved in

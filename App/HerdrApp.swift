@@ -403,6 +403,7 @@ struct RootView: View {
             .id(session)
             .environment(\.guestMachineLabel, Self.hostLabel(for: credentials))
             .environment(\.connectionMachineKey, SessionChoice.machineKey(credentials))
+            .environment(\.connectionNamedSession, (credentials.session ?? "default") != "default")
             // A device token can arrive AFTER connect (the APNs callback is async + independent of
             // SSH); register it whenever it lands while connected.
             .onChange(of: push.deviceToken) { _, _ in registerPush() }
@@ -2547,7 +2548,8 @@ struct TerminalHomeView: View {
     @State private var moveCandidate: AgentRow?
     private struct ShareFolderTarget: Identifiable {
         let folder: AgentFolder
-        let visibleMembers: [String]
+        /// Who a guest would see in it now.
+        let agents: [AgentInfo]
         var id: String { folder.id }
     }
     private enum FolderNaming: Equatable {
@@ -4414,7 +4416,7 @@ struct TerminalHomeView: View {
             }
             .coversChat(groups.error != nil)
             .sheet(item: $shareFolderCandidate) { target in
-                GuestShareSheet(client: client, folder: target.folder, visibleMembers: target.visibleMembers)
+                GuestShareSheet(client: client, folder: target.folder, agents: target.agents)
                     .presentationDetents([.fraction(0.8), .large])
                     .presentationDragIndicator(.visible)
                     .presentationBackground(Palette.ground)
@@ -5734,7 +5736,7 @@ struct TerminalHomeView: View {
                 if guestFolderShareSupported {
                     StableMenuItem("Share folder…", systemImage: "person.badge.plus") {
                         shareFolderCandidate = ShareFolderTarget(
-                            folder: folder, visibleMembers: folder.guestVisibleMembers(in: summary.members))
+                            folder: folder, agents: folder.guestVisibleAgents(in: summary.members))
                     }
                 }
                 StableMenuItem("Rename", systemImage: "pencil") {
@@ -10516,7 +10518,7 @@ enum SettingsSection: Hashable, CaseIterable {
         case .machines:      return "Machines"
         case .accounts:      return "Accounts"
         case .notifications: return "Notifications"
-        case .sharedAccess:  return "Shared access"
+        case .sharedAccess:  return "Shared"
         case .textSize:      return "Text size"
         case .voice:         return "Voice"
         case .typingLatency: return "Typing latency"
@@ -10745,7 +10747,7 @@ struct SettingsView: View {
     @State private var savedMachines: [SavedMachineStatus]?
     @State private var machineRead = 0
     /// Why the last `machine.status` failed, if it did: a machine may be missing from
-    /// `savedMachines`, so Shared access and Federation say so.
+    /// `savedMachines`, so Shared and Federation say so.
     @State private var savedMachinesFailure: GuestAccessModel.Failure?
     @State private var pendingFederate: SavedMachineStatus?
     @State private var federationBusyID: String?
@@ -10776,7 +10778,7 @@ struct SettingsView: View {
     /// `try?`, so a daemon too old to know the method (or a transient failure) simply leaves it nil —
     /// the version line then doesn't render, the same degrade the notify + accounts rows use.
     @State private var stagedUpdate: StagedUpdate?
-    /// Settings → Shared access: guests, pending invites and the activity log, across machines.
+    /// Settings → Shared: who has what, links nobody opened and the activity log, across machines.
     @StateObject private var guestAccess = GuestAccessModel()
     @Environment(\.guestMachineLabel) private var guestMachineLabel
     #if DEBUG
@@ -10868,7 +10870,7 @@ struct SettingsView: View {
         // Fetch the daemon version. `try?` so an older daemon without `server.staged_update`
         // leaves it nil (the version line is simply absent).
         .task { stagedUpdate = try? await ownerClient?.stagedUpdate() }
-        // The Shared access row's summary; `try?`-style degrade lives in the model.
+        // The Shared row's summary; `try?`-style degrade lives in the model.
         .task { await loadGuestAccess() }
         // "How to set up accounts" — a step-by-step guide for adding another
         // subscription on the box (accounts live there, not in the app).
@@ -11012,7 +11014,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Maps a page to its body. Accounts, Notifications and Shared access reuse their
+    /// Maps a page to its body. Accounts, Notifications and Shared reuse their
     /// section views verbatim.
     @ViewBuilder
     private func detailScreen(_ section: SettingsSection, showBack: Bool) -> some View {
@@ -11204,7 +11206,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Shared access pushes a person's page. On iPhone it already sits in Settings' stack; the
+    /// Shared pushes a person's page. On iPhone it already sits in Settings' stack; the
     /// iPad detail column has none (the split is the nav), so the page brings its own there.
     @ViewBuilder
     private func sharedAccessDetail(showBack: Bool) -> some View {
@@ -11216,7 +11218,7 @@ struct SettingsView: View {
     }
 
     private func sharedAccessPage(showBack: Bool) -> some View {
-        detailScaffold(title: "Shared access", subtitle: guestAccess.summary, showBack: showBack) {
+        detailScaffold(title: "Shared", subtitle: guestAccess.summary, showBack: showBack) {
             if case .owner(let client) = mode {
                 GuestAccessSection(client: client, model: guestAccess) { await loadGuestAccess() }
             }
@@ -11415,7 +11417,7 @@ struct SettingsView: View {
     }
 
     /// The guest variant's Your own machine: one row back to the machine list, where this
-    /// phone pairs its computer or adds an SSH host. Accounts, Shared access and
+    /// phone pairs its computer or adds an SSH host. Accounts, Shared and
     /// Notifications need a machine of your own, so a guest has none of them.
     @ViewBuilder
     private func ownMachineGroup(_ guest: GuestSettingsShare) -> some View {
@@ -11501,7 +11503,7 @@ struct SettingsView: View {
 
     // MARK: Root groups (proposal B)
 
-    /// Your herd: Accounts, Shared access and Notifications with their live values. The
+    /// Your herd: Accounts, Shared and Notifications with their live values. The
     /// machine card is the fourth (Machines).
     private var herdGroup: some View {
         rootGroup("YOUR HERD") {
@@ -11516,15 +11518,9 @@ struct SettingsView: View {
         }
     }
 
-    /// "1 person" / "2 invites" for the Shared access row; the page header keeps the full
-    /// "N people · N agents · N invites" summary.
-    private var sharedAccessValue: String {
-        let people = guestAccess.people.count
-        if people > 0 { return "\(people) \(people == 1 ? "person" : "people")" }
-        let invites = guestAccess.invites.count
-        if invites > 0 { return "\(invites) invite\(invites == 1 ? "" : "s")" }
-        return guestAccess.summary
-    }
+    /// "1 person" / "2 unopened links" for the Shared row; the page header keeps the full
+    /// "N people · N agents · N unopened links" summary.
+    private var sharedAccessValue: String { guestAccess.summaryParts.first ?? guestAccess.summary }
 
     /// Preferences: Text size opens its page; instant typing and omp chat are inline menu
     /// pickers and script in previews an inline switch, each with its footer as the subtitle.
@@ -13330,7 +13326,7 @@ enum ScreenshotMock {
     case guestAccept, guest, guestPane, guestPaused, guestBlocked, guestOldHost
     // A guest's machine with several shared agents, one of them unavailable.
     case guestMachine
-    // Guest access, owner side: the pane with its share sheet, and Settings → Shared access
+    // Guest access, owner side: the pane with its share sheet, and Settings → Shared
     // (alone, and inside the home shell with its sidebar).
     case share, sharedAccess, sharedAccessHome
     // The home list's live status stream: an events_v2 daemon, and an older one.

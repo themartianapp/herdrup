@@ -1,16 +1,16 @@
 import HerdrKit
 import SwiftUI
 
-// Settings → Shared access → a person (design 4B, owner pick 2026-11-16; frames o2 and o3 of
-// the account-shares mockup): the agents they hold on one machine, the devices that may use
-// them, and removing either or the whole person.
+// Settings → Shared → a person (design 4B, owner pick 2026-11-16; frames o2 and o3 of the
+// account-shares mockup): what they can use in the browser and in AI apps, on every machine,
+// their devices, and removing one of those or stopping everything.
 
-/// The value a PEOPLE row pushes: `GuestAccessModel.Person.id`.
+/// The value a PEOPLE row pushes: the person's name, `Sharer.id`.
 struct GuestPersonRoute: Hashable {
-    let id: String
+    let name: String
 }
 
-/// A person's initial on the neutral tile the Shared access rows use.
+/// A person's initial on the neutral tile the Shared rows use.
 struct GuestInitialTile: View {
     let name: String
     let size: CGFloat
@@ -49,9 +49,19 @@ enum GuestPeopleText {
         "\(agentNames(person).joined(separator: ", ")) on \(machine.label)"
     }
 
-    /// "enyo and orgstudio", for sentences.
-    static func agentList(_ person: GuestPerson) -> String {
-        sentence(agentNames(person))
+    /// What a link nobody opened gives: "llm-opt on hetzner · Gram shared".
+    static func link(_ link: UnopenedLink) -> String {
+        guard let item = link.invite else { return link.app?.detail ?? "" }
+        var target = item.invite.grant?.agentName ?? "An agent"
+        if let grant = item.invite.grant, grant.isFolder {
+            target = "Folder \(grant.displayTitle)"
+            if grant.folderDeleted {
+                target += " · Folder deleted"
+            } else if let members = grant.folderMembers {
+                target += members.isEmpty ? " · Empty folder" : " · \(count(members.count, "agent"))"
+            }
+        }
+        return "\(target) on \(item.machine.label)" + (item.invite.shareGram ? " · Gram shared" : "")
     }
 
     /// "HerdrUp account · iPhone, MacBook" or, for a plain share, "Only this device · iPhone".
@@ -70,43 +80,50 @@ enum GuestPeopleText {
     static func count(_ n: Int, _ noun: String) -> String {
         "\(n) \(noun)\(n == 1 ? "" : "s")"
     }
-
-    /// "a", "a and b", "a, b and c".
-    static func sentence(_ items: [String]) -> String {
-        guard items.count > 1 else { return items.first ?? "" }
-        return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
-    }
 }
 
 /// One person's page. It reads the person live from the model, so a removal shows as soon as
-/// the reload lands, and it closes itself once their machine lists without them. A failed
-/// reload keeps them (marked stale by the model), so the page and the action's error stay.
+/// the reload lands, and it closes itself once they have no access left. A failed reload keeps
+/// them (marked stale by the model), so the page and the action's error stay.
 struct GuestPersonPage: View {
     let client: HerdrClient
     @ObservedObject var model: GuestAccessModel
-    let personID: String
+    let name: String
     let reload: () async -> Void
 
-    private enum Confirmation: Equatable {
-        case person
-        case grant(GuestRecord)
+    private enum Confirmation {
+        case grant(GuestRecord, SharedChat)
+        case app(SharedLink)
+    }
+
+    /// One device of one machine's chats: herdr keeps the devices per machine.
+    private struct Device {
+        let info: GuestDeviceInfo
+        let chat: SharedChat
     }
 
     @Environment(\.dismiss) private var dismiss
     /// The person as last loaded, so the page keeps its content while it closes after a
     /// removal instead of going blank under the pop.
-    @State private var shown: GuestAccessModel.Person?
+    @State private var shown: Sharer?
+    /// The agents each AI app can use now, by its id: the owner can change them under AI apps.
+    @State private var appAgents: [String: [String]] = [:]
+    /// What the Stop sheet lists, held apart so that a reload doesn't change it meanwhile.
+    @State private var stopping: Sharer?
     @State private var confirming: Confirmation?
     /// The device the person's menu asked to remove, confirmed before it goes.
-    @State private var deviceCandidate: GuestDeviceInfo?
+    @State private var deviceCandidate: Device?
     @State private var working = false
     @State private var actionError: String?
 
-    private var current: GuestAccessModel.Person? { model.person(id: personID) ?? shown }
+    /// The person as last loaded.
+    private var current: Sharer? { model.sharer(name: name) ?? shown }
 
-    private var confirmTitle: String {
-        guard let item = current, let confirming else { return "" }
-        return title(confirming, item: item)
+    private func withLiveAgents(_ app: SharedLink) -> SharedLink {
+        guard let names = appAgents[app.id], !names.isEmpty else { return app }
+        var app = app
+        app.agents = names
+        return app
     }
 
     var body: some View {
@@ -114,7 +131,7 @@ struct GuestPersonPage: View {
         ZStack {
             Palette.ground.ignoresSafeArea()
             VStack(spacing: 0) {
-                SectionTopBar(title: item?.person.name ?? "", leading: {
+                SectionTopBar(title: name, leading: {
                     SectionBackSlot(.leading) { backButton }
                 }) {
                     SectionBackSlot(.trailing) { backButton }
@@ -125,41 +142,60 @@ struct GuestPersonPage: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .alert(confirmTitle,
+        .alert(confirming.map { "\(action($0))?" } ?? "",
                isPresented: $confirming.isPresent(), presenting: confirming) { confirm in
-            if let item {
-                Button(action(confirm, item: item), role: .destructive) {
-                    Task { await perform(confirm, item: item) }
-                }
-                .accessibilityIdentifier("guest-confirm-remove")
+            Button(action(confirm), role: .destructive) {
+                Task { await perform(confirm) }
             }
+            .accessibilityIdentifier("guest-confirm-remove")
             Button("Cancel", role: .cancel) {}
         } message: { confirm in
-            if let item { Text(message(confirm, item: item)) }
+            Text(message(confirm))
         }
-        .confirmationDialog("Remove \(deviceCandidate.map(GuestPeopleText.deviceName) ?? "device")?",
+        .confirmationDialog("Remove \(deviceCandidate.map { GuestPeopleText.deviceName($0.info) } ?? "device")?",
                             isPresented: $deviceCandidate.isPresent(), titleVisibility: .visible,
                             presenting: deviceCandidate) { device in
-            if let item {
-                Button("Remove device", role: .destructive) {
-                    Task { await removeDevice(device, item: item) }
-                }
-                .accessibilityIdentifier("guest-confirm-remove-device")
+            Button("Remove device", role: .destructive) {
+                Task { await removeDevice(device) }
             }
+            .accessibilityIdentifier("guest-confirm-remove-device")
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("It can no longer open the agents shared with \(item?.person.name ?? "this person").")
+            Text("It can no longer open the agents shared with \(name).")
         }
-        .alert("Shared access", isPresented: $actionError.isPresent()) {
+        .alert("Shared", isPresented: $actionError.isPresent()) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(actionError ?? "")
         }
-        .task(id: model.person(id: personID)?.person) {
-            if let live = model.person(id: personID) {
-                shown = live
-            } else if model.loaded, shown != nil {
-                dismiss()
+        // Reloads once the sheet is gone: the page may close with what it shows, and a page
+        // that closes under its own sheet takes the sheet's errors with it.
+        .sheet(item: $stopping, onDismiss: {
+            Task {
+                await reload()
+                working = false
+            }
+        }) { person in
+            GuestStopSheet(client: client, model: model, person: person)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Palette.ground)
+                .presentationCornerRadius(30)
+        }
+        .task {
+            // The list's own load ends with the list, which this page covers on iPhone.
+            if !model.linksLoaded { await reload() }
+        }
+        .task(id: model.revision) {
+            guard let live = model.sharer(name: name), live.hasAccess else {
+                if model.loaded, model.linksLoaded, shown != nil, stopping == nil { dismiss() }
+                return
+            }
+            shown = live
+            for app in live.apps {
+                if let names = await McpConnectRouter.shared.shares.agentNames(of: app), !Task.isCancelled {
+                    appAgents[app.id] = names
+                }
             }
         }
     }
@@ -168,43 +204,32 @@ struct GuestPersonPage: View {
         SectionBarButton(icon: "chevron.left", label: "Back", identifier: "guest-person-back") { dismiss() }
     }
 
-    private func content(_ item: GuestAccessModel.Person) -> some View {
-        let person = item.person
-        return VStack(alignment: .leading, spacing: 0) {
-            header(item)
-            if item.stale {
-                Text(staleNote(item))
-                    .font(Typography.app(12.5)).foregroundStyle(Palette.waiting)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 18).padding(.top, 12)
+    private func content(_ person: Sharer) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header(person)
+            ForEach(person.chats.filter(\.stale)) { chat in
+                warning(staleNote(chat))
                     .accessibilityIdentifier("guest-person-stale")
             }
-            let hasFolders = person.grants.contains { $0.grant?.isFolder == true }
-            let hasAgents = person.grants.contains { $0.grant?.isFolder != true }
-            let sectionTitle = hasFolders && hasAgents ? "AGENTS & FOLDERS" : (hasFolders ? "FOLDERS" : "AGENTS")
-            GuestStyle.sectionLabel(sectionTitle, top: 22)
-            GuestStyle.card {
-                ForEach(Array(person.grants.enumerated()), id: \.element.guestID) { index, grant in
-                    if index > 0 { GuestStyle.divider }
-                    agentRow(grant, item: item)
-                }
+            if let error = model.linksError {
+                warning("Couldn't load who uses AI apps: \(error)")
             }
-            GuestStyle.sectionLabel("DEVICES")
-            GuestStyle.card {
-                ForEach(Array(person.devices.enumerated()), id: \.element.fingerprint) { index, device in
-                    if index > 0 { GuestStyle.divider }
-                    deviceRow(device, item: item)
-                }
+            if !person.chats.isEmpty { chatSection(person) }
+            if !person.apps.isEmpty { appSection(person) }
+            if !person.unopened.isEmpty { linkSection(person) }
+            if !person.chats.isEmpty { deviceSection(person) }
+            Button("Stop sharing") {
+                var person = person
+                person.updateApps(withLiveAgents)
+                // Until the reload after the sheet lands, the page shows what may be gone.
+                working = true
+                stopping = person
             }
-            if !person.accountBound {
-                footnote("Single device only; others need a new invite.")
-            }
-            Button("Remove \(person.name)") { confirming = .person }
-                .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
-                .disabled(working)
-                .padding(.horizontal, 16).padding(.top, 24)
-                .accessibilityIdentifier("guest-person-remove")
-            Text("Removes all of \(person.name)'s access on \(item.machine.label).")
+            .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
+            .disabled(working || !model.linksLoaded)
+            .padding(.horizontal, 16).padding(.top, 24)
+            .accessibilityIdentifier("guest-person-remove")
+            Text("Ends everything you share with \(person.name).")
                 .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                 .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 .padding(.horizontal, 24).padding(.top, 10)
@@ -212,23 +237,85 @@ struct GuestPersonPage: View {
         .padding(.bottom, 24)
     }
 
+    @ViewBuilder private func chatSection(_ person: Sharer) -> some View {
+        let grants = person.chats.flatMap { chat in chat.person.grants.map { (grant: $0, chat: chat) } }
+        GuestStyle.sectionLabel("CHAT", top: 22)
+        GuestStyle.card {
+            ForEach(Array(grants.enumerated()), id: \.offset) { index, item in
+                if index > 0 { GuestStyle.divider }
+                agentRow(item.grant, item: item.chat)
+            }
+        }
+    }
+
+    @ViewBuilder private func appSection(_ person: Sharer) -> some View {
+        GuestStyle.sectionLabel("AI APPS", top: 22)
+        GuestStyle.card {
+            ForEach(Array(person.apps.enumerated()), id: \.element.id) { index, app in
+                if index > 0 { GuestStyle.divider }
+                appRow(withLiveAgents(app))
+            }
+        }
+    }
+
+    @ViewBuilder private func linkSection(_ person: Sharer) -> some View {
+        GuestStyle.sectionLabel("LINKS", top: 22)
+        GuestStyle.card {
+            ForEach(Array(person.unopened.enumerated()), id: \.element.id) { index, link in
+                if index > 0 { GuestStyle.divider }
+                GuestLinkRow(link: link, title: nil, busy: working, enabled: model.linksLoaded) {
+                    Task { await stop(ShareEnding.of(link)) }
+                }
+                .padding(.horizontal, DesignTokens.Space.screenInset).padding(.vertical, 14)
+            }
+        }
+    }
+
+    @ViewBuilder private func deviceSection(_ person: Sharer) -> some View {
+        let devices = person.chats.flatMap { chat in chat.person.devices.map { Device(info: $0, chat: chat) } }
+        GuestStyle.sectionLabel("DEVICES")
+        GuestStyle.card {
+            if devices.isEmpty {
+                Text("No device can open these shares now.")
+                    .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 14)
+            }
+            ForEach(Array(devices.enumerated()), id: \.offset) { index, device in
+                if index > 0 { GuestStyle.divider }
+                deviceRow(device, namingMachine: person.chats.count > 1)
+            }
+        }
+        if person.chats.contains(where: { !$0.person.accountBound }) {
+            footnote("Single device only; others need a new link.")
+        }
+    }
+
+    private func warning(_ text: String) -> some View {
+        Text(text)
+            .font(Typography.app(12.5)).foregroundStyle(Palette.waiting)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 18).padding(.top, 12)
+    }
+
     /// The page stays on a failed reload, so it says the content may be out of date and why.
-    private func staleNote(_ item: GuestAccessModel.Person) -> String {
+    private func staleNote(_ item: SharedChat) -> String {
         let reason = model.failure(on: item.machine).map { ": \($0.message)" } ?? ""
         return "Couldn't reload \(item.machine.label)\(reason). This may be out of date."
     }
 
     // MARK: Header
 
-    private func header(_ item: GuestAccessModel.Person) -> some View {
-        let person = item.person
-        let state = GuestPresence(lastSeenMs: person.lastSeenMs)
+    private func header(_ person: Sharer) -> some View {
+        let state = GuestPresence(lastSeenMs: person.lastUsedMs)
         // Name a device only when its own last use is the person's latest, within herdr's
         // one-minute stamping: the share's own time says some device, not which.
-        let device = person.lastSeenDevice.flatMap { seen -> String? in
-            guard let own = seen.lastSeenMs, let latest = person.lastSeenMs, own + 60_000 >= latest else { return nil }
-            return seen.device
-        }
+        let device = person.chats.compactMap(\.person.lastSeenDevice)
+            .max { ($0.lastSeenMs ?? 0) < ($1.lastSeenMs ?? 0) }
+            .flatMap { seen -> String? in
+                guard let own = seen.lastSeenMs, let latest = person.lastUsedMs, own + 60_000 >= latest else { return nil }
+                return seen.device
+            }
         return VStack(spacing: 6) {
             GuestInitialTile(name: person.name, size: 72)
             Text(person.name).font(Typography.app(24, .bold)).foregroundStyle(Palette.text)
@@ -237,9 +324,8 @@ struct GuestPersonPage: View {
                 Circle().fill(state.color).frame(width: 8, height: 8)
                 Text(state.headline(on: device))
             }
-            Text(person.accountBound
-                 ? "HerdrUp account · " + GuestPeopleText.count(person.devices.count, "device")
-                 : GuestPeopleText.devices(person))
+            if let account = accountLine(person) { Text(account) }
+            if !person.apps.isEmpty { Text(person.ways) }
         }
         .font(Typography.app(14)).foregroundStyle(Palette.textDim)
         .multilineTextAlignment(.center)
@@ -249,9 +335,19 @@ struct GuestPersonPage: View {
         .accessibilityIdentifier("guest-person-header")
     }
 
+    /// "HerdrUp account · 3 devices", or the one device of a plain share.
+    private func accountLine(_ person: Sharer) -> String? {
+        guard let first = person.chats.first?.person else { return nil }
+        guard person.chats.contains(where: \.person.accountBound) else {
+            return person.chats.count == 1 ? GuestPeopleText.devices(first) : nil
+        }
+        let devices = Set(person.chats.flatMap(\.person.devices).map(\.fingerprint))
+        return "HerdrUp account · " + GuestPeopleText.count(devices.count, "device")
+    }
+
     // MARK: Agents
 
-    private func agentRow(_ grant: GuestRecord, item: GuestAccessModel.Person) -> some View {
+    private func agentRow(_ grant: GuestRecord, item: SharedChat) -> some View {
         let isFolder = grant.grant?.isFolder == true
         let title = grant.grant?.displayTitle ?? (isFolder ? "Folder" : "An agent")
         var detailParts: [String] = []
@@ -298,7 +394,7 @@ struct GuestPersonPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("guest-agent-\(title)")
-                Button("Remove") { confirming = .grant(grant) }
+                Button("Remove") { confirming = .grant(grant, item) }
                     .buttonStyle(.capsule(.secondary, .compact))
                     .disabled(working)
                     .accessibilityLabel("Remove \(isFolder ? "folder \(title)" : title)")
@@ -351,11 +447,46 @@ struct GuestPersonPage: View {
         if failed, let failure { actionError = failure }
     }
 
+    // MARK: AI apps
+
+    private func appRow(_ app: SharedLink) -> some View {
+        var lines = [app.detail]
+        lines.append(app.lastUsedMs > 0
+                     ? GuestPresence(lastSeenMs: UInt64(app.lastUsedMs)).text : "not used yet")
+        if !app.known { lines.append("May be your own app: it only has the name \(name).") }
+        return HStack(alignment: .center, spacing: DesignTokens.Space.stackLarge) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Palette.textDim)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).fill(Palette.surfaceRaised))
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.tile).stroke(Palette.hairline, lineWidth: 1))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                Text(app.appName).font(Typography.app(16, .semibold)).foregroundStyle(Palette.text)
+                ForEach(lines, id: \.self) { line in
+                    Text(line).font(Typography.app(13)).foregroundStyle(Palette.textDim)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("guest-app-\(app.clientName)")
+            Button("Remove") { confirming = .app(app) }
+                .buttonStyle(.capsule(.secondary, .compact))
+                .disabled(working)
+                .accessibilityLabel("Remove \(app.appName)")
+                .accessibilityIdentifier("guest-app-remove-\(app.clientName)")
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset).padding(.vertical, 14)
+    }
+
     // MARK: Devices
 
-    private func deviceRow(_ device: GuestDeviceInfo, item: GuestAccessModel.Person) -> some View {
+    private func deviceRow(_ item: Device, namingMachine: Bool) -> some View {
+        let device = item.info
         let name = GuestPeopleText.deviceName(device)
-        var status: [String] = []
+        var status: [String] = namingMachine ? ["on \(item.chat.machine.label)"] : []
         if let seen = device.lastSeenMs { status.append(GuestPresence(lastSeenMs: seen).deviceText) }
         if let added = device.addedMs { status.append("added \(GuestPresence.day(added))") }
         return HStack(alignment: .center, spacing: 12) {
@@ -380,10 +511,10 @@ struct GuestPersonPage: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("guest-device-\(name)")
             // A plain share is one device: removing it is removing the person, below.
-            if item.person.accountBound {
+            if item.chat.person.accountBound {
                 Menu {
                     Button(role: .destructive) {
-                        deviceCandidate = device
+                        deviceCandidate = item
                     } label: {
                         Label("Remove device", systemImage: "minus.circle")
                     }
@@ -412,7 +543,8 @@ struct GuestPersonPage: View {
 
     /// herdr keeps each share's devices separately, so a device goes from every share of the
     /// person that it may use.
-    private func removeDevice(_ device: GuestDeviceInfo, item: GuestAccessModel.Person) async {
+    private func removeDevice(_ candidate: Device) async {
+        let (device, item) = (candidate.info, candidate.chat)
         working = true
         for grant in item.person.grantsHolding(fingerprint: device.fingerprint) {
             do {
@@ -430,7 +562,7 @@ struct GuestPersonPage: View {
         working = false
     }
 
-    // MARK: Removing the person or one agent
+    // MARK: Removing one agent or AI app
 
     private func footnote(_ text: String) -> some View {
         Text(text)
@@ -439,14 +571,10 @@ struct GuestPersonPage: View {
             .padding(.horizontal, 18).padding(.top, 8)
     }
 
-    private func title(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {
-        "\(action(confirm, item: item))?"
-    }
-
-    private func action(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {
+    private func action(_ confirm: Confirmation) -> String {
         switch confirm {
-        case .person: return "Remove \(item.person.name)"
-        case .grant(let grant):
+        case .app(let app): return "Remove \(app.appName)"
+        case .grant(let grant, _):
             if let g = grant.grant, g.isFolder { return "Remove folder \(g.displayTitle)" }
             return "Remove \(grant.grant?.agentName ?? "this agent")"
         }
@@ -454,44 +582,39 @@ struct GuestPersonPage: View {
 
     /// Names what goes: the agents/folders, the machine, and every device that loses them. One
     /// share may reach fewer devices than the person has, so it names its own.
-    private func message(_ confirm: Confirmation, item: GuestAccessModel.Person) -> String {
-        let person = item.person
-        let reached: [GuestDeviceInfo]
+    private func message(_ confirm: Confirmation) -> String {
         switch confirm {
-        case .person: reached = person.devices
-        case .grant(let grant): reached = grant.usableDevices
-        }
-        let devices = reached.map(GuestPeopleText.deviceName)
-        let reach = devices.count > 1
-            ? "on all \(devices.count) devices (\(devices.joined(separator: ", ")))"
-            : "on their \(devices.first ?? "device")"
-        switch confirm {
-        case .person:
-            return "\(person.name) loses \(GuestPeopleText.agentList(person)) on \(item.machine.label) \(reach) right away, "
-                + "and open sessions close. To come back, \(person.name) needs a new invite."
-        case .grant(let grant):
-            return "\(person.name) loses \(GuestPeopleText.grantLabel(grant)) on \(item.machine.label) \(reach) "
+        case .app(let app):
+            return "\(name) can no longer use \(app.detail) from this AI app."
+        case .grant(let grant, let chat):
+            let devices = grant.usableDevices.map(GuestPeopleText.deviceName)
+            let reach = devices.count > 1
+                ? "on all \(devices.count) devices (\(devices.joined(separator: ", ")))"
+                : "on their \(devices.first ?? "device")"
+            return "\(name) loses \(GuestPeopleText.grantLabel(grant)) on \(chat.machine.label) \(reach) "
                 + "right away, and open sessions close."
         }
     }
 
-    private func perform(_ confirm: Confirmation, item: GuestAccessModel.Person) async {
+    private func perform(_ confirm: Confirmation) async {
         switch confirm {
-        case .person: await revoke(item.person.revokeTargets, on: item.machine)
-        case .grant(let grant): await revoke([.guest(grant.guestID)], on: item.machine)
+        case .app(let app): await stop([.of(app)])
+        case .grant(let grant, let chat):
+            working = true
+            do {
+                try await client.guestRevoke(.guest(grant.guestID), machine: chat.machine.alias)
+            } catch {
+                actionError = GuestAdminError.message(error)
+            }
+            await reload()
+            working = false
         }
     }
 
-    private func revoke(_ targets: [GuestRevokeTarget], on machine: GuestMachine) async {
+    private func stop(_ endings: [ShareEnding]) async {
         working = true
-        for target in targets {
-            do {
-                try await client.guestRevoke(target, machine: machine.alias)
-            } catch {
-                actionError = GuestAdminError.message(error)
-                break
-            }
-        }
+        let failures = await model.stop(endings, client: client)
+        if !failures.isEmpty { actionError = failures.joined(separator: "\n") }
         await reload()
         working = false
     }

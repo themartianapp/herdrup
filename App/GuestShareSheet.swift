@@ -4,11 +4,11 @@ import HerdrKit
 import SwiftUI
 import UIKit
 
-// The owner's side of guest access: the pane ••• "Share with someone" sheet, the invite it
+// The owner's side of guest access: the pane ••• "Share with someone" sheet, the link it
 // produces, and the "Shared with <name>" chip on the pane header.
 
 /// The owner's display name, sent with every invite as `owner_name` ("Shared by Jerry").
-/// Asked the first time the owner shares; editable in Settings → Shared access.
+/// Asked the first time the owner shares; editable in Settings → Shared.
 enum GuestOwnerName {
     static let storageKey = "guest.ownerName"
     static let maxLength = 64
@@ -95,35 +95,14 @@ enum GuestAdminError {
 // MARK: - Share sheet
 
 /// ••• → "Share with someone" (single agent) or Folder context menu → "Share folder…":
-/// name the guest, see how their messages will reach the agent(s), then create a one-use
-/// invite. On success the same sheet shows the invite.
+/// name the person, see how their messages will reach the agent(s), then create one link that
+/// works once, in the browser or in an AI app. The same sheet then shows that link.
 struct GuestShareSheet: View {
     enum ShareTarget {
         case agent(AgentInfo, fallbackTitle: String)
-        /// The folder, and the member names a guest would see in it now
-        /// (`AgentFolder.guestVisibleMembers`).
-        case folder(AgentFolder, visibleMembers: [String])
-    }
-
-    private enum ExpiryChoice: CaseIterable, Identifiable {
-        case oneHour, oneDay, sevenDays
-
-        var id: Self { self }
-        var label: String {
-            switch self {
-            case .oneHour: return "1 hour"
-            case .oneDay: return "24 hours"
-            case .sevenDays: return "7 days"
-            }
-        }
-        /// Nil uses the daemon's default 24 h TTL.
-        var ttlSecs: UInt64? {
-            switch self {
-            case .oneHour: return 3600
-            case .oneDay: return nil
-            case .sevenDays: return 7 * 86_400
-            }
-        }
+        /// The folder, and the agents a guest would see in it now
+        /// (`AgentFolder.guestVisibleAgents`).
+        case folder(AgentFolder, agents: [AgentInfo])
     }
 
     let client: HerdrClient
@@ -134,24 +113,25 @@ struct GuestShareSheet: View {
         self.shareTarget = .agent(agent, fallbackTitle: fallbackTitle)
     }
 
-    init(client: HerdrClient, folder: AgentFolder, visibleMembers: [String]) {
+    init(client: HerdrClient, folder: AgentFolder, agents: [AgentInfo]) {
         self.client = client
-        self.shareTarget = .folder(folder, visibleMembers: visibleMembers)
+        self.shareTarget = .folder(folder, agents: agents)
     }
 
     @AppStorage(GuestOwnerName.storageKey) private var ownerName = ""
     @Environment(\.guestMachineLabel) private var hostLabel
+    @Environment(\.connectionMachineKey) private var connectionKey
+    @Environment(\.connectionNamedSession) private var namedSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var maker = ShareLinkMaker()
     @State private var guestName = ""
     @State private var ownerDraft = ""
     /// Captured once: whether this is the owner's first share, so the "Your name" field does
     /// not vanish mid-edit the moment it is saved.
     @State private var askOwnerName: Bool?
-    @State private var creating = false
-    @State private var failure: String?
-    @State private var created: GuestInviteCreated?
+    @State private var accessExpanded = false
     /// "Share Gram": the guest also sees what this agent (or folder's agents) sends the owner. Off by default.
     @State private var shareGram = false
-    @State private var expiry: ExpiryChoice = .oneDay
     @FocusState private var nameFocused: Bool
 
     private var isFolder: Bool {
@@ -176,7 +156,8 @@ struct GuestShareSheet: View {
 
     /// What the guest will see: the live members, counted and named from one snapshot.
     private var folderSummaryLine: String? {
-        guard case .folder(let folder, let visible) = shareTarget else { return nil }
+        guard case .folder(let folder, let agents) = shareTarget else { return nil }
+        let visible = agents.compactMap(\.name)
         if visible.isEmpty {
             return folder.members.isEmpty
                 ? "Empty folder. Added agents appear automatically."
@@ -202,18 +183,20 @@ struct GuestShareSheet: View {
     var body: some View {
         ZStack {
             Palette.ground.ignoresSafeArea()
-            if let created {
-                GuestInviteView(created: created, agentName: targetDisplayName, machineLabel: machineLabel,
+            if let made = maker.made {
+                GuestInviteView(made: made, agentName: targetDisplayName, machineLabel: machineLabel,
                                 requestedShareGram: shareGram, isFolder: isFolder)
                     .transition(.opacity)
             } else {
                 form
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: created)
+        .animation(.easeInOut(duration: 0.2), value: maker.made)
         .onAppear {
+            maker.closed = false
             if askOwnerName == nil { askOwnerName = GuestOwnerName.normalized(ownerName) == nil }
         }
+        .onDisappear { maker.closed = true }
     }
 
     private var form: some View {
@@ -222,9 +205,9 @@ struct GuestShareSheet: View {
                 VStack(spacing: 4) {
                     Text(isFolder ? "Share folder \(targetDisplayName)" : "Share \(targetDisplayName)")
                         .font(Typography.app(20, .bold)).foregroundStyle(Palette.text)
-                    Text(isFolder
-                         ? "Live agents in this folder only; updates automatically."
-                         : "They see only this agent on \(machineLabel). No SSH, no other agents.")
+                    Text(McpConnectRouter.shared.sharesWithAIApps
+                         ? "They can chat in the browser or use it in any AI app that takes an MCP address, like Orca, Claude or ChatGPT."
+                         : "They can chat in the browser.")
                         .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
@@ -263,15 +246,13 @@ struct GuestShareSheet: View {
                 GuestStyle.sectionLabel("ACCESS")
                 accessCard
 
-                Button("Create invite") {
-                    Task { await create() }
-                }
-                .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: creating))
-                .disabled(!nameValid || !ownerValid || creating)
+                Button(maker.creating ? "Creating…" : "Create link", action: create)
+                .buttonStyle(.capsule(.filled, .large, fullWidth: true, busy: maker.creating))
+                .disabled(!nameValid || !ownerValid || maker.creating)
                 .padding(.horizontal, 16).padding(.top, 16)
                 .accessibilityIdentifier("guest-share-create")
 
-                if let failure {
+                if let failure = maker.failure {
                     FieldErrorLine(failure)
                         .padding(.horizontal, 18).padding(.top, 10)
                         .accessibilityIdentifier("guest-share-error")
@@ -333,61 +314,51 @@ struct GuestShareSheet: View {
 
     /// The grant is fixed by the protocol: a guest always watches and always talks through
     /// the labelled composer, and never types into the PTY, because keystrokes cannot carry
-    /// a name. The rows state that rather than offer choices the daemon would not honour.
+    /// a name. One line says so; its three rows open on tap, rather than offer choices the
+    /// daemon would not honour.
     private var accessCard: some View {
         GuestStyle.card {
-            accessRow(isFolder ? "Watch live terminals in this folder" : "Watch the live terminal", on: true)
-            GuestStyle.divider
-            accessRow("Send messages and files", on: true)
-            GuestStyle.divider
-            accessRow("Type into the terminal", on: false)
-            if isFolder {
+            accessSummary
+            if accessExpanded {
                 GuestStyle.divider
-                expiryRow
+                accessRow(isFolder ? "Watch live terminals in this folder" : "Watch the live terminal", on: true)
+                GuestStyle.divider
+                accessRow("Send messages and files", on: true)
+                GuestStyle.divider
+                accessRow("Type into the terminal", on: false)
             }
             GuestStyle.divider
             shareGramRow
         }
     }
 
-    private var expiryRow: some View {
-        HStack(spacing: DesignTokens.Space.stackLarge) {
-            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                Text("Invite expires in")
-                    .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
-                    .foregroundStyle(Palette.text)
-                Text("Works once.")
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
-                    .foregroundStyle(Palette.textFaint)
-            }
-            Spacer(minLength: DesignTokens.Space.stackMedium)
-            Menu {
-                ForEach(ExpiryChoice.allCases) { option in
-                    Button {
-                        expiry = option
-                    } label: {
-                        if expiry == option {
-                            Label(option.label, systemImage: "checkmark")
-                        } else {
-                            Text(option.label)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: DesignTokens.Space.stackSmall) {
-                    Text(expiry.label)
+    private var accessSummary: some View {
+        Button {
+            withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) { accessExpanded.toggle() }
+        } label: {
+            HStack(spacing: DesignTokens.Space.stackLarge) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                    Text("Watch and send messages")
                         .font(Typography.app(DesignTokens.Text.PillName.size, DesignTokens.Text.PillName.weight))
                         .foregroundStyle(Palette.text)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                    Text("Can't type into the terminal")
+                        .font(Typography.app(DesignTokens.Text.PillDetail.size, DesignTokens.Text.PillDetail.weight))
                         .foregroundStyle(Palette.textFaint)
                 }
-                .padding(.horizontal, DesignTokens.Space.stackLarge).padding(.vertical, DesignTokens.Space.stackSmall)
-                .background(Capsule().fill(Palette.surfaceRaised))
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: DesignTokens.Space.stackMedium)
+                Image(systemName: "chevron.down")
+                    .font(Typography.app(DesignTokens.Text.MarkerPill.size, DesignTokens.Text.MarkerPill.weight))
+                    .foregroundStyle(Palette.textFaint)
+                    .rotationEffect(.degrees(accessExpanded ? 180 : 0))
             }
-            .accessibilityIdentifier("guest-share-expiry")
+            .padding(.horizontal, DesignTokens.Space.screenInset).padding(.vertical, DesignTokens.Space.stackLarge)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, DesignTokens.Space.screenInset).padding(.vertical, DesignTokens.Space.stackLarge)
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(accessExpanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("guest-share-access")
     }
 
     private func accessRow(_ title: String, on: Bool) -> some View {
@@ -431,7 +402,7 @@ struct GuestShareSheet: View {
         .accessibilityIdentifier("guest-share-gram")
     }
 
-    private func create() async {
+    private func create() {
         let owner: String
         if askOwnerName == true {
             guard let draft = GuestOwnerName.normalized(ownerDraft) else { return }
@@ -440,33 +411,44 @@ struct GuestShareSheet: View {
         } else {
             owner = GuestOwnerName.normalized(ownerName) ?? ""
         }
-        creating = true
-        failure = nil
-        defer { creating = false }
-        do {
-            switch shareTarget {
-            case .agent:
-                guard let route else { return }
-                created = try await client.guestInviteCreate(
-                    target: route.target, name: trimmedGuestName, ownerName: owner,
-                    machineLabel: machineLabel, machine: route.machine, shareGram: shareGram)
-            case .folder(let folder, _):
-                created = try await client.guestInviteCreate(
-                    folderID: folder.id, name: trimmedGuestName, ownerName: owner,
-                    machineLabel: machineLabel, ttlSecs: expiry.ttlSecs, shareGram: shareGram)
+        let (client, name, machineLabel, gram) = (self.client, trimmedGuestName, self.machineLabel, shareGram)
+        func request(terminalIDs: [String], agentNames: [String]) -> ShareLinkRequest {
+            ShareLinkRequest(name: name, from: owner, what: targetDisplayName,
+                             machineID: McpConnectMachines.savedID(connectionKey: connectionKey),
+                             innerID: route?.machine, machineLabel: machineLabel, otherSession: namedSession,
+                             terminalIDs: terminalIDs, agentNames: agentNames)
+        }
+        switch shareTarget {
+        case .agent(let agent, _):
+            let route = GuestRoute(agent: agent)
+            maker.create(
+                request(terminalIDs: [route.local(agent.terminalID)].compactMap { $0 }, agentNames: [targetDisplayName]),
+                client: client, machine: route.machine
+            ) {
+                try await client.guestInviteCreate(
+                    target: route.target, name: name, ownerName: owner, machineLabel: machineLabel,
+                    ttlSecs: ShareLinkURL.ttlSecs, machine: route.machine, shareGram: gram)
             }
-        } catch {
-            failure = GuestAdminError.message(error, agentName: targetDisplayName)
+        case .folder(let folder, let agents):
+            maker.create(
+                request(terminalIDs: agents.compactMap(\.terminalID), agentNames: agents.compactMap(\.name)),
+                client: client, machine: nil
+            ) {
+                try await client.guestInviteCreate(
+                    folderID: folder.id, name: name, ownerName: owner, machineLabel: machineLabel,
+                    ttlSecs: ShareLinkURL.ttlSecs, shareGram: gram)
+            }
         }
     }
 }
 
 // MARK: - Invite
 
-/// The invite a guest scans or opens: the QR code carries the app link, while "Copy link" and
-/// "Send…" hand out the web link, which also works for someone without the app yet.
+/// The one link to hand over. It opens the chat in the browser and is also the address an AI
+/// app takes; when AI apps are left out, one line says why. The QR code then carries the app
+/// link instead, which opens HerdrUp directly.
 struct GuestInviteView: View {
-    let created: GuestInviteCreated
+    let made: ShareLinkMade
     let agentName: String
     let machineLabel: String
     /// Whether the owner switched Share Gram on for this invite.
@@ -476,6 +458,8 @@ struct GuestInviteView: View {
     @State private var copied = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var created: GuestInviteCreated { made.created }
+
     /// What the daemon stored. Asked for but not stored means a Herdr older than Gram sharing.
     private var gramState: String {
         if created.invite.shareGram { return "Shared" }
@@ -483,22 +467,40 @@ struct GuestInviteView: View {
     }
 
     private var validity: String {
-        guard let start = created.invite.createdMs, let expires = created.invite.expiresMs,
-              expires > start else { return "Works once" }
-        let hours = Int((Double(expires - start) / 3_600_000).rounded())
-        return hours >= 1 ? "Works once · expires in \(hours) h" : "Works once · expires within the hour"
+        guard let expires = created.invite.expiresMs else { return "Works once." }
+        return "Works once. Expires on \(GuestPresence.day(expires, month: "MMMM"))."
+    }
+
+    /// How to use the link, or why it is for the browser only.
+    private var use: String {
+        if let reason = made.reason { return "Chat only. \(reason.text)" }
+        let base = "\(created.invite.name) opens it in the browser, or pastes it into an AI app as the MCP address."
+        return isFolder ? "\(base) Agents added later show up in the chat, not in AI apps." : base
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                Text("Invite for \(created.invite.name)")
+                Text("Link for \(created.invite.name)")
                     .font(Typography.app(20, .bold)).foregroundStyle(Palette.text)
                     .padding(.top, 22)
                 Text(validity)
                     .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
                     .padding(.top, 4)
-                GuestQRCode(text: created.url)
+                Text(use)
+                    .font(Typography.app(13)).foregroundStyle(Palette.textDim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, DesignTokens.Space.screenInset)
+                    .padding(.top, DesignTokens.Space.stackMedium)
+                    .accessibilityIdentifier("guest-invite-use")
+                if let leftover = made.leftover {
+                    FieldErrorLine(leftover)
+                        .padding(.horizontal, DesignTokens.Space.screenInset)
+                        .padding(.top, DesignTokens.Space.stackMedium)
+                        .accessibilityIdentifier("guest-invite-leftover")
+                }
+                GuestQRCode(text: made.reason == nil ? made.url : created.url)
                     .padding(.top, 22).padding(.bottom, 18)
                 GuestStyle.card {
                     row(isFolder ? "Folder" : "Agent", agentName, mono: true)
@@ -511,7 +513,7 @@ struct GuestInviteView: View {
                 }
                 HStack(spacing: 10) {
                     Button {
-                        UIPasteboard.general.string = created.shareableWebURL
+                        UIPasteboard.general.string = made.url
                         withAnimation(AppMotion.snappy(reduceMotion: reduceMotion)) {
                             copied = true   // stays: the link on the clipboard does not expire
                         }
@@ -528,7 +530,7 @@ struct GuestInviteView: View {
                     .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
                     .accessibilityIdentifier("guest-invite-copy")
                     // One URL item in the path form: Messages splits a '#' link in two.
-                    if let url = URL(string: created.shareableWebURL) {
+                    if let url = URL(string: made.url) {
                         ShareLink(item: url,
                                   message: Text(isFolder ? "Join folder \(agentName) on HerdrUp" : "Join \(agentName) on HerdrUp")) {
                             Text("Send…")
@@ -557,7 +559,7 @@ struct GuestInviteView: View {
     }
 }
 
-/// A QR code for the invite's app link, rendered crisp (nearest-neighbour) on white.
+/// A QR code for a share link, rendered crisp (nearest-neighbour) on white.
 struct GuestQRCode: View {
     let text: String
 
@@ -573,7 +575,7 @@ struct GuestQRCode: View {
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.white))
         .accessibilityElement()
-        .accessibilityLabel("Invite QR code")
+        .accessibilityLabel("QR code of the link")
         .accessibilityIdentifier("guest-invite-qr")
     }
 

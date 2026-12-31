@@ -97,6 +97,45 @@ final class InMemoryAccountHintStore: AccountHintStore {
 }
 #endif
 
+/// The share links made on this device as one JSON file beside `sync-state.json`: who, which
+/// agents and the ids that end a share, never a link. It outlives a sign-out, because what it
+/// names must still be ended after signing in again. Kept out of backups like the sync state.
+struct FileShareRecordStore: ShareRecordStore {
+    let url: URL
+
+    static func standard() throws -> FileShareRecordStore {
+        let sync = try FileSyncStateStore.standard().url
+        return FileShareRecordStore(url: sync.deletingLastPathComponent().appendingPathComponent("share-links.json"))
+    }
+
+    func loadShareRecords() throws -> [ShareRecord] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+        return try JSONDecoder().decode([ShareRecord].self, from: data)
+    }
+
+    func saveShareRecords(_ records: [ShareRecord]) throws {
+        try JSONEncoder().encode(records).writeAccountFile(to: url)
+    }
+}
+
+extension Data {
+    /// Writes a file of the account's folder: whole or not at all, readable once the device was
+    /// unlocked after a restart, and never backed up.
+    fileprivate func writeAccountFile(to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var excluded = url
+        try excluded.setResourceValues(values)
+    }
+}
+
 /// `SyncEngine`'s state as one JSON file in Application Support (`HerdrUp Account/sync-state.json`):
 /// the pull revision, this device's copy of the account's items and the changes not yet pushed.
 /// Nothing in it is secret (the sync bodies are allowlisted fields only, DESIGN §5.4). Written
@@ -124,13 +163,7 @@ struct FileSyncStateStore: SyncStateStore {
     }
 
     func saveSyncState(_ state: SyncState) throws {
-        let directory = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(state).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var excluded = url
-        try excluded.setResourceValues(values)
+        try JSONEncoder().encode(state).writeAccountFile(to: url)
     }
 
     func loadRefusedSends() -> [UUID] {

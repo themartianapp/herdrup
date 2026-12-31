@@ -131,7 +131,10 @@ herdr's JSON API exposes both, so panes and agents become real UI objects instea
   get a one-use invite (QR code or a short link; the relay keeps the invite encrypted under a
   key only the link carries), watch the live terminal and message the agent through a relay,
   end to end encrypted, with every message labelled `<name> (via HerdrUp):`. Settings →
-  Shared access lists who has access on each machine, revokes it, and shows the activity log.
+  Shared lists one row per person, with their chats and AI apps on every machine and any link
+  not opened yet, stops all of it at once, and shows the activity log. Signed in to HerdrUp, the
+  same link is also the MCP address for an AI app; otherwise it is for the chat only and the
+  sheet says why. A folder gives AI apps the agents in it at that moment.
   When the host serves it, a guest of an omp agent also gets a Chat tab (no notes). Guests
   answer the agent's questions as the owner does: the chat's answer buttons, and for plan
   approvals, permission prompts and multi-part questions the owner's menu keys (arrows, Tab,
