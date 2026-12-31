@@ -3903,8 +3903,8 @@ private struct GramRowRenderProbe: View {
         Color.clear
             .accessibilityElement()
             .accessibilityIdentifier("gram-row-renders")
-            .accessibilityLabel("\(count)")
-            .accessibilityValue("\(pages)")
+            .accessibilityLabel(Text(verbatim: String(count)))
+            .accessibilityValue(Text(verbatim: String(pages)))
             .task {
                 guard ScreenshotMock.mode != nil else { return }
                 while !Task.isCancelled {

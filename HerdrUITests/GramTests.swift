@@ -172,6 +172,8 @@ final class GramTests: XCTestCase {
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_NEWER": "1"])
         let newest = app.descendants(matching: .any)["gram-bubble-gn14"]
         XCTAssertTrue(newest.exists(within: 10), "the newer messages should load")
+        // On a large iPad the list can float over the feed, whose dim takes the touches.
+        app.dismissOverlaySidebar()
         let rule = assertOpensAtTheUnreadRule(app, count: 3)
         let header = app.buttons["gram-header-pill"]
         XCTAssertLessThan(rule.frame.minY - header.frame.maxY, 120,
@@ -759,28 +761,13 @@ final class GramTests: XCTestCase {
 
     // MARK: - Render budget
 
-    /// The DEBUG `gram-row-renders` probe: how many `GramRow` bodies have run (its label;
-    /// polled every 250 ms, so read it after a pause).
-    private func rowRenders(_ app: XCUIApplication) -> Int {
-        let probe = app.descendants(matching: .any)["gram-row-renders"].firstMatch
-        XCTAssertTrue(probe.exists(within: 5), "the DEBUG row-render probe should be present")
-        return Int(probe.label) ?? -1
-    }
-
-    /// The row-render count once it holds still: two reads 0.6 s apart (over two of the
-    /// probe's 250 ms ticks) agree (`waitForStable`). Waits out an opening or a keyboard
-    /// landing without a fixed pause; on timeout it returns the last read.
-    private func settledRowRenders(_ app: XCUIApplication, timeout: TimeInterval = 10) -> Int {
-        waitForStable(timeout: timeout, interval: 0.6) { rowRenders(app) }.value
-    }
-
     /// Scrolling a feed of pictures re-renders only the rows that change. Twelve image messages
     /// (`HERDR_MOCK_GRAM_IMAGES`), each under a three-line text, 36 rows in all. A picture
     /// coming on or off screen re-renders its own row (and its preview landing, once); with
     /// the on-screen set held by the PAGE, every such change re-rendered every row. Six
     /// swipes carry a dozen pictures across the edges: about 30-60 row renders now, and well
     /// over 800 (two dozen crossings x 34 rows, plus a page render per prefetch) before.
-    func testScrollingPicturesStaysWithinARowRenderBudget() {
+    func testScrollingPicturesStaysWithinARowRenderBudget() throws {
         // Nothing unread (`HERDR_MOCK_GRAM_READ`): the feed opens at the newest picture.
         let app = launchGram(environment: ["HERDR_MOCK_GRAM_IMAGES": "12", "HERDR_MOCK_GRAM_READ": "1"])
         let feed = app.scrollViews["gram-feed"]
@@ -788,13 +775,14 @@ final class GramTests: XCTestCase {
         let newest = app.descendants(matching: .any)["gram-bubble-gt12"]
         XCTAssertTrue(newest.exists(within: 10) && newest.isHittableOnScreen, "the feed opens at the newest message")
         // Let the opening settle: the landing, the pictures on screen fetching and decoding.
-        let before = settledRowRenders(app)
+        let probe = RowRenderProbe(app, "gram-row-renders")
+        let before = try probe.settledRows()
         // Kept: the pauses pace the swipes so each one's pictures cross the edges as a reader's would.
         for _ in 0..<3 { feed.swipeDown(); Thread.sleep(forTimeInterval: 0.6) }
         for _ in 0..<3 { feed.swipeUp(); Thread.sleep(forTimeInterval: 0.6) }
         // Kept: the window in which trailing renders land before they are counted against the budget.
         Thread.sleep(forTimeInterval: 2)
-        let spent = rowRenders(app) - before
+        let spent = try probe.rows(since: before)
         XCTAssertGreaterThan(spent, 0, "pictures crossing the screen re-render their own rows")
         XCTAssertLessThan(spent, 150, "scrolling should re-render only the rows that change; spent \(spent)")
     }
@@ -802,23 +790,22 @@ final class GramTests: XCTestCase {
     /// Typing re-renders the composer alone: neither the page nor its rows. With the draft in
     /// the page's own state each of the ten keystrokes re-rendered the page, and in about one
     /// fresh start in fifty every row with it, past the rows' `.equatable()` (#1496).
-    func testTypingInTheComposerDoesNotReRenderTheRows() {
+    func testTypingInTheComposerDoesNotReRenderTheRows() throws {
         let app = launchGram()
         XCTAssertTrue(app.staticTexts["clientloop"].exists(within: 10))
         let field = app.textViews["gram-composer-input"]
         XCTAssertTrue(field.exists(within: 5))
         field.tap()
         // The keyboard is up and the feed has settled under it: the render count holds still.
-        let before = settledRowRenders(app)
-        let probe = app.descendants(matching: .any)["gram-row-renders"].firstMatch
-        let pagesBefore = Int(probe.value as? String ?? "") ?? -1
-        XCTAssertGreaterThan(pagesBefore, 0, "the probe should count the page's renders")
+        let probe = RowRenderProbe(app, "gram-row-renders")
+        let before = try probe.settledRows()
+        let pagesBefore = try probe.pages()
         field.typeText("abcdefghij")
         // Kept: the window in which a re-render from typing would land; none may.
         Thread.sleep(forTimeInterval: 1.5)
-        let pages = (Int(probe.value as? String ?? "") ?? .max) - pagesBefore
+        let pages = try probe.pages(since: pagesBefore)
         XCTAssertLessThanOrEqual(pages, 3, "typing should not re-render the Gram page; it did \(pages) times")
-        let spent = rowRenders(app) - before
+        let spent = try probe.rows(since: before)
         XCTAssertLessThanOrEqual(spent, 5, "typing should not re-render the feed's rows; spent \(spent)")
     }
 

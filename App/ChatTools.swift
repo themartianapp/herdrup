@@ -33,7 +33,14 @@ extension ChatTool {
 @MainActor enum SidePanelMemory {
     private static let storageKey = "herdr.sidePanelMemory.v1"
 
-    static var store: SidePanelMemoryStore = loadInitial()
+    static var store: SidePanelMemoryStore = loadInitial() {
+        didSet { InteractivePageKeeper.shared.prune() }
+    }
+
+    /// Whether a remembered panel has the page (`InteractivePageKeeper.key`) open in a tab.
+    static func hasPage(_ key: String) -> Bool {
+        store.fileTabs.contains { InteractivePageKeeper.key(for: $0) == key }
+    }
 
     private static func loadInitial() -> SidePanelMemoryStore {
         #if DEBUG

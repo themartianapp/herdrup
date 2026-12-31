@@ -50,12 +50,17 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
         self.running = running
     }
 
-    private static let foldPrefix = "job-fold:"
-    private static func foldKey(_ report: String) -> String { foldPrefix + report }
+    private static func foldKey(_ report: String) -> String { "job-fold:" + report }
+    private static func closedKey(_ report: String) -> String { "job-fold-closed:" + report }
 
-    /// The keys in `expanded` that hold this timeline's fold open.
+    /// The keys in `expanded` that hold this timeline's fold open; none once the reader closed it.
     public func openFoldKeys(in expanded: Set<String>) -> [String] {
-        expanded.isEmpty ? [] : reports.map { Self.foldKey($0.id) }.filter(expanded.contains)
+        guard !expanded.isEmpty, !wasClosed(in: expanded) else { return [] }
+        return reports.map { Self.foldKey($0.id) }.filter(expanded.contains)
+    }
+
+    private func wasClosed(in expanded: Set<String>) -> Bool {
+        reports.contains { expanded.contains(Self.closedKey($0.id)) }
     }
 
     /// Every entry id absorbed by this timeline (all reports plus its end note if any).
@@ -74,23 +79,30 @@ public struct JobTimelineRow: Sendable, Equatable, Identifiable {
     public func setFoldOpen(_ open: Bool, in expanded: inout Set<String>) {
         if open {
             // By every report: an older page can bring earlier ones, a reload can drop the first.
-            for report in reports { expanded.insert(Self.foldKey(report.id)) }
+            for report in reports {
+                expanded.insert(Self.foldKey(report.id))
+                expanded.remove(Self.closedKey(report.id))
+            }
         } else {
-            expanded.subtract(openFoldKeys(in: expanded))
+            // Its mark beats the open keys of reports that are not loaded now.
+            for report in reports {
+                expanded.remove(Self.foldKey(report.id))
+                expanded.insert(Self.closedKey(report.id))
+            }
         }
     }
 
-    /// Brings the fold keys in `expanded` in step with the timelines `jobs` now in the chat: an open
-    /// fold also counts its newly joined reports, so it stays open when a reload keeps only those,
-    /// and keys of reports no longer there go, so an older page cannot open a fold closed meanwhile.
+    /// Brings the fold keys in `expanded` in step with the timelines `jobs` now in the chat: a fold
+    /// the reader opened or closed also counts its newly joined reports, so it stays that way when a
+    /// reload keeps only those. Keys of reports not loaded now stay: not loaded is not closed.
     public static func syncFoldKeys(of jobs: [JobTimelineRow], in expanded: inout Set<String>) {
-        var known = Set<String>()
         for job in jobs {
-            let keys = job.reports.map { foldKey($0.id) }
-            known.formUnion(keys)
-            if job.isFoldOpen(in: expanded) { expanded.formUnion(keys) }
+            if job.isFoldOpen(in: expanded) {
+                job.setFoldOpen(true, in: &expanded)
+            } else if job.wasClosed(in: expanded) {
+                job.setFoldOpen(false, in: &expanded)
+            }
         }
-        expanded = expanded.filter { !$0.hasPrefix(foldPrefix) || known.contains($0) }
     }
 
     /// Toggles whether the folded middle reports of this timeline are expanded in `expanded`.
@@ -288,22 +300,26 @@ public enum JobTimeline {
         return found
     }
 
-    /// The labels of the jobs an ending note is about.
-    public static func endedLabels(note: TranscriptNote) -> [String] {
-        if let service = AgentMessages.serviceEnd(title: note.title)?.name {
-            return [service]
+    /// The labels of the jobs an ending is about, each with the note that says how it ended, if one
+    /// tells only that.
+    private static func endings(note: TranscriptNote) -> [(label: String, end: TranscriptNote?)] {
+        let services = AgentMessages.serviceEnds(note: note)
+        if !services.isEmpty {
+            return services.compactMap { end in
+                AgentMessages.serviceEnd(title: end.title).map { (label: $0.name, end: end) }
+            }
         }
         guard note.source == .asyncResult else { return [] }
         let title = note.title
         let titleRange = NSRange(title.startIndex..., in: title)
         if let match = singleEndedRegex.firstMatch(in: title, range: titleRange),
            let labelRange = Range(match.range(at: 1), in: title) {
-            return [String(title[labelRange])]
+            return [(label: String(title[labelRange]), end: note)]
         }
         let body = note.body
         let bodyRange = NSRange(body.startIndex..., in: body)
         return multiEndedRegex.matches(in: body, range: bodyRange).compactMap { match in
-            Range(match.range(at: 1), in: body).map { String(body[$0]) }
+            Range(match.range(at: 1), in: body).map { (label: String(body[$0]), end: nil) }
         }
     }
 
@@ -341,6 +357,22 @@ public enum JobTimeline {
         while let last = s.last, last == ")" || last == "&" { s = s.dropLast() }
         return String(s)
     }
+
+    /// Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
+    /// ("&&" runs it in the foreground, and so does "&>", which names a file for its output). A quote
+    /// or a backslash before the "&" is one that `command` ends in, or the line only mentions the
+    /// command.
+    private static func inBackground(_ whole: String, command: String) -> NSRegularExpression? {
+        let letters = whole.map { NSRegularExpression.escapedPattern(for: String($0)) }
+        let tail = command.range(of: #"(?:\\n|[\s;)&\\"'])*$"#, options: .regularExpression)
+            .map { command[$0].replacingOccurrences(of: #"\n"#, with: "") } ?? ""
+        let close = [(#"""#, #"""#), ("'", "'"), (#"\"#, #"\\"#)].filter { tail.contains($0.0) }.map(\.1).joined()
+        return try? NSRegularExpression(
+            pattern: letters.joined(separator: #"(?:\\n|[\s;\\"'])*"#) + #"(?:\\n|\\\n|[\s;)"# + close + #"])*&(?![&>])"#)
+    }
+
+    /// One step can start several jobs, each with a command of its own.
+    private static func claim(_ stepID: String, _ command: String) -> String { "\(stepID)\n\(command)" }
 
     private static func bareDetail(
         for stepID: String,
@@ -382,33 +414,31 @@ public enum JobTimeline {
         }
         let whole = trimParensAndAmp(bare(wholePrefix))
 
-        typealias Candidate = (id: String, intent: String, tsMs: UInt64, detail: String, bareDetail: String)
-        // Only steps that started no other job: the label is better than a guess.
+        typealias Candidate = (id: String, intent: String, tsMs: UInt64)
         var wholes: [Candidate] = []
+        // Only a title that is not cut says where the command ends. A step that ran it in the
+        // foreground, ran a longer one or only mentions it did not start the job.
+        let cut = command.contains("…")
+        let background = cut || whole.count < minCommand ? nil : inBackground(whole, command: command)
 
         if whole.count >= minCommand, index > 0 {
             for i in stride(from: index - 1, through: 0, by: -1) {
                 let entry = entries[i]
                 guard case .step(let step) = entry.kind else { continue }
                 let intent = step.intent.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !intent.isEmpty, let detail = step.detail, !detail.isEmpty,
-                      (claimed[entry.id] ?? label) == label else { continue }
+                guard !intent.isEmpty, let detail = step.detail, !detail.isEmpty else { continue }
                 let bareStep = bareDetail(for: entry.id, detail: detail, cache: cache)
-                if bareStep.contains(whole) {
-                    wholes.append((entry.id, intent, entry.tsMs, detail, bareStep))
-                }
+                guard bareStep.contains(whole) else { continue }
+                guard cut || trimParensAndAmp(bareStep) == whole
+                    || background?.firstMatch(in: detail, range: NSRange(detail.startIndex..., in: detail)) != nil
+                else { continue }
+                wholes.append((entry.id, intent, entry.tsMs))
             }
         }
 
-        // The very command, alone or on a line of its own, beats a longer one that holds it.
-        let exact = wholes.filter { candidate in
-            trimParensAndAmp(candidate.bareDetail) == whole
-                || candidate.detail.split(separator: "\n").contains { trimParensAndAmp(bare(String($0))) == whole }
-        }
-        if !exact.isEmpty { wholes = exact }
-
+        // A step that started another job may have started this one too, or not: no guess at an older one.
         let chosen: Candidate?
-        if let newest = wholes.first {
+        if let newest = wholes.first, (claimed[claim(newest.id, command)] ?? label) == label {
             let rival = wholes.contains { candidate in
                 candidate.intent != newest.intent
                     && (newest.tsMs <= candidate.tsMs || newest.tsMs - candidate.tsMs < rivalMs)
@@ -458,6 +488,8 @@ public enum JobTimeline {
         var begun: [String: [Int]] = [:]
         var open: [String: (row: Int, command: String, ended: Bool)] = [:]
         var claimed: [String: String] = [:]
+        // The step of each job that has not ended: no later step can have started it.
+        var started: [String: (command: String, step: (stepID: String, intent: String, tsMs: UInt64)?)] = [:]
         var held = Set<String>()
 
         for (index, entry) in entries.enumerated() {
@@ -468,24 +500,32 @@ public enum JobTimeline {
                         id: place == 0 ? entry.id : "\(entry.id)/\(place)", tsMs: entry.tsMs, note: report.note)
                     // A report can be the last word: a supervised process that ended just after it.
                     let endMs = report.ended ? entry.tsMs : nil
+                    let known = started[report.label]
+                    if report.ended { started[report.label] = nil }
                     if let job = open[report.label], job.command == report.command {
                         rows[job.row].reports.append(line)
                         rows[job.row].endMs = endMs
                         open[report.label]?.ended = report.ended
                         continue
                     }
-                    let start = startedBy(
-                        entries: entries,
-                        at: index,
-                        firstID: line.id,
-                        label: report.label,
-                        command: report.command,
-                        claimed: claimed,
-                        cache: startCache
-                    )
-                    if let start {
-                        claimed[start.stepID] = report.label
+                    let start: (stepID: String, intent: String, tsMs: UInt64)?
+                    if let known, known.command == report.command {
+                        start = known.step
+                    } else {
+                        start = startedBy(
+                            entries: entries,
+                            at: index,
+                            firstID: line.id,
+                            label: report.label,
+                            command: report.command,
+                            claimed: claimed,
+                            cache: startCache
+                        )
                     }
+                    if let start {
+                        claimed[claim(start.stepID, report.command)] = report.label
+                    }
+                    if !report.ended { started[report.label] = (command: report.command, step: start) }
                     begun[entry.id, default: []].append(rows.count)
                     open[report.label] = (row: rows.count, command: report.command, ended: report.ended)
                     rows.append(JobTimelineRow(
@@ -496,15 +536,20 @@ public enum JobTimeline {
                     if begun[entry.id] == nil { held.insert(entry.id) }
                     continue
                 }
-                let ended = endedLabels(note: note)
-                for label in ended {
-                    guard let job = open.removeValue(forKey: label) else { continue }
+                let ended = endings(note: note)
+                var told = 0
+                for (place, ending) in ended.enumerated() {
+                    started[ending.label] = nil
+                    guard let job = open.removeValue(forKey: ending.label) else { continue }
                     rows[job.row].endMs = entry.tsMs
-                    if ended.count == 1 {
-                        rows[job.row].end = JobTimelineReport(id: entry.id, tsMs: entry.tsMs, note: note)
-                        held.insert(entry.id)
+                    if let end = ending.end {
+                        rows[job.row].end = JobTimelineReport(
+                            id: place == 0 ? entry.id : "\(entry.id)/\(place)", tsMs: entry.tsMs, note: end)
+                        told += 1
                     }
                 }
+                // The timelines say all of it, or the note stays: it also tells of a job without one.
+                if told > 0, told == ended.count { held.insert(entry.id) }
                 continue
             }
             if endsOpenTimelines(entry) {

@@ -2018,7 +2018,7 @@ struct ChatView: View {
                       job.foldedContainsMatch(query: key.query) {
                 job.setFoldOpen(true, in: &expanded)
             } else if case .item(.team(let team)) = model.rows[position] {
-                team.openMatches(query: key.query, in: &expanded)
+                team.openMatches(query: key.query, in: &expanded, plain: ChatRow.plainSearchText)
             }
         }
         guard moved || step || reveal || widened else { return }
@@ -6142,8 +6142,8 @@ private struct ChatRowRenderProbe: View {
             .frame(width: 1, height: 1)
             .accessibilityElement()
             .accessibilityIdentifier("chat-row-renders")
-            .accessibilityValue("\(pages)")
-            .accessibilityLabel("\(count)")
+            .accessibilityValue(Text(verbatim: String(pages)))
+            .accessibilityLabel(Text(verbatim: String(count)))
             .task {
                 while !Task.isCancelled {
                     if ChatRowRenders.count != count { count = ChatRowRenders.count }
