@@ -83,8 +83,9 @@ public enum GuestPromptPresentation {
     /// Maps each exact connection label to its client name when the list gives **exactly one**
     /// distinct non-empty client name for that label. Unknown (0) or ambiguous (2+) labels are
     /// omitted so callers fall back to `"via AI app"`.
-    public static func clientNamesByLabel(from links: [SharedLink]) -> [String: String] {
-        clientNamesByLabel(from: links.map { (label: $0.name, clientName: $0.clientName) })
+    /// Ended connections count too: what they wrote stays in the chat.
+    public static func clientNamesByLabel(from connections: [McpConnection]) -> [String: String] {
+        clientNamesByLabel(from: connections.map { (label: $0.label, clientName: $0.clientName) })
     }
 
     public static func clientNamesByLabel(from pairs: [(label: String, clientName: String)]) -> [String: String] {

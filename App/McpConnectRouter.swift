@@ -10,8 +10,7 @@ import SwiftUI
 final class GuestAppNameCache {
     private(set) var clientNamesByLabel: [String: String] = [:]
 
-    func apply(_ links: [SharedLink]) {
-        let next = GuestPromptPresentation.clientNamesByLabel(from: links)
+    func apply(_ next: [String: String]) {
         if next != clientNamesByLabel {
             clientNamesByLabel = next
         }
@@ -160,10 +159,26 @@ final class McpConnectRouter: ObservableObject {
         connectionsVersion &+= 1
     }
 
-    /// Updates the cached label → client name map whenever the Shared list finishes loading.
-    func recordSharedLinks(_ links: [SharedLink]) {
-        guestAppNames.apply(links)
-        guestAppNamesLoadedVersion = connectionsVersion
+    /// Reads the names again after the Shared list was, but only once a chat has asked for them.
+    func sharedListRefreshed() {
+        guard guestAppNamesLoadedVersion != nil else { return }
+        guestAppNamesLoadedVersion = nil
+        ensureGuestAppNamesLoaded()
+    }
+
+    /// Reads the connections themselves, not `shares`: that list needs share links on the
+    /// gateway, names people by this device's records and ends what expired links left behind.
+    private func loadGuestAppNames() async throws -> [String: String] {
+        #if DEBUG
+        if let mockShares {
+            return GuestPromptPresentation.clientNamesByLabel(
+                from: try await mockShares.list().map { (label: $0.name, clientName: $0.clientName) })
+        }
+        #endif
+        let session = HerdrUpAccount.shared.session
+        guard try await session.isSignedIn() else { return [:] }
+        return GuestPromptPresentation.clientNamesByLabel(
+            from: try await coordinator.gateway.listConnections(session: session))
     }
 
     /// Lazily loads the connection list at most once per app run plus after `connectionsVersion`
@@ -171,18 +186,12 @@ final class McpConnectRouter: ObservableObject {
     func ensureGuestAppNamesLoaded() {
         let targetVersion = connectionsVersion
         guard guestAppNamesLoadedVersion != targetVersion, guestAppNamesTask == nil else { return }
-        let backend = shares
         guestAppNamesTask = Task { [weak self] in
             defer { self?.guestAppNamesTask = nil }
-            do {
-                let links = try await backend.list()
-                guard !Task.isCancelled, let self, self.connectionsVersion == targetVersion else { return }
-                self.guestAppNames.apply(links)
-                self.guestAppNamesLoadedVersion = targetVersion
-            } catch {
-                guard !Task.isCancelled, let self, self.connectionsVersion == targetVersion else { return }
-                self.guestAppNamesLoadedVersion = targetVersion
-            }
+            let names = try? await self?.loadGuestAppNames()
+            guard !Task.isCancelled, let self, self.connectionsVersion == targetVersion else { return }
+            if let names { self.guestAppNames.apply(names) }
+            self.guestAppNamesLoadedVersion = targetVersion
         }
     }
 

@@ -121,20 +121,20 @@ final class GuestMessagesTests: XCTestCase {
     // MARK: - Owner vs guest reader & app name lookup (known, unknown, ambiguous)
 
     func testAppNameLookupKnownUnknownAndAmbiguous() {
-        let links: [SharedLink] = [
-            SharedLink(id: "1", name: "Noor", open: false, known: true, clientName: "Orca"),
-            // Duplicate same client name is still one distinct client name.
-            SharedLink(id: "2", name: "Noor", open: false, known: true, clientName: "Orca"),
-            // An open unused link (empty clientName) alongside a known client does not make it ambiguous.
-            SharedLink(id: "3", name: "Noor", open: true, known: true, clientName: ""),
-            // Two distinct client names for the same label -> ambiguous.
-            SharedLink(id: "4", name: "Kira", open: false, known: true, clientName: "Orca"),
-            SharedLink(id: "5", name: "Kira", open: false, known: true, clientName: "Claude"),
-            // Only open / empty clientName -> unknown.
-            SharedLink(id: "6", name: "Milo", open: true, known: true, clientName: ""),
-        ]
-
-        let map = GuestPromptPresentation.clientNamesByLabel(from: links)
+        func connection(_ cid: String, _ label: String, _ client: String, endedMs: Int64? = nil) -> McpConnection {
+            McpConnection(cid: cid, label: label, clientName: client, machines: [], createdMs: 1, lastUsedMs: 0,
+                          endedMs: endedMs)
+        }
+        let map = GuestPromptPresentation.clientNamesByLabel(from: [
+            connection("1", "Noor", "Orca"),
+            connection("2", "Noor", "Orca"), // still one distinct app
+            connection("3", "Noor", ""), // a link nobody opened
+            connection("4", "Kira", "Orca"),
+            connection("5", "Kira", "Claude"), // two apps under one name
+            connection("6", "Milo", ""),
+            connection("7", "Ines", "Orca", endedMs: 2), // its messages stay in the chat
+        ])
+        XCTAssertEqual(map["Ines"], "Orca")
         XCTAssertEqual(map["Noor"], "Orca")
         XCTAssertNil(map["Kira"])
         XCTAssertNil(map["Milo"])
