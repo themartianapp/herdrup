@@ -1255,7 +1255,7 @@ private struct ChatToolHistory: View {
                 ? AgentPromptHistoryItem.promptExcerpt(for: turn) : draft
             guard let content else { return nil }
             let text: String
-            if case .guest(let name) = author { text = "\(name ?? "Guest"): \(content)" }
+            if case .guest(let name, _) = author { text = "\(name ?? "Guest"): \(content)" }
             else { text = content }
             guard query.isEmpty || text.localizedCaseInsensitiveContains(query) else { return nil }
             let date = Date(timeIntervalSince1970: Double(turn.startMs) / 1000)

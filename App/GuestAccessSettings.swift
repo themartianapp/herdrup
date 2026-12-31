@@ -142,6 +142,7 @@ final class GuestAccessModel: ObservableObject {
         case .success(let links):
             self.links = links
             linksError = nil
+            McpConnectRouter.shared.recordSharedLinks(links)
         case .failure(let error):
             linksError = Self.describe(error)
         }

@@ -11,6 +11,13 @@ enum ChatViewer: Equatable {
     case guest(name: String, ownerName: String)
 
     var isGuest: Bool { if case .guest = self { return true } else { return false } }
+
+    var guestPromptReader: GuestPromptReader {
+        switch self {
+        case .owner: return .owner
+        case .guest(let name, let ownerName): return .guest(name: name, ownerName: ownerName)
+        }
+    }
 }
 
 enum ChatStyle {
@@ -1156,6 +1163,7 @@ private struct ChatPrompt: Equatable {
     let text: String
     let author: TranscriptAuthor?
     let attachment: GramAttachmentPrompt.Parsed?
+    let tsMs: UInt64
 }
 
 /// One line of the chat list, flattened from the turns so every row scrolls by id.
@@ -1240,7 +1248,7 @@ private enum ChatRow: Identifiable, Equatable {
                 previousMs = turn.startMs
                 if let mark = marks[turn.id] { rows.append(mark) }
                 rows.append(.prompt(ChatPrompt(id: turn.id, text: turn.promptText ?? "", author: turn.promptAuthor,
-                                               attachment: turn.attachmentPrompt)))
+                                               attachment: turn.attachmentPrompt, tsMs: turn.startMs)))
             }
             for item in turn.items {
                 if let mark = marks[item.id] { rows.append(mark) }
@@ -2767,7 +2775,18 @@ struct ChatView: View {
             keys.formUnion(job.openFoldKeys(in: expanded))
         } else if case .item(.team(let team)) = row {
             keys.formUnion(team.openKeys(in: expanded))
+        } else if case .prompt(let prompt) = row {
+            let guestKey = "guest:\(prompt.id)"
+            if expanded.contains(guestKey) { keys.insert(guestKey) }
         }
+        let guestAppName: String? = {
+            guard viewer == .owner,
+                  case .prompt(let prompt) = row,
+                  case .guest(let rawName, .mcp)? = prompt.author else { return nil }
+            let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else { return nil }
+            return McpConnectRouter.shared.guestAppNames.clientNamesByLabel[trimmed]
+        }()
         let helperStates: [String: TranscriptSubagentStatus] = {
             guard case .item(.team(let team)) = row else { return [:] }
             return team.states(model.subagents)
@@ -2806,7 +2825,7 @@ struct ChatView: View {
             gitmootMessages: rowGitmootMessages,
             gitmootLoading: rowGitmootLoading,
             gitmootErrors: rowGitmootErrors,
-            expanded: keys, helperStates: helperStates, ownHelpers: model.subagent == nil, recorded: recorded,
+            expanded: keys, guestAppName: guestAppName, helperStates: helperStates, ownHelpers: model.subagent == nil, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
             problem: askID != nil && model.answerProblem?.askID == askID ? model.answerProblem : nil,
             answersRefused: model.answersRefused,
@@ -4896,6 +4915,8 @@ private struct ChatRowView: View, Equatable {
     let gitmootErrors: [String: String]
     /// This row's open thought, step list, step details, quiet fold and unfolded message keys.
     let expanded: Set<String>
+    /// Resolved AI app client name for an owner-viewed MCP guest prompt; nil on all other rows.
+    let guestAppName: String?
     /// On a helpers' card: how each helper is doing, by name, and whether they are this agent's own.
     let helperStates: [String: TranscriptSubagentStatus]
     let ownHelpers: Bool
@@ -4949,6 +4970,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.gitmootLoading == rhs.gitmootLoading
             && lhs.gitmootErrors == rhs.gitmootErrors
             && lhs.expanded == rhs.expanded
+            && lhs.guestAppName == rhs.guestAppName
             && lhs.helperStates == rhs.helperStates
             && lhs.ownHelpers == rhs.ownHelpers
             && lhs.recorded == rhs.recorded
@@ -5142,26 +5164,166 @@ private struct ChatRowView: View, Equatable {
 
     @ViewBuilder
     private func promptBubble(_ prompt: ChatPrompt) -> some View {
-        let byline = byline(for: prompt.author)
-        VStack(alignment: .trailing, spacing: 4) {
-            if let byline {
-                Text(byline).font(Typography.app(12 * textScale, .medium)).foregroundStyle(Palette.textFaint)
-                    .padding(.trailing, 6)
+        let mcpMap: [String: String] = {
+            guard let guestAppName,
+                  case .guest(let rawName, .mcp)? = prompt.author else { return [:] }
+            let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? [:] : [trimmed: guestAppName]
+        }()
+        if let header = GuestPromptPresentation.header(
+            for: prompt.author,
+            reader: viewer.guestPromptReader,
+            mcpClientNames: mcpMap
+        ) {
+            guestPromptBubble(prompt, header: header)
+        } else {
+            VStack(alignment: .trailing, spacing: 4) {
+                if let attachment = prompt.attachment {
+                    if !attachment.caption.isEmpty { promptText(attachment.caption) }
+                    ChatAttachmentBundle(files: attachment.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: prompt.id)
+                        .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
+                } else {
+                    promptText(prompt.text)
+                }
+                if recorded {
+                    Text("In transcript").font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
+                        .padding(.trailing, 6)
+                }
             }
-            if let attachment = prompt.attachment {
-                if !attachment.caption.isEmpty { promptText(attachment.caption) }
-                ChatAttachmentBundle(files: attachment.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: prompt.id)
-                    .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
-            } else {
-                promptText(prompt.text)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 40)
+        }
+    }
+
+    private func guestPromptBubble(_ prompt: ChatPrompt, header: GuestPromptHeader) -> some View {
+        let time = ChatNoteStyle.shortTime(prompt.tsMs)
+        let maxWidth: CGFloat = sizeClass == .regular ? 560 : .infinity
+        let isMcpForOwner: Bool = {
+            guard viewer == .owner, case .guest(_, .mcp)? = prompt.author else { return false }
+            return true
+        }()
+        return HStack(alignment: .bottom, spacing: DesignTokens.Space.stackMedium) {
+            Circle()
+                .fill(Palette.surfaceRaised)
+                .overlay(
+                    Text(verbatim: header.initial)
+                        .font(Typography.app((30 * 0.46).rounded() * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                )
+                .frame(width: 30, height: 30)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                guestSenderHeader(header, time: time)
+                if let attachment = prompt.attachment {
+                    if !attachment.caption.isEmpty {
+                        guestBubbleText(attachment.caption, promptID: prompt.id, maxWidth: maxWidth)
+                    }
+                    ChatAttachmentBundle(
+                        files: attachment.files,
+                        client: client,
+                        maxWidth: sizeClass == .regular ? 560 : promptBubbleMaxWidth,
+                        bundleID: prompt.id
+                    )
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                } else {
+                    guestBubbleText(prompt.text, promptID: prompt.id, maxWidth: maxWidth)
+                }
+                if recorded {
+                    Text("In transcript")
+                        .font(Typography.app(11 * textScale))
+                        .foregroundStyle(Palette.textFaint)
+                        .padding(.leading, 6)
+                }
             }
-            if recorded {
-                Text("In transcript").font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
-                    .padding(.trailing, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-guest-bubble")
+        .task(id: isMcpForOwner ? McpConnectRouter.shared.connectionsVersion : -1) {
+            guard isMcpForOwner else { return }
+            McpConnectRouter.shared.ensureGuestAppNamesLoaded()
+        }
+    }
+
+    private func guestSenderHeader(_ header: GuestPromptHeader, time: String?) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: header.name)
+                .font(Typography.app(12 * textScale, .semibold))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+            if let how = header.how {
+                Text(verbatim: how)
+                    .font(Typography.app(12 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+            }
+            if let time {
+                Text(verbatim: time)
+                    .font(Typography.app(12 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 40)
+        .padding(.horizontal, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(header.accessibilityPrefix(time: time))
+        .accessibilityIdentifier("chat-guest-sender")
+    }
+
+    private func guestBubbleText(_ text: String, promptID: String, maxWidth: CGFloat) -> some View {
+        let key = "guest:\(promptID)"
+        let isOpen = expanded.contains(key)
+        let short = AgentMessages.foldedText(text)
+        let shownFull = isOpen || !short.folded
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: DesignTokens.Radius.group,
+            bottomLeadingRadius: 5,
+            bottomTrailingRadius: DesignTokens.Radius.group,
+            topTrailingRadius: DesignTokens.Radius.group,
+            style: .continuous
+        )
+        return VStack(alignment: .leading, spacing: shownFull ? 4 : 0) {
+            if shownFull {
+                ChatInline.promptText(text, size: 16 * textScale, linkFiles: chatLinksFiles)
+                    .foregroundStyle(Palette.text)
+                    .lineSpacing(1)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(verbatim: short.text)
+                    .font(Typography.app(16 * textScale))
+                    .foregroundStyle(Palette.text)
+                    .lineSpacing(1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if short.folded {
+                Button {
+                    actions.toggleAgentMessage(key, !isOpen, nil)
+                } label: {
+                    Text(isOpen ? "Show less" : "Show more")
+                        .font(Typography.app(14 * textScale, .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(minHeight: shownFull ? 28 : 22, alignment: .leading)
+                        .contentShape(.interaction, TouchTarget(dx: 14, dy: shownFull ? 8 : 11))
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("chat-guest-more")
+            }
+        }
+        .modifier(ChatBubbleFadeModifier(shownFull: shownFull))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .environment(\.chatInsideCard, true)
+        .background(shape.fill(Palette.surface))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .stableContextMenu(previewCornerRadius: DesignTokens.Radius.group) { messageMenu(text, markdown: false) }
+        .frame(maxWidth: maxWidth, alignment: .leading)
     }
 
     private func promptText(_ text: String) -> some View {
@@ -5251,20 +5413,6 @@ private struct ChatRowView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 40)
         .accessibilityIdentifier("chat-outgoing-message")
-    }
-
-    /// Whose prompt this was, when it was not the reader's own.
-    private func byline(for author: TranscriptAuthor?) -> String? {
-        switch (viewer, author) {
-        case (.owner, .guest(let name)?):
-            return "\(name ?? "Guest") · guest"
-        case (.guest(_, let owner), .owner?):
-            return owner
-        case (.guest(let me, _), .guest(let name)?):
-            return name == me ? nil : "\(name ?? "Guest") · guest"
-        default:
-            return nil
-        }
     }
 
     @ViewBuilder

@@ -1,7 +1,28 @@
 import Combine
 import Foundation
 import HerdrKit
+import Observation
 import SwiftUI
+
+/// Lazily loaded map from exact AI app connection label to client name (only when unique),
+/// observed only by chat rows that render an MCP guest message for the owner.
+@MainActor @Observable
+final class GuestAppNameCache {
+    private(set) var clientNamesByLabel: [String: String] = [:]
+
+    func apply(_ links: [SharedLink]) {
+        let next = GuestPromptPresentation.clientNamesByLabel(from: links)
+        if next != clientNamesByLabel {
+            clientNamesByLabel = next
+        }
+    }
+
+    func clear() {
+        if !clientNamesByLabel.isEmpty {
+            clientNamesByLabel = [:]
+        }
+    }
+}
 
 /// One queued `herdrup://mcp-connect` request (either a validated link or a parse failure),
 /// Identifiable so a second deep link replaces the currently presented sheet.
@@ -25,10 +46,14 @@ final class McpConnectRouter: ObservableObject {
     @Published var pending: PendingMcpConnect?
     /// Incremented after an approval so Settings › AI apps reloads immediately.
     @Published private(set) var connectionsVersion = 0
+    /// Lazily populated label → unique client name map for guest MCP messages in Chat.
+    let guestAppNames = GuestAppNameCache()
 
     let coordinator: McpConnectCoordinator
     private var busyPendingID: UUID?
     private var queuedPending: PendingMcpConnect?
+    private var guestAppNamesLoadedVersion: Int?
+    private var guestAppNamesTask: Task<Void, Never>?
 
     /// Share links on this device's account and saved machines.
     private lazy var liveShares = ShareLinks(
@@ -135,12 +160,42 @@ final class McpConnectRouter: ObservableObject {
         connectionsVersion &+= 1
     }
 
+    /// Updates the cached label → client name map whenever the Shared list finishes loading.
+    func recordSharedLinks(_ links: [SharedLink]) {
+        guestAppNames.apply(links)
+        guestAppNamesLoadedVersion = connectionsVersion
+    }
+
+    /// Lazily loads the connection list at most once per app run plus after `connectionsVersion`
+    /// changes. Never blocks drawing; failures stay silent so callers show `"via AI app"`.
+    func ensureGuestAppNamesLoaded() {
+        let targetVersion = connectionsVersion
+        guard guestAppNamesLoadedVersion != targetVersion, guestAppNamesTask == nil else { return }
+        let backend = shares
+        guestAppNamesTask = Task { [weak self] in
+            defer { self?.guestAppNamesTask = nil }
+            do {
+                let links = try await backend.list()
+                guard !Task.isCancelled, let self, self.connectionsVersion == targetVersion else { return }
+                self.guestAppNames.apply(links)
+                self.guestAppNamesLoadedVersion = targetVersion
+            } catch {
+                guard !Task.isCancelled, let self, self.connectionsVersion == targetVersion else { return }
+                self.guestAppNamesLoadedVersion = targetVersion
+            }
+        }
+    }
+
     /// Drops any pending approval sheet and clears cached host-to-machine mappings on sign-out.
     func clearAfterSignOut() async {
         pending = nil
         busyPendingID = nil
         queuedPending = nil
         connectionsVersion = 0
+        guestAppNamesTask?.cancel()
+        guestAppNamesTask = nil
+        guestAppNamesLoadedVersion = nil
+        guestAppNames.clear()
         await coordinator.clearCache()
     }
 
@@ -166,6 +221,10 @@ final class McpConnectRouter: ObservableObject {
         busyPendingID = nil
         queuedPending = nil
         connectionsVersion = 0
+        guestAppNamesTask?.cancel()
+        guestAppNamesTask = nil
+        guestAppNamesLoadedVersion = nil
+        guestAppNames.clear()
         mockAPI = ScreenshotMock.mode != nil ? McpConnectMockAPI.fromEnvironment() : nil
         mockShares = ScreenshotMock.mode != nil ? ShareLinkMock.fromEnvironment() : nil
         Task { await coordinator.clearCache() }

@@ -111,11 +111,23 @@ struct AgentDismissAskParams: Encodable, Sendable {
 
 // MARK: - Entries
 
-/// Who wrote a user turn. A guest prompt arrives as `<name> (via HerdrUp): <text>`; the
-/// server strips that prefix and reports the guest here instead.
+/// How a guest prompt reached the agent.
+public enum TranscriptAuthorVia: Sendable, Equatable {
+    case herdrup
+    case mcp
+}
+
+/// Who wrote a user turn. A guest prompt arrives as `author: "guest"` (with optional
+/// `author_via: "mcp"` for AI apps) or, from older servers, as `author: "owner"` with a
+/// `<label> (via MCP): <text>` prefix. Normalization happens once on decode.
 public enum TranscriptAuthor: Sendable, Equatable {
     case owner
-    case guest(name: String?)
+    case guest(name: String?, via: TranscriptAuthorVia = .herdrup)
+
+    public var guestName: String? {
+        if case .guest(let name, _) = self { return name }
+        return nil
+    }
 }
 
 /// Whose request a user turn was, as herdr records it (owner decision 2026-11-06). herdr marks a
@@ -828,6 +840,7 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
         case items, questions, answer, error, origin, form, reason, state, by, direction
         case tsMs = "ts_ms"
         case authorName = "author_name"
+        case authorVia = "author_via"
         case formAnswer = "form_answer"
         case formStatus = "form_status"
         case messageIDs = "message_ids"
@@ -847,14 +860,20 @@ public struct TranscriptEntry: Decodable, Sendable, Equatable, Identifiable {
         func text() throws -> String { try c.decodeIfPresent(String.self, forKey: .text) ?? "" }
         switch kindName {
         case "user":
+            let rawAuthor = try c.decodeIfPresent(String.self, forKey: .author)
             let authorName = try c.decodeIfPresent(String.self, forKey: .authorName)
-            let author: TranscriptAuthor = try c.decodeIfPresent(String.self, forKey: .author) == "guest"
-                ? .guest(name: authorName) : .owner
+            let authorVia = (try? c.decodeIfPresent(String.self, forKey: .authorVia)) ?? nil
+            let normalized = GuestPromptAttribution.normalize(
+                rawAuthor: rawAuthor,
+                authorName: authorName,
+                authorVia: authorVia,
+                text: try text()
+            )
             // Only "other" is a claim; anything else (absent, unknown) stays the owner's, so
             // the up arrow never loses a turn to data it cannot read.
             let origin: TranscriptOrigin = try c.decodeIfPresent(String.self, forKey: .origin) == "other"
                 ? .other : .mine
-            kind = .user(text: try text(), author: author, origin: origin)
+            kind = .user(text: normalized.text, author: normalized.author, origin: origin)
         case "reply":
             kind = .reply(text: try text(), final: try c.decodeIfPresent(Bool.self, forKey: .final) ?? false)
         case "thinking":
