@@ -205,6 +205,7 @@ struct DocumentCommentStage<Content: View>: View {
                 id: nextID,
                 kind: target.kind,
                 note: trimmed,
+                filePath: file.path,
                 urlPath: target.urlPath,
                 viewport: target.viewport,
                 selector: target.selector,

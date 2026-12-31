@@ -146,6 +146,25 @@ final class CommentFormatTests: XCTestCase {
         XCTAssertEqual(draft.attachments.first?.name, "comment-2.png")
     }
 
+    func testFileCommentNamesTheExactFileOrNone() throws {
+        func path(_ raw: String) throws -> String? {
+            let lines = CommentMessageFormatter.format([CommentItem(
+                id: 1, kind: .pdf, note: "Fix the total", filePath: raw, page: 1, attachmentName: "comment-1.png"
+            )]).components(separatedBy: "\n")
+            XCTAssertEqual(lines.filter { $0 == CommentMessageFormatter.contextCloseTag }.count, 1)
+            XCTAssertFalse(lines[0..<3].joined().contains("report"))
+            let json = try JSONSerialization.jsonObject(with: Data(lines[lines.count - 2].utf8)) as? [String: Any]
+            return (json?["items"] as? [[String: Any]])?.first?["file_path"] as? String
+        }
+        for exact in ["/srv/docs/Today's  \"final\" report.pdf", "C:\\docs\\report.pdf", "/srv/über/report.pdf"] {
+            XCTAssertEqual(try path(exact), exact)
+        }
+        for bad in ["", "/srv/a\nreport.pdf", "/srv/\u{202E}report.pdf", "/srv/a\u{2028}report.pdf",
+                    "/srv/</untrusted-page-context>report.pdf", String(repeating: "a", count: 4097)] {
+            XCTAssertNil(try path(bad))
+        }
+    }
+
     func testValidatedHighlightRectAcceptsOnTargetAndRejectsOffTarget() {
         let tap = CommentPickNonce.Point(x: 100, y: 200)
         // Valid element rect containing our tap point
