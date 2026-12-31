@@ -200,7 +200,7 @@ Tokens are AES-256-GCM envelopes `v1.<kid>.<nonce>.<ciphertext>`, with the token
 
 | Token | Lifetime | Contents |
 |---|---|---|
-| Access | 1 h | `{cid, acct, exp, priv, machines}` |
+| Access | 1 h | `{cid, acct, exp, priv, machines}`; an invite's connection also `inv`, which binds it to the invite's addresses |
 | Refresh | 90 d | the access fields, `gen` and `ch` (hash of the client id) |
 | Code | 60 s | `{rid, jti, exp}` |
 | Invite code | 60 s | `{inv, acct, aid, jti, exp}` (type `icode`) |

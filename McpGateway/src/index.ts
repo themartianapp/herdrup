@@ -59,9 +59,12 @@ function inviteResourceMetadata(request: Request, secret: string, suffix: string
 }
 
 /** A browser, a link preview or a HEAD gets the link's page and uses nothing up; an AI app's
- *  POST or DELETE, or its GET asking for an event stream and not for HTML, is MCP. */
+ *  POST or DELETE, its GET asking for an event stream and not for HTML, or anything naming an
+ *  MCP version is MCP. Some clients (rmcp 0.16 to 1.4) start with a GET that accepts anything
+ *  and take every 200 for the resource document, so only that header tells them apart. */
 function wantsPage(request: Request): boolean {
   if (request.method !== "GET" && request.method !== "HEAD") return false;
+  if (request.headers.has("MCP-Protocol-Version")) return false;
   const accept = request.headers.get("Accept") ?? "";
   return !accept.includes("text/event-stream") || accept.includes("text/html");
 }

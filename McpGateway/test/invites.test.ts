@@ -708,8 +708,9 @@ describe("the link itself as the MCP address", () => {
         expect(response.status, JSON.stringify(init)).toBe(200);
         expect(response.headers.get("Content-Type")).toContain("text/html");
       }
-      // An AI app's event stream GET and DELETE are MCP: refused as /mcp refuses them.
-      for (const init of [{ headers: { Accept: "text/event-stream" } }, { method: "DELETE" }]) {
+      // An AI app's event stream GET, discovery GET and DELETE are MCP: refused as /mcp refuses them.
+      const discovery = { headers: { Accept: "*/*", "MCP-Protocol-Version": "2025-06-18" } };
+      for (const init of [{ headers: { Accept: "text/event-stream" } }, discovery, { method: "DELETE" }]) {
         const response = await SELF.fetch(`${ORIGIN}/i/${invite.secret}${suffix}`, init);
         expect(response.status, JSON.stringify(init)).toBe(405);
         expect(response.headers.get("Allow")).toBe("POST");
