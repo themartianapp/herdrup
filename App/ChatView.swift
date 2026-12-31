@@ -6059,6 +6059,7 @@ private struct ChatRowView: View, Equatable {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .frame(maxWidth: sizeClass == .regular ? 560 : .infinity, alignment: .topLeading)
+        .environment(\.chatInsideCard, true)
         .background(shape.fill(isOwn || isQuiet ? Color.clear : Palette.surface))
         .clipShape(shape)
         .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))

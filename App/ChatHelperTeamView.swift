@@ -100,6 +100,7 @@ struct ChatHelperTeamView: View {
                                     .foregroundStyle(Palette.textFaint)
                             }
                             ChatMarkdownView(markdown: message.text, parseImages: false)
+                                .environment(\.chatInsideCard, true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .stableContextMenu { menu(message.text) }
