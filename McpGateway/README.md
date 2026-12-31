@@ -23,6 +23,7 @@ grant and serves only the MCP method set on the granted agents.
 | `GET /oauth/authorize/R/continue` | Bound to the cookie. Once approved: 302 to `redirect_uri?code&state&iss`. Once denied: `error=access_denied`. |
 | `POST /oauth/token` | `authorization_code` (PKCE S256; client, redirect and resource must match; single use; 60 s) and `refresh_token` (rotating; `client_id` required and must be the client the token was issued to) |
 | `POST /oauth/revoke` | RFC 7009: ends the connection of an access or refresh token. Always 200 |
+| `GET /approve/R` | What the owner of someone else's agents opens: the `herdrup://` link of request `R` and a warning. The approval page offers it in a message to copy, with the code. It says nothing about `R`, not even whether it exists |
 | `GET /v1/mcp/requests/R` | App bearer: `{client_name, redirect_host, device_pub, expires_ms}`. The human code is deliberately absent |
 | `POST /v1/mcp/requests/R/approve` | App bearer: `{code, label, machines: [{host_id, node_pub, relay_url, grant_id, machine_label, agent_count}]}` (1–16 machines). A wrong `code` is 403 `{error: "wrong_code", attempts_left}`; the fifth wrong code denies the request. 409 once the request is no longer pending |
 | `POST /v1/mcp/requests/R/deny` | App bearer |
@@ -186,7 +187,7 @@ message text.
 - **Approval needs the code from the page.** An attacker can start an authorization and send the
   owner its `herdrup://` link; approving it would hand the attacker's browser a connection. The
   app API therefore never returns the human code: the owner types the code they see on the page
-  into the app, and the gateway compares it in constant time. Five wrong codes deny the request.
+  (or were sent by whoever has the page open) into the app, and the gateway compares it in constant time. Five wrong codes deny the request.
   An attacker who also persuades the owner to type a code the attacker relays remains a phishing
   risk the code cannot remove; the app says where the code must come from.
 - **App contract (slices 3 and 4).** The app asks for the code before it creates any herdr grant,
