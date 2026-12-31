@@ -31,10 +31,11 @@ export { McpRequest } from "./requests";
 const OWNER_PATH = /^\/approve\/([^/]+)$/;
 const AUTHORIZE_SUBPATH = /^\/oauth\/authorize\/([^/]+)\/(status|continue)$/;
 // An invite link: /i/S and what hangs under it. S is matched loosely here so that a malformed
-// one gets the same answer as a used one; CODE (a guest chat invitation) is exactly 34
-// alphanumerics, so it can never be read as "mcp" or "oauth".
+// one gets the same answer as a used one; CODE (herdr's short guest invitation: 12 characters of
+// id and a base64url 16-byte key) is exactly 34 base64url characters, so it can never be read as
+// "mcp" or "oauth".
 const INVITE_PREFIX = /^\/i\/([^/]+)(\/.*)?$/;
-const CHAT_CODE = /^\/([A-Za-z0-9]{34})$/;
+const CHAT_CODE = /^\/([A-Za-z0-9_-]{34})$/;
 const INVITE_CONNECT = /^\/oauth\/authorize\/([^/]+)\/connect$/;
 const INVITE_AS_METADATA = /^\/\.well-known\/(?:oauth-authorization-server|openid-configuration)\/i\/([^/]+)$/;
 

@@ -178,6 +178,12 @@ async function connectionRoute(request: Request, env: Env, account: string, cid:
   return json(405, { error: "method_not_allowed" }, { Allow: "PATCH, DELETE" });
 }
 
+/** An optional name: null when absent, undefined when present but not a valid label. */
+function optionalLabel(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return null;
+  return cleanLabel(value, MAX_LABEL) ?? undefined;
+}
+
 /** Invites: the app creates one (and gets its link once), finishes it with the label and
  *  machines, lists the open ones and withdraws them. The link's secret is never stored or logged:
  *  only its hash, the invite id, is. */
@@ -225,9 +231,10 @@ async function inviteRoute(request: Request, env: Env, account: string, inviteId
   }
   const label = cleanLabel(body.label, MAX_LABEL);
   const machines = parseMachines(body.machines);
-  const from = body.from === undefined || body.from === null ? null : cleanLabel(body.from, MAX_LABEL);
-  if (label === null || machines === null || (from === null && body.from !== undefined && body.from !== null)) return json(400, { error: "invalid_body" });
-  const finished = await stub.finishInvite(inviteId, label, from, machines, now);
+  const from = optionalLabel(body.from);
+  const what = optionalLabel(body.what);
+  if (label === null || machines === null || from === undefined || what === undefined) return json(400, { error: "invalid_body" });
+  const finished = await stub.finishInvite(inviteId, label, from, what, machines, now);
   log("/v1/mcp", finished.outcome === "ok" ? "invite_ready" : finished.outcome);
   switch (finished.outcome) {
     case "ok":

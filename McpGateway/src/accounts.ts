@@ -72,15 +72,17 @@ export interface InviteListing {
   invite_id: string;
   label: string;
   from: string | null;
+  what: string | null;
   machines: ConnectionMachine[];
   created_ms: number;
   expires_ms: number;
 }
 
-/** A finished, unused invite as its page shows it. */
+/** A finished, unused invite as its page shows it. Never its label: that is the owner's own name
+ *  for the person, in the owner's list. */
 export interface InviteView {
-  label: string;
   from: string | null;
+  what: string | null;
   agent_count: number;
 }
 
@@ -96,6 +98,7 @@ interface InviteRow extends Record<string, SqlStorageValue> {
   kid: string;
   label: string | null;
   from_name: string | null;
+  what: string | null;
   machines: string | null;
   created_ms: number;
   expires_ms: number;
@@ -173,6 +176,7 @@ export class McpAccount extends DurableObject<Env> {
       kid TEXT NOT NULL,
       label TEXT,
       from_name TEXT,
+      what TEXT,
       machines TEXT,
       created_ms INTEGER NOT NULL,
       expires_ms INTEGER NOT NULL
@@ -234,13 +238,13 @@ export class McpAccount extends DurableObject<Env> {
   }
 
   /** Finishes a draft once: from now on its link connects, for INVITE_TTL_MS. */
-  finishInvite(inviteId: string, label: string, from: string | null, machines: ApprovedMachine[], now: number): FinishOutcome {
+  finishInvite(inviteId: string, label: string, from: string | null, what: string | null, machines: ApprovedMachine[], now: number): FinishOutcome {
     this.#pruneInvites(now);
     const row = this.#sql.exec<InviteRow>("SELECT * FROM invite WHERE invite_id = ?", inviteId).toArray()[0];
     if (row === undefined) return { outcome: "not_found" };
     if (row.label !== null) return { outcome: "not_draft" };
     const expires = now + INVITE_TTL_MS;
-    this.#sql.exec("UPDATE invite SET label = ?, from_name = ?, machines = ?, expires_ms = ? WHERE invite_id = ?", label, from, JSON.stringify(machines), expires, inviteId);
+    this.#sql.exec("UPDATE invite SET label = ?, from_name = ?, what = ?, machines = ?, expires_ms = ? WHERE invite_id = ?", label, from, what, JSON.stringify(machines), expires, inviteId);
     return { outcome: "ok", expires_ms: expires };
   }
 
@@ -253,6 +257,7 @@ export class McpAccount extends DurableObject<Env> {
         invite_id: row.invite_id,
         label: row.label!,
         from: row.from_name,
+        what: row.what,
         machines: connectionMachines(JSON.parse(row.machines!) as ApprovedMachine[]),
         created_ms: row.created_ms,
         expires_ms: row.expires_ms,
@@ -272,7 +277,7 @@ export class McpAccount extends DurableObject<Env> {
     const row = this.#ready(inviteId);
     if (row === undefined || row.expires_ms <= now) return null;
     const machines = JSON.parse(row.machines!) as ApprovedMachine[];
-    return { label: row.label!, from: row.from_name, agent_count: machines.reduce((sum, machine) => sum + machine.agent_count, 0) };
+    return { from: row.from_name, what: row.what, agent_count: machines.reduce((sum, machine) => sum + machine.agent_count, 0) };
   }
 
   /** Starts an authorization on the invite's authorize page; the invite's view, or null when it

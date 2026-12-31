@@ -2,7 +2,7 @@
 // the authorize page, the code and refresh grants, and revocation. Authorization happens in
 // HerdrUp: the browser only waits on the page while the owner picks the agents in the app.
 
-import { accountStub } from "./accounts";
+import { accountStub, type InviteView } from "./accounts";
 import { b64url, constantTimeEqual, ID_PATTERN, randomBytes, randomId, sha256b64 } from "./bytes";
 import { ClientError, redirectHost, redirectMatches, register, resolveClient, type Client } from "./clients";
 import { ACCESS_TTL_MS, CODE_TTL_MS, ISSUER, REFRESH_TTL_MS, REQUEST_TTL_MS, RESOURCE, type Env } from "./env";
@@ -217,12 +217,12 @@ export async function handleInviteLink(request: Request, env: Env, secret: strin
   const view = INVITE_SECRET.test(secret) ? await inviteView(env, await inviteIdOf(secret)) : null;
   if (view === null) {
     log("/i", "gone");
-    return chatCode === null ? inviteGonePage() : inviteLinkPage({ address: null, label: "", from: null, agentCount: 0, chatCode });
+    return chatCode === null ? inviteGonePage() : inviteLinkPage({ address: null, from: null, what: null, agentCount: 0, chatCode });
   }
-  return inviteLinkPage({ address: inviteUrls(secret).resource, label: view.label, from: view.from, agentCount: view.agent_count, chatCode });
+  return inviteLinkPage({ address: inviteUrls(secret).resource, from: view.from, what: view.what, agentCount: view.agent_count, chatCode });
 }
 
-async function inviteView(env: Env, inviteId: string): Promise<{ label: string; from: string | null; agent_count: number } | null> {
+async function inviteView(env: Env, inviteId: string): Promise<InviteView | null> {
   const account = await inviteStub(env, inviteId).account();
   return account === null ? null : accountStub(env, account).viewInvite(inviteId, Date.now());
 }
@@ -270,8 +270,9 @@ export async function handleInviteAuthorize(request: Request, env: Env, secret: 
   const page = inviteAuthorizePage({
     clientName: authorization.client.name,
     redirectHost: redirectHost(authorization.redirectUri),
-    label: view.label,
     from: view.from,
+    what: view.what,
+    agentCount: view.agent_count,
     connectPath: `/i/${secret}/oauth/authorize/${aid}/connect`,
   });
   page.headers.append("Set-Cookie", `${inviteCookieName(inviteId)}=${browser}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${REQUEST_TTL_MS / 1000}`);

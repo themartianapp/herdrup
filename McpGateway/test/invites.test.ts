@@ -189,6 +189,7 @@ describe("invite app API", () => {
         invite_id: invite.invite_id,
         label: "Ada's agents",
         from: "Ada",
+        what: null,
         machines: [{ host_id: one.hostId, machine_label: machineFor(one).machine_label, grant_id: expect.any(String), agent_count: 2 }],
         created_ms: expect.any(Number),
         expires_ms,
@@ -199,12 +200,22 @@ describe("invite app API", () => {
     expect(await (await appFetch("/v1/mcp/invites", who.token)).json()).toEqual([]);
   });
 
-  it("refuses a bad body, a bad from and the 21st open invite", async () => {
+  it("lists what an invite shares", async () => {
+    const who = owner();
+    const invite = await createInvite(who.token);
+    expect((await finish(who.token, invite.invite_id, [host()], { from: "Ada", what: "  Build box " })).status).toBe(200);
+    expect(await (await appFetch("/v1/mcp/invites", who.token)).json()).toEqual([expect.objectContaining({ from: "Ada", what: "Build box" })]);
+  });
+
+  it("refuses a bad body, a bad from or what and the 21st open invite", async () => {
     const who = owner();
     const one = host();
     const invite = await createInvite(who.token);
     expect((await finish(who.token, invite.invite_id, [one], { from: "" })).status).toBe(400);
     expect((await finish(who.token, invite.invite_id, [one], { from: "x".repeat(65) })).status).toBe(400);
+    expect((await finish(who.token, invite.invite_id, [one], { what: "" })).status).toBe(400);
+    expect((await finish(who.token, invite.invite_id, [one], { what: "x".repeat(65) })).status).toBe(400);
+    expect((await finish(who.token, invite.invite_id, [one], { what: 7 })).status).toBe(400);
     expect((await finish(who.token, invite.invite_id, [], {})).status).toBe(400);
     expect((await finish(who.token, invite.invite_id, [one], { from: null })).status).toBe(200);
     for (let i = 1; i < 20; i++) await createInvite(who.token);
@@ -250,7 +261,9 @@ describe("invite connection", () => {
     const opened = await openAuthorize(invite.secret);
     expect(opened.response.status).toBe(200);
     expect(opened.html).toContain("<h1>Connect Claude to HerdrUp</h1>");
-    expect(opened.html).toContain("Ada&#39;s agents");
+    expect(opened.html).toContain("<strong>Ada</strong> invited you to use 2 agents.");
+    // The label is the owner's name for the person: never theirs to see.
+    expect(opened.html).not.toContain("Ada&#39;s agents");
     expect(opened.html).toContain("claude.ai");
     expect(opened.cookie).toMatch(/^__Host-mcpi_[A-Za-z0-9_-]{22}=[A-Za-z0-9_-]{43}$/);
     expect(opened.response.headers.get("Referrer-Policy")).toBe("no-referrer");
@@ -409,9 +422,10 @@ describe("invite link page", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
       const html = await response.text();
-      expect(html).toContain("<h1>Ada shared Ada&#39;s agents with you</h1>");
-      expect(html).toContain("2 agents.");
-      expect(html).toContain(`<pre class="message" id="address">${invite.url}</pre>`);
+      expect(html).toContain("<h1>Ada shared 2 agents with you</h1>");
+      expect(html).not.toContain("Ada&#39;s agents");
+      expect(html).not.toContain("<p>2 agents</p>");
+      expect(html).toContain(`<code class="value" id="address">${invite.url}</code><button class="copy" type="button" data-copy="address">Copy</button>`);
       expect(html).toContain("Works with any app that takes an MCP server address.");
       expect(html.match(/<summary>([^<]+)<\/summary>/g)).toEqual(["Claude", "ChatGPT", "Orca", "Claude Code", "Codex", "Another app"].map((title) => `<summary>${title}</summary>`));
       expect(html).toContain(`codex mcp add herdrup --url ${invite.url}`);
@@ -427,14 +441,39 @@ describe("invite link page", () => {
     const who = owner();
     const invite = await createInvite(who.token);
     expect((await finish(who.token, invite.invite_id, [host()], {})).status).toBe(200);
-    expect(await (await SELF.fetch(`${ORIGIN}/i/${invite.secret}`)).text()).toContain("<h1>Ada&#39;s agents was shared with you</h1>");
+    expect(await (await SELF.fetch(`${ORIGIN}/i/${invite.secret}`)).text()).toContain("<h1>2 agents were shared with you</h1>");
+  });
+
+  it("names what was shared, and never the label", async () => {
+    const cases: { extra: Record<string, unknown>; agents?: number; heading: string; lead: string | null; uses: string; connector: string }[] = [
+      { extra: { from: "Ada", what: "Build & box" }, heading: "Ada shared Build &amp; box with you", lead: "<p>2 agents</p>", uses: "<strong>Ada</strong> invited you to use <strong>Build &amp; box</strong>.", connector: "HerdrUp%20Build%20%26%20box" },
+      { extra: { what: "Build & box" }, agents: 1, heading: "Build &amp; box was shared with you", lead: null, uses: "Someone invited you to use <strong>Build &amp; box</strong>.", connector: "HerdrUp%20Build%20%26%20box" },
+      { extra: { from: "Ada" }, agents: 1, heading: "Ada shared an agent with you", lead: null, uses: "<strong>Ada</strong> invited you to use an agent.", connector: "HerdrUp&amp;" },
+      { extra: {}, agents: 1, heading: "An agent was shared with you", lead: null, uses: "Someone invited you to use an agent.", connector: "HerdrUp&amp;" },
+    ];
+    for (const one of cases) {
+      const who = owner();
+      const machine = host();
+      const invite = await createInvite(who.token);
+      const extra = { ...one.extra, ...(one.agents === undefined ? {} : { machines: [machineFor(machine, one.agents)] }) };
+      expect((await finish(who.token, invite.invite_id, [machine], extra)).status).toBe(200);
+      const html = await (await SELF.fetch(`${ORIGIN}/i/${invite.secret}`)).text();
+      expect(html).toContain(`<h1>${one.heading}</h1>`);
+      if (one.lead === null) expect(html).not.toMatch(/<p>\d+ agents?<\/p>/);
+      else expect(html).toContain(one.lead);
+      expect(html).toContain(`connectorName=${one.connector}`);
+      const opened = await openAuthorize(invite.secret);
+      expect(opened.html).toContain(one.uses);
+      for (const page of [html, opened.html]) expect(page).not.toContain("Ada&#39;s agents");
+    }
   });
 
   it("offers the browser chat first with a chat code, live or dead", async () => {
     const invite = await readyInvite();
-    const code = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7";
+    // herdr's short guest codes are base64url: "-" and "_" are common.
+    const code = "A1b2-3d4E5f6G7h8I9j0K1l2M3n4O5p_Q7";
     const live = await (await SELF.fetch(`${ORIGIN}/i/${invite.secret}/${code}`)).text();
-    expect(live).toContain(`<a class="button" href="https://guest.herdrup.app/i/${code}" rel="noreferrer noopener">Chat in the browser</a>`);
+    expect(live).toContain(`<a class="btn primary" href="https://guest.herdrup.app/i/${code}" rel="noreferrer noopener">Chat in the browser</a>`);
     expect(live.indexOf("Chat in the browser")).toBeLessThan(live.indexOf("In an AI app"));
     expect(live).toContain(invite.url);
 
@@ -449,7 +488,7 @@ describe("invite link page", () => {
 
   it("is not found for anything but a 34-character code", async () => {
     const invite = await readyInvite();
-    for (const rest of ["A".repeat(33), "A".repeat(35), `${"A".repeat(33)}-`, "mcp/x", "oauth"]) {
+    for (const rest of ["A".repeat(33), "A".repeat(35), `${"A".repeat(33)}.`, `${"A".repeat(33)}~`, "mcp/x", "oauth"]) {
       expect((await SELF.fetch(`${ORIGIN}/i/${invite.secret}/${rest}`)).status).toBe(404);
     }
   });

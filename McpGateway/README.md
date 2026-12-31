@@ -32,15 +32,15 @@ grant and serves only the MCP method set on the granted agents.
 | `DELETE /v1/mcp/connections/:cid` | App bearer: deletes the connection, live or ended, and with it every token that names it. The app revokes the herdr grants itself first. |
 | `POST /mcp` | MCP Streamable HTTP, stateless, JSON responses. `GET /mcp` is 405 |
 | `POST /v1/mcp/invites` | App bearer: a draft invite, `{invite_id, device_pub, expires_ms, url}`. `url` is `https://mcp.herdrup.app/i/S/mcp`, the only time the gateway hands out `S`. 409 `{error: "too_many_invites"}` at 20 open invites |
-| `PUT /v1/mcp/invites/:id` | App bearer: `{label, machines, from?}` (machines as for an approval; `from` 1–64 chars or absent/null). Finishes the draft once: `{ok: true, expires_ms}`. 404 for another account's or an unknown id, 409 `{error: "not_draft"}` once finished |
-| `GET /v1/mcp/invites` | App bearer: `[{invite_id, label, from, machines, created_ms, expires_ms}]`, the finished, unused invites. Never the URL |
+| `PUT /v1/mcp/invites/:id` | App bearer: `{label, machines, from?, what?}` (machines as for an approval; `from`, the owner's name, and `what`, the shared agent's or folder's name, 1–64 chars or absent/null). `label` is the owner's own name for the person and never shows on the invite's pages. Finishes the draft once: `{ok: true, expires_ms}`. 404 for another account's or an unknown id, 409 `{error: "not_draft"}` once finished |
+| `GET /v1/mcp/invites` | App bearer: `[{invite_id, label, from, what, machines, created_ms, expires_ms}]`, the finished, unused invites. Never the URL |
 | `DELETE /v1/mcp/invites/:id` | App bearer: withdraws an unused invite, draft or finished; 404 for another account's. The app revokes its herdr grants itself |
-| `GET /i/S` | The link as a person opens it: "{from} shared {label} with you", the number of agents, the MCP address to copy and folded help per app. Reading it never uses the invite up |
-| `GET /i/S/CODE` | The same, with a guest chat invitation (`CODE`: exactly 34 letters and digits) offered first as "Chat in the browser" on `guest.herdrup.app/i/CODE`. The gateway does not look `CODE` up; once the invite is dead the chat is still offered |
+| `GET /i/S` | The link as a person opens it: "{from} shared {what} with you" ("an agent" or "N agents" without `what`, "… was shared with you" without `from`), the number of agents when several share one `what`, the MCP address to copy and folded help per app. Reading it never uses the invite up |
+| `GET /i/S/CODE` | The same, with a guest chat invitation (`CODE`: exactly 34 base64url characters, herdr's short guest code) offered first as "Chat in the browser" on `guest.herdrup.app/i/CODE`. The gateway does not look `CODE` up; once the invite is dead the chat is still offered |
 | `POST /i/S/mcp` | As `/mcp`; its 401 names `/.well-known/oauth-protected-resource/i/S/mcp` |
 | `GET /.well-known/oauth-protected-resource/i/S/mcp` | Resource `https://mcp.herdrup.app/i/S/mcp`, authorization server `https://mcp.herdrup.app/i/S` |
 | `GET /.well-known/oauth-authorization-server/i/S`, `/.well-known/openid-configuration/i/S`, `/i/S/.well-known/oauth-authorization-server`, `/i/S/.well-known/openid-configuration` | The invite's issuer `https://mcp.herdrup.app/i/S` and `authorization_endpoint` `…/i/S/oauth/authorize`; registration, token and revocation are shared |
-| `GET /i/S/oauth/authorize` | The invite's authorize page: "Connect {client} to HerdrUp", the label, the redirect host and one Connect button. Same parameter checks as `/oauth/authorize` |
+| `GET /i/S/oauth/authorize` | The invite's authorize page: "Connect {client} to HerdrUp", "{from} invited you to use {what}.", the redirect host and one Connect button. Same parameter checks as `/oauth/authorize` |
 | `POST /i/S/oauth/authorize/A/connect` | The Connect button (fetch, same origin, bound to the invite's `__Host-` cookie): `{redirect}` to `redirect_uri?code&state&iss` with `iss` the invite's issuer |
 
 A used, expired, withdrawn or unknown invite link gets one answer everywhere: 410 with the same
@@ -184,7 +184,7 @@ in `McpAccount` as `expired_unredeemed`. It is also erased when its code is rede
 
 Invites live in `McpAccount` too, so the cap, finishing, claiming and redeeming are each one
 atomic step: the `invite` table holds the invite id (the first 16 bytes of
-`SHA-256("herdrup-mcp invite v1:" + S)`, base64url), the seal kid, the label, `from` and the
+`SHA-256("herdrup-mcp invite v1:" + S)`, base64url), the seal kid, the label, `from`, `what` and the
 machines once finished, and its times; `invite_attempt` holds each authorization started on its
 page (client, redirect, PKCE challenge, state, a hash of the browser cookie) and the claimed
 code's `jti` and expiry. `McpInvite` (migration `v2`) is one Durable Object per invite id holding
