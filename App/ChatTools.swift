@@ -97,6 +97,19 @@ extension ChatTool {
     #endif
 }
 
+/// Says why a tapped file does not open.
+struct FileRefusalAlert: ViewModifier {
+    @Bindable var tools: ChatTools
+
+    func body(content: Content) -> some View {
+        content.alert("Can't open this file", isPresented: $tools.refusal.isPresent()) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(tools.refusal ?? "")
+        }
+    }
+}
+
 /// One per pane (owner or guest with `guest_tools`). Only explicit opens read from the
 /// machine. Switching tabs, folding the phone and restoring the app never re-read a file.
 @MainActor @Observable
@@ -136,6 +149,15 @@ final class ChatTools {
     var hasPreviewContent: Bool { path != nil || inlineMedia != nil || panel.tabs.contains(where: { $0.file != nil }) }
     func restoreLastSelection(_ tab: ChatTool) {
         storedLastSelection = tab
+    }
+
+    /// Why the file last tapped does not open; `FileRefusalAlert` shows it until dismissed.
+    var refusal: String?
+
+    /// Whether `path` is never opened; the reason is then shown.
+    func refuses(_ path: String, cwd: String?) -> Bool {
+        refusal = ChatFile.refusal(for: path, cwd: cwd)
+        return refusal != nil
     }
 
     func openChatFile(_ file: ChatFile, cwd: String? = nil) {
@@ -382,19 +404,7 @@ final class ChatTools {
     func open(_ path: String, agent: AgentInfo?, client: HerdrClient,
               attachment: (message: GramMessage, downloads: GramDownloadStore)? = nil,
               isGuest: Bool = false) {
-        if attachment == nil && ChatFile.isBlockedSecretOrHiddenPath(path, cwd: agent?.cwd) {
-            return
-        }
-        request?.cancel()
-        snapshotCurrentDocument()
-        replaceInlineMedia(with: nil)
-        let targetID = Self.documentID(path: path, directory: agent?.cwd, attachmentID: attachment?.message.id)
-        if self.path != path || directory != agent?.cwd || self.attachment?.message.id != attachment?.message.id {
-            versions = documentCache[targetID]?.versions ?? []
-            self.path = path
-            directory = agent?.cwd
-        }
-        registerDocument(id: targetID, path: path)
+        if attachment == nil && refuses(path, cwd: agent?.cwd) { return }
         let chatFile = ChatFile(
             id: ChatFile.stableID(paneId: agent?.paneID ?? "", path: path),
             title: SidePanelTab.fallbackTitle(for: path),
@@ -407,7 +417,22 @@ final class ChatTools {
             paneId: agent?.paneID ?? "",
             hostId: ""
         )
-        panel.openFile(chatFile)
+        // The text and image preview would refuse a PDF or an unknown type; the file viewer shows it or says why not.
+        if attachment == nil && !ChatFile.hasTextOrImagePreview(path) {
+            openChatFile(chatFile, cwd: agent?.cwd)
+            return
+        }
+        request?.cancel()
+        snapshotCurrentDocument()
+        replaceInlineMedia(with: nil)
+        let targetID = Self.documentID(path: path, directory: agent?.cwd, attachmentID: attachment?.message.id)
+        if self.path != path || directory != agent?.cwd || self.attachment?.message.id != attachment?.message.id {
+            versions = documentCache[targetID]?.versions ?? []
+            self.path = path
+            directory = agent?.cwd
+        }
+        registerDocument(id: targetID, path: path)
+        panel.openFile(chatFile, cwd: agent?.cwd)
         self.attachment = attachment
         failure = nil
         versionID = nil

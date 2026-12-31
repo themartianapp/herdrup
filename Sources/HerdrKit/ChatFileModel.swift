@@ -366,6 +366,22 @@ public struct ChatFile: Identifiable, Equatable, Hashable, Sendable {
         ChatFilePolicy.isBlockedChatFilePath(path, cwd: cwd)
     }
 
+    /// Why `path` is never opened, in one sentence, or `nil` when it may be.
+    public static func refusal(for path: String, cwd: String? = nil) -> String? {
+        guard isBlockedSecretOrHiddenPath(path, cwd: cwd) else { return nil }
+        do {
+            _ = try ChatFilePolicy.validateRequest(rawPath: path, rawCwd: cwd, requiresLocalCwd: false)
+        } catch let error as ChatFileError where error != .unsupportedFileType {
+            return error.description
+        } catch {}
+        return ChatFileError.secretFileNotAllowed.description
+    }
+
+    /// Whether the text and image preview reads this file; any other is shown by the file viewer.
+    public static func hasTextOrImagePreview(_ path: String) -> Bool {
+        ChatFilePolicy.classifyFileType(path) != nil
+    }
+
     public var filename: String {
         ChatFilePolicy.basename(of: path)
     }

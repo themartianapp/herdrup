@@ -7829,6 +7829,7 @@ struct TerminalPaneContent: View {
     }
 
     private func openChatFile(_ path: String) {
+        guard !tools.refuses(path, cwd: agent?.cwd) else { return }
         if showingTopics { setMode(.chat) }
         showTool(.preview)
         tools.open(path, agent: agent, client: client)
@@ -8287,6 +8288,7 @@ struct TerminalPaneContent: View {
                         .environment(\.chatComposerCover, composerCover)
                         .environment(\.openChatFile, openChatFileItem)
                         .environment(\.chatFileSourceProvider, chatFileSourceProvider)
+                        .modifier(FileRefusalAlert(tools: tools))
                         .padding(.leading, topicsColumnInset)
                         .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
                         .onAppear {

@@ -2027,8 +2027,13 @@ struct ChatView: View {
         }
         .environment(\.chatLinksFiles, onOpenFile != nil)
         .environment(\.openURL, OpenURLAction { [onOpenFile] url in
-            guard ChatFileLinks.isInternalURL(url) else { return .systemAction }
-            if let path = ChatFileLinks.filePath(from: url) { onOpenFile?(path) }
+            if ChatFileLinks.isInternalURL(url) {
+                if let path = ChatFileLinks.filePath(from: url) { onOpenFile?(path) }
+                return .handled
+            }
+            // iOS opens no path without a scheme: the app shows the file or says why not.
+            guard let onOpenFile, let path = ChatFileLinks.linkedPath(url.absoluteString) else { return .systemAction }
+            onOpenFile(path)
             return .handled
         })
         .overlay(alignment: .topLeading) { copyProbe }
