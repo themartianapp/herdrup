@@ -12,6 +12,7 @@ import {
   handleAuthorize,
   handleAuthorizeContinue,
   handleAuthorizeStatus,
+  handleOwnerPage,
   handleRegister,
   handleRevoke,
   handleToken,
@@ -21,6 +22,7 @@ import {
 export { McpAccount } from "./accounts";
 export { McpRequest } from "./requests";
 
+const OWNER_PATH = /^\/approve\/([^/]+)$/;
 const AUTHORIZE_SUBPATH = /^\/oauth\/authorize\/([^/]+)\/(status|continue)$/;
 
 async function route(request: Request, env: Env): Promise<Response> {
@@ -44,6 +46,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     case "/oauth/revoke":
       return handleRevoke(request, env);
   }
+  const owner = OWNER_PATH.exec(path);
+  if (owner !== null) return handleOwnerPage(request, env, owner[1]!);
   const sub = AUTHORIZE_SUBPATH.exec(path);
   if (sub !== null) return sub[2] === "status" ? handleAuthorizeStatus(request, env, sub[1]!) : handleAuthorizeContinue(request, env, sub[1]!);
   if (path.startsWith("/v1/mcp/")) return handleApp(request, env, path);

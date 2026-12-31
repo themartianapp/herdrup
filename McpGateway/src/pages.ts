@@ -15,9 +15,11 @@ const STYLE = `
 body { margin: 0; padding: 48px 20px; line-height: 1.5; }
 main { max-width: 440px; margin: 0 auto; }
 h1 { font-size: 1.35rem; margin: 0 0 16px; }
+h2 { font-size: 1.05rem; margin: 28px 0 8px; }
 p { margin: 0 0 14px; }
 .code { font: 600 1.6rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.15em; margin: 8px 0 18px; }
-.button { display: inline-block; padding: 10px 16px; border: 1px solid currentColor; border-radius: 8px; color: inherit; text-decoration: none; }
+.button { display: inline-block; padding: 10px 16px; border: 1px solid currentColor; border-radius: 999px; background: none; color: inherit; font: inherit; text-decoration: none; cursor: pointer; }
+.message { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; padding: 12px 14px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 8px; font: inherit; font-size: 0.92rem; margin: 0 0 14px; }
 .muted { opacity: 0.7; font-size: 0.92rem; }
 `;
 
@@ -67,23 +69,37 @@ export interface ApprovalView {
   humanCode: string;
 }
 
+const appLink = (rid: string): string => `herdrup://mcp-connect?gateway=${encodeURIComponent(ISSUER)}&request=${encodeURIComponent(rid)}`;
+
 /** The page the client opens: what is connecting, the human code to type in HerdrUp (proof that
- *  whoever approves is looking at this page), and a poll that continues to the client once the
- *  app approves. */
+ *  whoever approves sees this page or was sent the code by who does), and a poll that continues to
+ *  the client once the app approves. The agents may be someone else's: then this page's own address
+ *  is no use to them (opened again, it starts another request with another code), so it offers a
+ *  message to send instead. */
 export function approvalPage(view: ApprovalView): Response {
-  const appLink = `herdrup://mcp-connect?gateway=${encodeURIComponent(ISSUER)}&request=${encodeURIComponent(view.rid)}`;
   const statusUrl = `/oauth/authorize/${view.rid}/status`;
   const continueUrl = `/oauth/authorize/${view.rid}/continue`;
   const body = `<h1>Connect ${escape(view.clientName)} to HerdrUp</h1>
-<p><strong>${escape(view.clientName)}</strong> (returns to <strong>${escape(view.redirectHost)}</strong>) wants to read and message agents you choose.</p>
-<p>Open HerdrUp on your Mac, iPhone or iPad to choose the agents.</p>
-<p><a class="button" href="${escape(appLink)}">Open HerdrUp</a></p>
-<p>HerdrUp asks for this code before it connects anything. Type it there:</p>
+<p><strong>${escape(view.clientName)}</strong> (returns to <strong>${escape(view.redirectHost)}</strong>) wants to read and message HerdrUp agents.</p>
+<h2>They are your agents</h2>
+<p>Open HerdrUp, type this code there and choose the agents.</p>
 <p class="code">${escape(view.humanCode)}</p>
+<p><a class="button" href="${escape(appLink(view.rid))}">Open HerdrUp</a></p>
+<h2>They are someone else's agents</h2>
+<p>Send them this message. They approve, and this page continues by itself.</p>
+<pre class="message" id="message">${escape(ownerMessage(view))}</pre>
+<p><button class="button" id="copy" type="button">Copy message</button></p>
+<h2>Keep this page open</h2>
 <p id="status" class="muted" role="status">Waiting for approval in HerdrUp…</p>
 <noscript><p><a class="button" href="${escape(continueUrl)}">I approved it in HerdrUp, continue</a></p></noscript>`;
   const script = `(() => {
   const status = document.getElementById("status");
+  const copy = document.getElementById("copy"), message = document.getElementById("message");
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(message.textContent); copy.textContent = "Copied"; }
+    catch { getSelection().selectAllChildren(message); copy.textContent = "Selected: copy it now"; }
+    setTimeout(() => { copy.textContent = "Copy message"; }, 4000);
+  });
   const tick = async () => {
     let state = "pending";
     try {
@@ -99,6 +115,27 @@ export function approvalPage(view: ApprovalView): Response {
   setTimeout(tick, 2000);
 })();`;
   return page("Connect to HerdrUp", body, script);
+}
+
+/** What whoever is connecting sends to the owner of the agents. */
+function ownerMessage(view: ApprovalView): string {
+  return `Please connect ${view.clientName} to your HerdrUp agents for me.
+1. Open ${ISSUER}/approve/${view.rid}
+2. Type this code in HerdrUp: ${view.humanCode}
+It works for 15 minutes.`;
+}
+
+/** What that link opens for the owner. It says nothing about the request, not even whether there is
+ *  one: whoever holds the link may have it from anywhere, and the app asks with the owner's account. */
+export function ownerPage(rid: string): Response {
+  return page(
+    "Connect to HerdrUp",
+    `<h1>Someone wants to connect an AI app to your agents</h1>
+<p>Open HerdrUp, type the code they sent you, and choose the agents. The app can then read those agents and give them work.</p>
+<p><a class="button" href="${escape(appLink(rid))}">Open HerdrUp</a></p>
+<p>Only do this if you know who sent you the link and expected it.</p>
+<p class="muted">Nothing opens? HerdrUp must be installed on this device, with you signed in.</p>`,
+  );
 }
 
 /** /continue before the app has approved. */

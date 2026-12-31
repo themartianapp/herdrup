@@ -7,7 +7,7 @@ import { b64url, constantTimeEqual, ID_PATTERN, randomBytes, randomId, sha256b64
 import { ClientError, redirectHost, redirectMatches, register, resolveClient, type Client } from "./clients";
 import { ACCESS_TTL_MS, CODE_TTL_MS, ISSUER, REFRESH_TTL_MS, REQUEST_TTL_MS, RESOURCE, type Env } from "./env";
 import { BodyError, clientIp, json, log, readJsonObject, readText, underLimit, type Endpoint } from "./http";
-import { approvalPage, errorPage, notYetPage } from "./pages";
+import { approvalPage, errorPage, notYetPage, ownerPage } from "./pages";
 import { connectionInput, type Redeemed } from "./requests";
 import { Keyring } from "./seal";
 import type { AccessToken, CodeToken, RefreshToken, TokenMachine } from "./tokens";
@@ -170,6 +170,13 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
   const page = approvalPage({ rid, clientName: client.name, redirectHost: redirectHost(redirectUri), humanCode: code });
   page.headers.append("Set-Cookie", `${cookieName(rid)}=${secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${REQUEST_TTL_MS / 1000}`);
   return page;
+}
+
+export async function handleOwnerPage(request: Request, env: Env, rid: string): Promise<Response> {
+  if (request.method !== "GET") return json(405, { error: "method_not_allowed" }, { Allow: "GET" });
+  if (!(await underLimit(env.OAUTH_LIMIT, request))) return errorPage(429, "Too many attempts. Wait a minute and try again.");
+  if (!ID_PATTERN.test(rid)) return errorPage(404, "This link is not complete. Ask for it again.");
+  return ownerPage(rid);
 }
 
 export async function handleAuthorizeStatus(request: Request, env: Env, rid: string): Promise<Response> {
