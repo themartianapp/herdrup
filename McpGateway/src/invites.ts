@@ -31,7 +31,6 @@ export async function inviteIdOf(secret: string): Promise<string> {
 
 /** The addresses of one invite: its own authorization server (issuer) and protected resource. */
 export interface InviteUrls {
-  page: string;
   issuer: string;
   resource: string;
   resourceMetadata: string;
@@ -39,7 +38,7 @@ export interface InviteUrls {
 
 export function inviteUrls(secret: string): InviteUrls {
   const issuer = `${ISSUER}/i/${secret}`;
-  return { page: issuer, issuer, resource: `${issuer}/mcp`, resourceMetadata: `${ISSUER}/.well-known/oauth-protected-resource/i/${secret}/mcp` };
+  return { issuer, resource: `${issuer}/mcp`, resourceMetadata: `${ISSUER}/.well-known/oauth-protected-resource/i/${secret}/mcp` };
 }
 
 const INVITE_RESOURCE = /^https:\/\/mcp\.herdrup\.app\/i\/([A-Za-z0-9_-]{43})\/mcp\/?$/;
@@ -64,15 +63,6 @@ export interface InviteAttempt {
   code_challenge: string;
   state: string | null;
   expires_ms: number;
-}
-
-/** What the token call presents with an invite's code. */
-export interface InviteProof {
-  client_id: string | null;
-  redirect_uri: string | null;
-  /** SHA-256 of a well-formed code_verifier; null when it is missing or malformed. */
-  verifier_hash: string | null;
-  resource_ok: boolean;
 }
 
 /** McpInvite: which account invite `idFromName(invite id)` belongs to. Nothing else, and never

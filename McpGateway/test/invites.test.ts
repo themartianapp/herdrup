@@ -1,5 +1,6 @@
 import { SELF, env, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DRAFT_TTL_MS, MAX_INVITE_ATTEMPTS } from "../src/invites";
 import { aiAppGuides } from "../src/pages";
 import { ORIGIN, REDIRECT, appFetch, callTool, connect, fakeHost, installDoubles, machineFor, pkce, registerClient, tokenRequest, type FakeHost, type MockAccounts, type MockRelay, type Tokens } from "./helpers";
 
@@ -81,7 +82,7 @@ interface Opened {
 }
 
 /** The invite's authorize page, as an AI app sends the colleague's browser to it. */
-async function openAuthorize(secret: string, options: { clientId?: string; cookie?: string; redirectUri?: string } = {}): Promise<Opened> {
+async function openAuthorize(secret: string, options: { clientId?: string; cookie?: string; redirectUri?: string; resource?: string } = {}): Promise<Opened> {
   const redirectUri = options.redirectUri ?? REDIRECT;
   const clientId = options.clientId ?? (await registerClient());
   const { verifier, challenge } = await pkce();
@@ -92,7 +93,7 @@ async function openAuthorize(secret: string, options: { clientId?: string; cooki
     code_challenge: challenge,
     code_challenge_method: "S256",
     state: "st-inv",
-    resource: `${ORIGIN}/i/${secret}/mcp`,
+    resource: options.resource ?? `${ORIGIN}/i/${secret}/mcp`,
   });
   const response = await SELF.fetch(`${ORIGIN}/i/${secret}/oauth/authorize?${params}`, {
     redirect: "manual",
@@ -245,6 +246,15 @@ describe("invite app API", () => {
     expect(connections).toEqual([expect.objectContaining({ cid: invite.invite_id, label: "Ada's agents", end_reason: "expired_unredeemed" })]);
   });
 
+  it("lets a draft live 15 minutes, and not finish after", async () => {
+    const who = owner();
+    const invite = await createInvite(who.token);
+    expect(invite.expires_ms - Date.now()).toBeGreaterThan(DRAFT_TTL_MS - 60_000);
+    expect(invite.expires_ms - Date.now()).toBeLessThanOrEqual(15 * 60_000);
+    await setInvite(who.account, "UPDATE invite SET expires_ms = ? WHERE invite_id = ?", Date.now() - 1, invite.invite_id);
+    expect((await finish(who.token, invite.invite_id, [host()])).status).toBe(404);
+  });
+
   it("allows PUT in the preflight", async () => {
     const response = await SELF.fetch(`${ORIGIN}/v1/mcp/invites/x`, { method: "OPTIONS", headers: { Origin: "https://guest.herdrup.app" } });
     expect(response.headers.get("Access-Control-Allow-Methods")).toContain("PUT");
@@ -286,6 +296,58 @@ describe("invite connection", () => {
     // Refreshing names the invite's resource too.
     const refreshed = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: opened.clientId, resource: invite.url });
     expect(refreshed.status).toBe(200);
+  });
+
+  it("loses nothing when making the connection fails, and the same token call then works", async () => {
+    const invite = await readyInvite();
+    const opened = await openAuthorize(invite.secret);
+    const code = await codeFrom(opened, invite.secret);
+    await setInvite(invite.account, "CREATE TRIGGER fail_connection BEFORE INSERT ON connection BEGIN SELECT RAISE(ABORT, 'test'); END");
+    expect((await redeem(opened, invite.secret, code)).status).toBe(500);
+    // The invite and its code are as they were.
+    expect(await (await appFetch("/v1/mcp/invites", invite.token)).json()).toEqual([expect.objectContaining({ invite_id: invite.invite_id })]);
+    expect(await (await appFetch("/v1/mcp/connections", invite.token)).json()).toEqual([]);
+    await setInvite(invite.account, "DROP TRIGGER fail_connection");
+    expect((await redeem(opened, invite.secret, code)).status).toBe(200);
+    expect(await (await appFetch("/v1/mcp/connections", invite.token)).json()).toEqual([expect.objectContaining({ cid: invite.invite_id, ended_ms: null })]);
+    expect(await (await appFetch("/v1/mcp/invites", invite.token)).json()).toEqual([]);
+    expect((await redeem(opened, invite.secret, code)).status).toBe(400);
+  });
+
+  it("refuses another client's id or another invite's resource at redemption, and keeps the invite", async () => {
+    const invite = await readyInvite();
+    const other = await readyInvite();
+    const cases: Record<string, string>[] = [{ client_id: await registerClient() }, { resource: other.url }];
+    for (const overrides of cases) {
+      const opened = await openAuthorize(invite.secret);
+      const response = await redeem(opened, invite.secret, await codeFrom(opened, invite.secret), overrides);
+      expect(response.status).toBe(400);
+      expect(((await response.json()) as { error: string }).error).toBe("invalid_grant");
+      expect(await (await appFetch("/v1/mcp/invites", invite.token)).json()).toEqual([expect.objectContaining({ invite_id: invite.invite_id })]);
+    }
+  });
+
+  it("refuses another invite's resource on the authorize page and at refresh", async () => {
+    const invite = await readyInvite();
+    const other = await readyInvite();
+    const refused = await openAuthorize(invite.secret, { resource: other.url });
+    expect(refused.response.status).toBe(302);
+    expect(new URL(refused.response.headers.get("Location")!).searchParams.get("error")).toBe("invalid_target");
+    const opened = await openAuthorize(invite.secret);
+    const tokens = (await (await redeem(opened, invite.secret, await codeFrom(opened, invite.secret))).json()) as Tokens;
+    const refresh = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: opened.clientId, resource: other.url });
+    expect(refresh.status).toBe(400);
+    expect(((await refresh.json()) as { error: string }).error).toBe("invalid_target");
+  });
+
+  it("never evicts the authorization holding the live code, however often the page opens", async () => {
+    const invite = await readyInvite();
+    const first = await openAuthorize(invite.secret);
+    const code = await codeFrom(first, invite.secret);
+    // The claimed authorization is the oldest, the first to go if it were not protected.
+    await setInvite(invite.account, "UPDATE invite_attempt SET expires_ms = expires_ms - 60000 WHERE jti IS NOT NULL");
+    for (let i = 0; i < MAX_INVITE_ATTEMPTS; i++) expect((await openAuthorize(invite.secret, { cookie: first.cookie! })).response.status).toBe(200);
+    expect((await redeem(first, invite.secret, code)).status).toBe(200);
   });
 
   it("connects nobody before the app finishes the invite", async () => {
@@ -518,6 +580,50 @@ describe("invite metadata", () => {
     expect((await SELF.fetch(`${ORIGIN}/.well-known/oauth-authorization-server/i/short`)).status).toBe(404);
     // The ordinary documents are untouched.
     expect(await (await SELF.fetch(`${ORIGIN}/.well-known/oauth-authorization-server`)).json()).toMatchObject({ issuer: ORIGIN, authorization_endpoint: `${ORIGIN}/oauth/authorize` });
+  });
+
+  // Every address rmcp, the MCP TypeScript SDK and the Python SDK derive from the invite's MCP
+  // address (/i/S/mcp) or from its issuer (/i/S), inserted before the path or appended to it.
+  it("answers every client's candidate address with the invite's own documents", async () => {
+    const secret = "S".repeat(43);
+    const issuer = `${ORIGIN}/i/${secret}`;
+    const resource = { resource: `${issuer}/mcp`, authorization_servers: [issuer] };
+    const server = { issuer, authorization_endpoint: `${issuer}/oauth/authorize` };
+    const candidates: [string, object][] = [
+      [`/.well-known/oauth-protected-resource/i/${secret}/mcp`, resource],
+      [`/i/${secret}/mcp/.well-known/oauth-protected-resource`, resource],
+      ...["oauth-authorization-server", "openid-configuration"].flatMap((name): [string, object][] => [
+        [`/.well-known/${name}/i/${secret}`, server],
+        [`/i/${secret}/.well-known/${name}`, server],
+        [`/.well-known/${name}/i/${secret}/mcp`, server],
+        [`/i/${secret}/mcp/.well-known/${name}`, server],
+      ]),
+    ];
+    for (const [path, document] of candidates) {
+      const response = await SELF.fetch(`${ORIGIN}${path}`);
+      expect(response.status, path).toBe(200);
+      expect(await response.json(), path).toMatchObject(document);
+    }
+    for (const path of [
+      `/.well-known/oauth-protected-resource/i/${secret}`,
+      `/.well-known/oauth-authorization-server/i/${secret}/other`,
+      `/.well-known/openid-configuration/i/${secret}/mcp/x`,
+      `/i/${secret}/mcp/.well-known/other`,
+      `/i/${secret}/${"C".repeat(34)}/mcp`,
+      `/i/${secret}/${"C".repeat(34)}/.well-known/oauth-authorization-server`,
+    ]) {
+      expect((await SELF.fetch(`${ORIGIN}${path}`)).status, path).toBe(404);
+    }
+  });
+
+  it("sends a client that reached the ordinary issuer with an invite's resource back with an error", async () => {
+    const invite = await readyInvite();
+    const clientId = await registerClient();
+    const { challenge } = await pkce();
+    const params = new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", state: "s", resource: invite.url });
+    const response = await SELF.fetch(`${ORIGIN}/oauth/authorize?${params}`, { redirect: "manual", headers: { "CF-Connecting-IP": "203.0.113.1" } });
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get("Location")!).searchParams.get("error")).toBe("invalid_target");
   });
 });
 

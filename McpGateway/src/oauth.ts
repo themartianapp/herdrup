@@ -7,7 +7,7 @@ import { b64url, constantTimeEqual, ID_PATTERN, randomBytes, randomId, sha256b64
 import { ClientError, redirectHost, redirectMatches, register, resolveClient, type Client } from "./clients";
 import { ACCESS_TTL_MS, CODE_TTL_MS, ISSUER, REFRESH_TTL_MS, REQUEST_TTL_MS, RESOURCE, type Env } from "./env";
 import { BodyError, clientIp, json, log, readJsonObject, readText, underLimit, type Endpoint } from "./http";
-import { INVITE_SECRET, inviteCookieName, inviteIdOf, inviteStub, inviteUrls, isInviteResource, type InviteProof, type InviteUrls } from "./invites";
+import { INVITE_SECRET, inviteCookieName, inviteIdOf, inviteStub, inviteUrls, isInviteResource, type InviteUrls } from "./invites";
 import {
   approvalPage,
   errorPage,
@@ -19,7 +19,7 @@ import {
   notYetPage,
   ownerPage,
 } from "./pages";
-import { connectionInput, type ApprovedMachine, type Redeemed } from "./requests";
+import { connectionInput, proofMismatch, type ApprovedMachine, type RedemptionProof } from "./requests";
 import { Keyring } from "./seal";
 import type { AccessToken, CodeToken, InviteCodeToken, RefreshToken, TokenMachine } from "./tokens";
 
@@ -398,17 +398,20 @@ async function tokenResponse(keys: Keyring, base: Omit<AccessToken, "exp">, gen:
   });
 }
 
-/** Verifies everything the code grant must match; the code is already consumed. */
-async function checkRedeemed(redeemed: Redeemed, form: URLSearchParams): Promise<string | null> {
-  if (form.get("client_id") !== redeemed.client_id) return "client_id does not match the authorization";
-  if (form.get("redirect_uri") !== redeemed.redirect_uri) return "redirect_uri does not match the authorization";
+/** What the token call presents with a code; `resourceOk` tells whether a resource sent names
+ *  the code's own (ours, or the invite's). */
+async function proofOf(form: URLSearchParams, resourceOk: (resource: string) => boolean | Promise<boolean>): Promise<RedemptionProof> {
   const resource = form.get("resource");
-  if (resource !== null && !isOurResource(resource)) return "resource does not match the authorization";
   const verifier = form.get("code_verifier");
-  if (verifier === null || !CODE_VERIFIER.test(verifier)) return "code_verifier is missing or malformed";
-  if (!constantTimeEqual(await sha256b64(verifier), redeemed.code_challenge)) return "code_verifier does not match the code_challenge";
-  return null;
+  return {
+    client_id: form.get("client_id"),
+    redirect_uri: form.get("redirect_uri"),
+    verifier_hash: verifier !== null && CODE_VERIFIER.test(verifier) ? await sha256b64(verifier) : null,
+    resource_ok: resource === null || (await resourceOk(resource)),
+  };
 }
+
+const TOO_MANY_CONNECTIONS = "this HerdrUp account has too many AI app connections; remove one in HerdrUp";
 
 /** The token's rate-limit key: the connection or request it names, so every user behind one AI
  *  app's shared address has a budget of their own. A token that doesn't open spends the
@@ -431,7 +434,7 @@ async function codeGrant(env: Env, keys: Keyring, code: CodeToken | null, form: 
   // connection: the app created herdr grants for it.
   const input = await connectionInput(redeemed);
   const account = accountStub(env, redeemed.account);
-  const mismatch = await checkRedeemed(redeemed, form);
+  const mismatch = proofMismatch(redeemed, await proofOf(form, isOurResource));
   if (mismatch !== null) {
     log("/oauth/token", "code_mismatch");
     await account.recordEnded(redeemed.rid, input, "redemption_failed", now);
@@ -446,28 +449,22 @@ async function codeGrant(env: Env, keys: Keyring, code: CodeToken | null, form: 
   const created = await account.create(redeemed.rid, input, now);
   if (created === null) {
     log("/oauth/token", "too_many_connections");
-    return oauthError(400, "invalid_grant", "this HerdrUp account has too many AI app connections; remove one in HerdrUp");
+    return oauthError(400, "invalid_grant", TOO_MANY_CONNECTIONS);
   }
   log("/oauth/token", "issued");
   return tokenResponse(keys, { cid: created.cid, acct: redeemed.account, priv: b64url(secret), machines: tokenMachines(redeemed.machines) }, created.gen, input.client_hash, now);
 }
 
-/** An invite's code: the account redeems it in one step, so of two token calls (or two codes)
- *  at most one uses the invite up. The connection is then an ordinary one, named by the invite
- *  id, with the Noise key the app granted as the invite's device_pub. */
+/** An invite's code: the account redeems it and makes the connection in one step, so of two
+ *  token calls (or two codes) at most one uses the invite up, and a failure part way loses
+ *  nothing. The connection is an ordinary one, named by the invite id, with the Noise key the
+ *  app granted as the invite's device_pub. */
 async function inviteCodeGrant(env: Env, keys: Keyring, code: InviteCodeToken, form: URLSearchParams, now: number): Promise<Response> {
   if (code.exp <= now || !ID_PATTERN.test(code.inv) || !ID_PATTERN.test(code.aid)) {
     log("/oauth/token", "bad_code");
     return oauthError(400, "invalid_grant", "the code is invalid or expired");
   }
-  const resource = form.get("resource");
-  const verifier = form.get("code_verifier");
-  const proof: InviteProof = {
-    client_id: form.get("client_id"),
-    redirect_uri: form.get("redirect_uri"),
-    verifier_hash: verifier !== null && CODE_VERIFIER.test(verifier) ? await sha256b64(verifier) : null,
-    resource_ok: resource === null || (await isInviteResource(resource, code.inv)),
-  };
+  const proof = await proofOf(form, (resource) => isInviteResource(resource, code.inv));
   const account = accountStub(env, code.acct);
   const redeemed = await account.redeemInvite(code.inv, code.aid, code.jti, proof, now);
   switch (redeemed.outcome) {
@@ -477,23 +474,21 @@ async function inviteCodeGrant(env: Env, keys: Keyring, code: InviteCodeToken, f
     case "mismatch":
       log("/oauth/token", "code_mismatch");
       return oauthError(400, "invalid_grant", redeemed.reason);
+    case "too_many_connections":
+      log("/oauth/token", "too_many_connections");
+      return oauthError(400, "invalid_grant", TOO_MANY_CONNECTIONS);
     case "ok":
       break;
   }
-  const input = await connectionInput(redeemed);
   const secret = await keys.noiseSecret(redeemed.kid, code.inv);
   if (secret === null) {
+    // The connection exists already: end it, and the app revokes its grants.
     log("/oauth/token", "kid_retired");
-    await account.recordEnded(code.inv, input, "redemption_failed", now);
+    await account.end(code.inv, "redemption_failed", now);
     return oauthError(400, "invalid_grant", "the authorization expired");
   }
-  const created = await account.create(code.inv, input, now);
-  if (created === null) {
-    log("/oauth/token", "too_many_connections");
-    return oauthError(400, "invalid_grant", "this HerdrUp account has too many AI app connections; remove one in HerdrUp");
-  }
   log("/oauth/token", "issued");
-  return tokenResponse(keys, { cid: created.cid, acct: code.acct, priv: b64url(secret), machines: tokenMachines(redeemed.machines) }, created.gen, input.client_hash, now);
+  return tokenResponse(keys, { cid: code.inv, acct: code.acct, priv: b64url(secret), machines: tokenMachines(redeemed.machines) }, redeemed.gen, redeemed.client_hash, now);
 }
 
 const tokenMachines = (machines: ApprovedMachine[]): TokenMachine[] =>

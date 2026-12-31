@@ -38,8 +38,8 @@ grant and serves only the MCP method set on the granted agents.
 | `GET /i/S` | The link as a person opens it: "{from} shared {what} with you" ("an agent" or "N agents" without `what`, "… was shared with you" without `from`), the number of agents when several share one `what`, the MCP address to copy and folded help per app. Reading it never uses the invite up |
 | `GET /i/S/CODE` | The same, with a guest chat invitation (`CODE`: exactly 34 base64url characters, herdr's short guest code) offered first as "Chat in the browser" on `guest.herdrup.app/i/CODE`. The gateway does not look `CODE` up; once the invite is dead the chat is still offered |
 | `POST /i/S/mcp` | As `/mcp`; its 401 names `/.well-known/oauth-protected-resource/i/S/mcp` |
-| `GET /.well-known/oauth-protected-resource/i/S/mcp` | Resource `https://mcp.herdrup.app/i/S/mcp`, authorization server `https://mcp.herdrup.app/i/S` |
-| `GET /.well-known/oauth-authorization-server/i/S`, `/.well-known/openid-configuration/i/S`, `/i/S/.well-known/oauth-authorization-server`, `/i/S/.well-known/openid-configuration` | The invite's issuer `https://mcp.herdrup.app/i/S` and `authorization_endpoint` `…/i/S/oauth/authorize`; registration, token and revocation are shared |
+| `GET /.well-known/oauth-protected-resource/i/S/mcp`, `/i/S/mcp/.well-known/oauth-protected-resource` | Resource `https://mcp.herdrup.app/i/S/mcp`, authorization server `https://mcp.herdrup.app/i/S` |
+| `GET /.well-known/oauth-authorization-server/i/S`, `/.well-known/openid-configuration/i/S`, `/i/S/.well-known/oauth-authorization-server`, `/i/S/.well-known/openid-configuration`, and the same four for `/i/S/mcp` (clients that derive them from the MCP address) | The invite's issuer `https://mcp.herdrup.app/i/S` and `authorization_endpoint` `…/i/S/oauth/authorize`; registration, token and revocation are shared |
 | `GET /i/S/oauth/authorize` | The invite's authorize page: "Connect {client} to HerdrUp", "{from} invited you to use {what}.", the redirect host and one Connect button. Same parameter checks as `/oauth/authorize` |
 | `POST /i/S/oauth/authorize/A/connect` | The Connect button (fetch, same origin, bound to the invite's `__Host-` cookie): `{redirect}` to `redirect_uri?code&state&iss` with `iss` the invite's issuer |
 
@@ -59,7 +59,8 @@ completes it:
    it is live, another browser gets the gone answer; the same browser may start again, which
    replaces its code.
 3. Redeeming the code with the matching client, redirect, resource and PKCE verifier uses the invite
-   up and creates the connection (its id is the invite id, its label the invite's label). A
+   up and creates the connection (its id is the invite id, its label the invite's label) in one
+   transaction, so a failure part way leaves the invite and its code ready for a retry. A
    redemption that does not match spends the code and leaves the invite ready. A code that expires
    unredeemed frees the invite for anyone with the link: retrying with the same link works.
 
@@ -118,7 +119,7 @@ npx wrangler deploy
   | Binding | Namespace | Limit | Key |
   |---|---|---|---|
   | `OAUTH_LIMIT` | 3201 | 30 | IP: `/oauth/authorize`, `/continue`, `/approve/R`, the invite pages (`/i/S`, `/i/S/CODE`, `/i/S/oauth/authorize`, Connect), and token or revoke calls whose token does not open |
-| `TOKEN_LIMIT` | 3205 | 10 | `/oauth/token` and `/oauth/revoke`: the code's request or invite, or the token's connection |
+  | `TOKEN_LIMIT` | 3205 | 10 | `/oauth/token` and `/oauth/revoke`: the code's request or invite, or the token's connection |
   | `REGISTER_LIMIT` | 3206 | 300 | IP: `/oauth/register`, which stores nothing |
   | `STATUS_LIMIT` | 3202 | 60 | IP: the approval page's status poll |
   | `APP_LIMIT` | 3203 | 60 | IP: the apps' `/v1/mcp/*` API |

@@ -81,7 +81,7 @@ async function dispatch(message: RpcMessage, token: AccessToken, env: Env, clock
 
 /** `metadata` is the resource metadata of the URL called: /mcp's, or an invite's (/i/S/mcp).
  *  Either way the token alone decides access. */
-export async function handleMcp(request: Request, env: Env, clock: Clock = realClock, metadata = RESOURCE_METADATA_URL): Promise<Response> {
+export async function handleMcp(request: Request, env: Env, metadata = RESOURCE_METADATA_URL, clock: Clock = realClock): Promise<Response> {
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
   if (!originAllowed(env, request.headers.get("Origin"))) {
     log("/mcp", "bad_origin");

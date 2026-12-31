@@ -10,10 +10,10 @@
 // the app revokes its herdr grants and then deletes the row. Only that delete removes a row.
 
 import { DurableObject } from "cloudflare:workers";
-import { constantTimeEqual, randomId } from "./bytes";
+import { constantTimeEqual, randomId, sha256b64 } from "./bytes";
 import type { Env } from "./env";
-import { DRAFT_TTL_MS, INVITE_TTL_MS, MAX_INVITE_ATTEMPTS, MAX_OPEN_INVITES, type InviteAttempt, type InviteProof } from "./invites";
-import type { ApprovedMachine } from "./requests";
+import { DRAFT_TTL_MS, INVITE_TTL_MS, MAX_INVITE_ATTEMPTS, MAX_OPEN_INVITES, type InviteAttempt } from "./invites";
+import { connectionMachines, proofMismatch, type ApprovedMachine, type RedemptionProof } from "./requests";
 
 /** A machine of a connection as the account lists it. */
 export interface ConnectionMachine {
@@ -89,7 +89,8 @@ export interface InviteView {
 export type FinishOutcome = { outcome: "ok"; expires_ms: number } | { outcome: "not_found" } | { outcome: "not_draft" };
 export type ClaimOutcome = { outcome: "issued"; redirect_uri: string; state: string | null } | { outcome: "gone" } | { outcome: "forbidden" };
 export type InviteRedeemOutcome =
-  | { outcome: "ok"; kid: string; label: string; machines: ApprovedMachine[]; client_id: string; client_name: string }
+  | { outcome: "ok"; kid: string; machines: ApprovedMachine[]; client_hash: string; gen: number }
+  | { outcome: "too_many_connections" }
   | { outcome: "mismatch"; reason: string }
   | { outcome: "invalid" };
 
@@ -116,19 +117,6 @@ interface AttemptRow extends Record<string, SqlStorageValue> {
   expires_ms: number;
   jti: string | null;
   code_exp: number | null;
-}
-
-const connectionMachines = (machines: ApprovedMachine[]): ConnectionMachine[] =>
-  machines.map(({ host_id, machine_label, grant_id, agent_count }) => ({ host_id, machine_label, grant_id, agent_count }));
-
-/** Why a code redemption does not match its authorization; null when it does. */
-function proofMismatch(attempt: AttemptRow, proof: InviteProof): string | null {
-  if (proof.client_id !== attempt.client_id) return "client_id does not match the authorization";
-  if (proof.redirect_uri !== attempt.redirect_uri) return "redirect_uri does not match the authorization";
-  if (!proof.resource_ok) return "resource does not match the authorization";
-  if (proof.verifier_hash === null) return "code_verifier is missing or malformed";
-  if (!constantTimeEqual(proof.verifier_hash, attempt.code_challenge)) return "code_verifier does not match the code_challenge";
-  return null;
 }
 
 interface ConnectionRow extends Record<string, SqlStorageValue> {
@@ -321,19 +309,29 @@ export class McpAccount extends DurableObject<Env> {
     return { outcome: "issued", redirect_uri: attempt.redirect_uri, state: attempt.state };
   }
 
-  /** Redeems the invite's live code: the first call with it spends it, and only one that also
-   *  matches its authorization uses the invite up. A mismatch leaves the invite to its holder. */
-  redeemInvite(inviteId: string, aid: string, jti: string, proof: InviteProof, now: number): InviteRedeemOutcome {
-    this.#pruneInvites(now);
-    const invite = this.#ready(inviteId);
-    const attempt = this.#sql.exec<AttemptRow>("SELECT * FROM invite_attempt WHERE aid = ? AND invite_id = ?", aid, inviteId).toArray()[0];
-    if (invite === undefined || attempt === undefined || attempt.jti === null || !constantTimeEqual(attempt.jti, jti) || (attempt.code_exp ?? 0) <= now) return { outcome: "invalid" };
-    this.#sql.exec("DELETE FROM invite_attempt WHERE aid = ?", aid);
-    const reason = proofMismatch(attempt, proof);
-    if (reason !== null) return { outcome: "mismatch", reason };
-    this.#sql.exec("DELETE FROM invite WHERE invite_id = ?", inviteId);
-    this.#sql.exec("DELETE FROM invite_attempt WHERE invite_id = ?", inviteId);
-    return { outcome: "ok", kid: invite.kid, label: invite.label!, machines: JSON.parse(invite.machines!) as ApprovedMachine[], client_id: attempt.client_id, client_name: attempt.client_name };
+  /** Redeems the invite's live code and makes its connection `inviteId`, in one transaction: a
+   *  failure part way leaves the invite and its code as they were, so the same token call can
+   *  be retried. The first call with the code spends it; only one that also matches its
+   *  authorization uses the invite up (a mismatch leaves the invite to its holder). Over the
+   *  connection cap the connection is recorded as ended, as for any approval. */
+  async redeemInvite(inviteId: string, aid: string, jti: string, proof: RedemptionProof, now: number): Promise<InviteRedeemOutcome> {
+    // Hashed before anything is read, so that what follows runs without a pause.
+    const clientHash = await sha256b64(proof.client_id ?? "");
+    return this.ctx.storage.transactionSync((): InviteRedeemOutcome => {
+      this.#prune(now);
+      const invite = this.#ready(inviteId);
+      const attempt = this.#sql.exec<AttemptRow>("SELECT * FROM invite_attempt WHERE aid = ? AND invite_id = ?", aid, inviteId).toArray()[0];
+      if (invite === undefined || attempt === undefined || attempt.jti === null || !constantTimeEqual(attempt.jti, jti) || (attempt.code_exp ?? 0) <= now) return { outcome: "invalid" };
+      this.#sql.exec("DELETE FROM invite_attempt WHERE aid = ?", aid);
+      const reason = proofMismatch(attempt, proof);
+      if (reason !== null) return { outcome: "mismatch", reason };
+      this.#sql.exec("DELETE FROM invite WHERE invite_id = ?", inviteId);
+      this.#sql.exec("DELETE FROM invite_attempt WHERE invite_id = ?", inviteId);
+      const machines = JSON.parse(invite.machines!) as ApprovedMachine[];
+      const input = { label: invite.label!, client_name: attempt.client_name, client_hash: clientHash, machines: connectionMachines(machines) };
+      if (!this.#create(inviteId, input, now)) return { outcome: "too_many_connections" };
+      return { outcome: "ok", kid: invite.kid, machines, client_hash: clientHash, gen: 1 };
+    });
   }
 
   /** Inserts `cid` unless it exists (a retried alarm or call records it once). */
@@ -357,13 +355,15 @@ export class McpAccount extends DurableObject<Env> {
    *  the app still revokes the grants it created for it. */
   create(cid: string, input: ConnectionInput, now: number): { cid: string; gen: number } | null {
     this.#prune(now);
+    return this.#create(cid, input, now) ? { cid, gen: 1 } : null;
+  }
+
+  /** Inserts `cid` live, or ended when the account is at MAX_CONNECTIONS; whether it is live. */
+  #create(cid: string, input: ConnectionInput, now: number): boolean {
     const count = this.#sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM connection WHERE ended_ms IS NULL").one().n;
-    if (count >= MAX_CONNECTIONS) {
-      this.#insert(cid, input, now, "too_many_connections");
-      return null;
-    }
-    this.#insert(cid, input, now, null);
-    return { cid, gen: 1 };
+    const live = count < MAX_CONNECTIONS;
+    this.#insert(cid, input, now, live ? null : "too_many_connections");
+    return live;
   }
 
   /** An approval that never became a live connection, recorded ended under `cid` (its request

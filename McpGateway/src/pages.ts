@@ -232,7 +232,8 @@ export function inviteAuthorizePage(view: InviteAuthorizeView): Response {
       const answer = await response.json();
       if (response.ok && typeof answer.redirect === "string") { location.assign(answer.redirect); return; }
       status.textContent = typeof answer.message === "string" ? answer.message : "This didn't work. Try again.";
-      if (response.status === 429) button.disabled = false;
+      // 403 and 410 are final; anything else may work on another try.
+      if (response.status !== 403 && response.status !== 410) button.disabled = false;
     } catch {
       status.textContent = "This didn't work. Check your connection and try again.";
       button.disabled = false;
