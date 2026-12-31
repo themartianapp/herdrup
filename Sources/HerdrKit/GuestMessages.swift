@@ -136,7 +136,8 @@ public enum GuestPromptPresentation {
             return GuestPromptHeader(name: displayName, how: nil, initial: initial(for: displayName))
 
         case (.guest(let me, _), .guest(let rawName, let via)?):
-            if rawName == me { return nil }
+            // An AI app's connection may carry the reader's name; its messages are not theirs.
+            if via != .mcp, rawName == me { return nil }
             let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let displayName = trimmed.isEmpty ? "Guest" : trimmed
             let how = (via == .mcp) ? "via AI app" : "via HerdrUp"

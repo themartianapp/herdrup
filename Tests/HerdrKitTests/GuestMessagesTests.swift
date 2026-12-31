@@ -182,7 +182,11 @@ final class GuestMessagesTests: XCTestCase {
 
         // Guest's own messages stay on the right (including same-name rule).
         XCTAssertNil(GuestPromptPresentation.header(for: .guest(name: "Maya", via: .herdrup), reader: reader, mcpClientNames: apps))
-        XCTAssertNil(GuestPromptPresentation.header(for: .guest(name: "Maya", via: .mcp), reader: reader, mcpClientNames: apps))
+        // An AI app's connection may carry the reader's name: still not the reader's own message.
+        XCTAssertEqual(
+            GuestPromptPresentation.header(for: .guest(name: "Maya", via: .mcp), reader: reader, mcpClientNames: apps),
+            GuestPromptHeader(name: "Maya", how: "via AI app", initial: "M")
+        )
 
         // Owner goes on the left with name and time only (no "via").
         let ownerHeader = GuestPromptPresentation.header(for: .owner, reader: reader, mcpClientNames: apps)
