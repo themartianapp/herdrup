@@ -145,18 +145,6 @@ final class McpConnectTests: XCTestCase {
 
     // MARK: - Coordinator & Gateway integration tests (desktop `desk_mcp_connect_test.go` vectors)
 
-    private func makeGatewaySession() -> (AccountSession, McpGatewayClient, StubAuthority) {
-        let authority = StubAuthority(signedIn: true)
-        let session = makeStubSession()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [AccountServiceStub.self]
-        let gwClient = McpGatewayClient(
-            baseURLOverride: URL(string: "https://mcp.test")!,
-            urlSession: URLSession(configuration: config)
-        )
-        return (session, gwClient, authority)
-    }
-
     private func testNodePub(_ seed: UInt8) -> String {
         let bytes = (0..<32).map { seed &+ UInt8($0) }
         return Data(bytes).base64EncodedString()
@@ -1238,7 +1226,20 @@ final class McpConnectTests: XCTestCase {
 
 // MARK: - Fake HerdrTransport for MCP grant unit tests
 
-private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
+/// A signed-in session and a gateway client, both against `AccountServiceStub`.
+func makeGatewaySession() -> (AccountSession, McpGatewayClient, StubAuthority) {
+    let authority = StubAuthority(signedIn: true)
+    let session = makeStubSession()
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [AccountServiceStub.self]
+    let gwClient = McpGatewayClient(
+        baseURLOverride: URL(string: "https://mcp.test")!,
+        urlSession: URLSession(configuration: config)
+    )
+    return (session, gwClient, authority)
+}
+
+final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
     private struct StoredGrant {
         var targets: [McpAgentTarget]
         var devicePub: String
