@@ -11,8 +11,11 @@ enum SidePanelFixture {
     case start
     case browser
     case browserComment
-    /// herdr-app's panel with a page that counts taps, beside a report.
+    /// One agent's panel with a page that counts taps, beside a report.
     case page
+
+    /// The agent whose panel shows the fixture; nil for every agent.
+    var onlyAgent: String? { self == .page ? "herdr-app" : nil }
 
     static var current: SidePanelFixture? {
         switch UITestConfig.environment["HERDR_SIDE_PANEL_FIXTURE"]?.lowercased() {
