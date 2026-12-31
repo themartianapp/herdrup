@@ -2,15 +2,26 @@
 // the authorize page, the code and refresh grants, and revocation. Authorization happens in
 // HerdrUp: the browser only waits on the page while the owner picks the agents in the app.
 
-import { accountStub } from "./accounts";
+import { accountStub, type InviteView } from "./accounts";
 import { b64url, constantTimeEqual, ID_PATTERN, randomBytes, randomId, sha256b64 } from "./bytes";
 import { ClientError, redirectHost, redirectMatches, register, resolveClient, type Client } from "./clients";
 import { ACCESS_TTL_MS, CODE_TTL_MS, ISSUER, REFRESH_TTL_MS, REQUEST_TTL_MS, RESOURCE, type Env } from "./env";
 import { BodyError, clientIp, json, log, readJsonObject, readText, underLimit, type Endpoint } from "./http";
-import { approvalPage, errorPage, notYetPage, ownerPage } from "./pages";
-import { connectionInput, type Redeemed } from "./requests";
+import { INVITE_SECRET, inviteCookieName, inviteIdOf, inviteStub, inviteUrls, isInviteResource, type InviteUrls } from "./invites";
+import {
+  approvalPage,
+  errorPage,
+  INVITE_GONE_MESSAGE,
+  INVITE_RESTART_MESSAGE,
+  inviteAuthorizePage,
+  inviteGonePage,
+  inviteLinkPage,
+  notYetPage,
+  ownerPage,
+} from "./pages";
+import { connectionInput, proofMismatch, type ApprovedMachine, type RedemptionProof } from "./requests";
 import { Keyring } from "./seal";
-import type { AccessToken, CodeToken, RefreshToken, TokenMachine } from "./tokens";
+import type { AccessToken, CodeToken, InviteCodeToken, RefreshToken, TokenMachine } from "./tokens";
 
 const HUMAN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
@@ -18,16 +29,23 @@ const CODE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 const MAX_STATE = 1024;
 const MAX_FORM_BYTES = 32 * 1024;
 
-export function protectedResourceMetadata(): Response {
-  return json(200, { resource: RESOURCE, authorization_servers: [ISSUER], bearer_methods_supported: ["header"], resource_name: "HerdrUp" }, { "Cache-Control": "public, max-age=3600" });
+/** The documents of /mcp, or of an invite: its URL is its own resource and it is its own issuer,
+ *  so a client that sends no resource still authorizes in the invite. An invite's documents name
+ *  its secret, so no cache keeps them. */
+export function protectedResourceMetadata(invite?: InviteUrls): Response {
+  const cache: Record<string, string> = invite === undefined ? { "Cache-Control": "public, max-age=3600" } : {};
+  return json(200, { resource: invite?.resource ?? RESOURCE, authorization_servers: [invite?.issuer ?? ISSUER], bearer_methods_supported: ["header"], resource_name: "HerdrUp" }, cache);
 }
 
-export function authorizationServerMetadata(): Response {
+/** Registration, token and revocation are shared; only the issuer and the authorize page are the
+ *  invite's own. */
+export function authorizationServerMetadata(invite?: InviteUrls): Response {
+  const issuer = invite?.issuer ?? ISSUER;
   return json(
     200,
     {
-      issuer: ISSUER,
-      authorization_endpoint: `${ISSUER}/oauth/authorize`,
+      issuer,
+      authorization_endpoint: `${issuer}/oauth/authorize`,
       token_endpoint: `${ISSUER}/oauth/token`,
       registration_endpoint: `${ISSUER}/oauth/register`,
       revocation_endpoint: `${ISSUER}/oauth/revoke`,
@@ -40,7 +58,7 @@ export function authorizationServerMetadata(): Response {
       authorization_response_iss_parameter_supported: true,
       client_id_metadata_document_supported: true,
     },
-    { "Cache-Control": "public, max-age=3600" },
+    invite === undefined ? { "Cache-Control": "public, max-age=3600" } : {},
   );
 }
 
@@ -59,10 +77,11 @@ const isOurResource = (resource: string): boolean => resource === RESOURCE || re
 
 const cookieName = (rid: string): string => `__Host-mcp_${rid}`;
 
-function cookieSecret(request: Request, rid: string): string | null {
+const cookieSecret = (request: Request, rid: string): string | null => cookieValue(request, cookieName(rid));
+
+function cookieValue(request: Request, name: string): string | null {
   const header = request.headers.get("Cookie");
   if (header === null) return null;
-  const name = cookieName(rid);
   for (const part of header.split(";")) {
     const [key, ...rest] = part.trim().split("=");
     if (key === name) return rest.join("=");
@@ -107,20 +126,27 @@ export async function handleRegister(request: Request, env: Env): Promise<Respon
   }
 }
 
-/** A redirect to the client with an OAuth error, once its redirect URI is validated. */
-function redirectError(redirectUri: string, error: string, state: string | null): Response {
+/** A redirect to the client with an OAuth error, once its redirect URI is validated. `iss` is
+ *  the issuer the client authorizes with: this server's, or an invite's. */
+function redirectError(redirectUri: string, error: string, state: string | null, iss = ISSUER): Response {
   const url = new URL(redirectUri);
   url.searchParams.set("error", error);
   if (state !== null) url.searchParams.set("state", state);
-  url.searchParams.set("iss", ISSUER);
+  url.searchParams.set("iss", iss);
   return new Response(null, { status: 302, headers: { Location: url.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 }
 
-export async function handleAuthorize(request: Request, env: Env): Promise<Response> {
-  if (request.method !== "GET") return json(405, { error: "method_not_allowed" }, { Allow: "GET" });
-  if (!(await underLimit(env.OAUTH_LIMIT, request))) return errorPage(429, "Too many attempts. Wait a minute and try again.");
-  const keys = keyring(env, "/oauth/authorize");
-  if (keys instanceof Response) return keys;
+interface AuthorizationRequest {
+  client: Client;
+  redirectUri: string;
+  state: string | null;
+  challenge: string;
+}
+
+/** Checks an authorization request's parameters, rendering errors until the redirect URI is
+ *  validated and redirecting them (with `iss`) after. `resourceOk` judges the resource
+ *  parameter when there is one. */
+async function readAuthorization(request: Request, iss: string, resourceOk: (resource: string) => boolean | Promise<boolean>): Promise<AuthorizationRequest | Response> {
   const params = new URL(request.url).searchParams;
   const clientId = params.get("client_id");
   const redirectUri = params.get("redirect_uri");
@@ -139,14 +165,25 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
     return errorPage(400, "The app asked to return to an address it did not register.");
   }
   const state = params.get("state");
-  if (state !== null && state.length > MAX_STATE) return redirectError(redirectUri, "invalid_request", null);
-  if (params.get("response_type") !== "code") return redirectError(redirectUri, "unsupported_response_type", state);
+  if (state !== null && state.length > MAX_STATE) return redirectError(redirectUri, "invalid_request", null, iss);
+  if (params.get("response_type") !== "code") return redirectError(redirectUri, "unsupported_response_type", state, iss);
   const challenge = params.get("code_challenge");
   if (challenge === null || !CODE_CHALLENGE.test(challenge) || params.get("code_challenge_method") !== "S256") {
-    return redirectError(redirectUri, "invalid_request", state);
+    return redirectError(redirectUri, "invalid_request", state, iss);
   }
   const resource = params.get("resource");
-  if (resource !== null && !isOurResource(resource)) return redirectError(redirectUri, "invalid_target", state);
+  if (resource !== null && !(await resourceOk(resource))) return redirectError(redirectUri, "invalid_target", state, iss);
+  return { client, redirectUri, state, challenge };
+}
+
+export async function handleAuthorize(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return json(405, { error: "method_not_allowed" }, { Allow: "GET" });
+  if (!(await underLimit(env.OAUTH_LIMIT, request))) return errorPage(429, "Too many attempts. Wait a minute and try again.");
+  const keys = keyring(env, "/oauth/authorize");
+  if (keys instanceof Response) return keys;
+  const authorization = await readAuthorization(request, ISSUER, isOurResource);
+  if (authorization instanceof Response) return authorization;
+  const { client, redirectUri, state, challenge } = authorization;
 
   const now = Date.now();
   const rid = randomId();
@@ -170,6 +207,119 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
   const page = approvalPage({ rid, clientName: client.name, redirectHost: redirectHost(redirectUri), humanCode: code });
   page.headers.append("Set-Cookie", `${cookieName(rid)}=${secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${REQUEST_TTL_MS / 1000}`);
   return page;
+}
+
+/** The link a person opens in a browser (GET or HEAD): /i/S, or /i/S/CODE when it also carries a
+ *  guest chat invitation. It only reads the invite, so opening it never uses it up. The link is
+ *  also the address to give an AI app, so the page shows the link itself. */
+export async function handleInviteLink(request: Request, env: Env, secret: string, chatCode: string | null): Promise<Response> {
+  if (!(await underLimit(env.OAUTH_LIMIT, request))) return errorPage(429, "Too many attempts. Wait a minute and try again.");
+  const view = INVITE_SECRET.test(secret) ? await inviteView(env, await inviteIdOf(secret)) : null;
+  if (view === null) {
+    log("/i", "gone");
+    return chatCode === null ? inviteGonePage() : inviteLinkPage({ address: null, from: null, what: null, agentCount: 0, chatCode });
+  }
+  const address = inviteUrls(secret, chatCode === null ? "" : `/${chatCode}`).resource;
+  return inviteLinkPage({ address, from: view.from, what: view.what, agentCount: view.agent_count, chatCode });
+}
+
+async function inviteView(env: Env, inviteId: string): Promise<InviteView | null> {
+  const account = await inviteStub(env, inviteId).account();
+  return account === null ? null : accountStub(env, account).viewInvite(inviteId, Date.now());
+}
+
+/** An invite's authorize page: the same checks as /oauth/authorize, then one Connect button. A
+ *  link that cannot connect (used, expired, withdrawn, unknown, or another browser holds its
+ *  live code) gets the one answer for all of them. */
+export async function handleInviteAuthorize(request: Request, env: Env, secret: string): Promise<Response> {
+  if (request.method !== "GET") return json(405, { error: "method_not_allowed" }, { Allow: "GET" });
+  if (!(await underLimit(env.OAUTH_LIMIT, request))) return errorPage(429, "Too many attempts. Wait a minute and try again.");
+  if (!INVITE_SECRET.test(secret)) return inviteGonePage();
+  const inviteId = await inviteIdOf(secret);
+  const urls = inviteUrls(secret);
+  const authorization = await readAuthorization(request, urls.issuer, (resource) => isInviteResource(resource, inviteId));
+  if (authorization instanceof Response) return authorization;
+  const account = await inviteStub(env, inviteId).account();
+  if (account === null) {
+    log("/i", "gone");
+    return inviteGonePage();
+  }
+  // One cookie per invite, kept across attempts: the same browser starting again is recognised.
+  const existing = cookieValue(request, inviteCookieName(inviteId));
+  const browser = existing !== null && INVITE_SECRET.test(existing) ? existing : randomId(32);
+  const now = Date.now();
+  const aid = randomId();
+  const view = await accountStub(env, account).openInvite(
+    inviteId,
+    {
+      aid,
+      cookie_hash: await sha256b64(browser),
+      client_id: authorization.client.client_id,
+      client_name: authorization.client.name,
+      redirect_uri: authorization.redirectUri,
+      code_challenge: authorization.challenge,
+      state: authorization.state,
+      expires_ms: now + REQUEST_TTL_MS,
+    },
+    now,
+  );
+  if (view === null) {
+    log("/i", "gone");
+    return inviteGonePage();
+  }
+  log("/i", "pending");
+  const page = inviteAuthorizePage({
+    clientName: authorization.client.name,
+    redirectHost: redirectHost(authorization.redirectUri),
+    from: view.from,
+    what: view.what,
+    agentCount: view.agent_count,
+    connectPath: `/i/${secret}/oauth/authorize/${aid}/connect`,
+  });
+  page.headers.append("Set-Cookie", `${inviteCookieName(inviteId)}=${browser}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${REQUEST_TTL_MS / 1000}`);
+  return page;
+}
+
+/** The Connect button. A same-origin POST carrying the invite's __Host- cookie (SameSite=Lax:
+ *  no other site's page sends it on a POST), which claims the invite's one live code. */
+export async function handleInviteConnect(request: Request, env: Env, secret: string, aid: string): Promise<Response> {
+  if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
+  if (!(await underLimit(env.OAUTH_LIMIT, request))) return json(429, { error: "rate_limited", message: "Too many attempts. Wait a minute and try again." });
+  const forbidden = json(403, { error: "forbidden", message: INVITE_RESTART_MESSAGE });
+  if (request.headers.get("Origin") !== ISSUER) return forbidden;
+  const keys = keyring(env, "/i");
+  if (keys instanceof Response) return keys;
+  const gone = json(410, { error: "gone", message: INVITE_GONE_MESSAGE });
+  if (!INVITE_SECRET.test(secret)) return gone;
+  const inviteId = await inviteIdOf(secret);
+  const browser = cookieValue(request, inviteCookieName(inviteId));
+  if (browser === null || !ID_PATTERN.test(aid)) return forbidden;
+  const account = await inviteStub(env, inviteId).account();
+  if (account === null) {
+    log("/i", "gone");
+    return gone;
+  }
+  const now = Date.now();
+  const jti = randomId();
+  const codeExp = now + CODE_TTL_MS;
+  const claimed = await accountStub(env, account).claimInvite(inviteId, aid, await sha256b64(browser), jti, codeExp, now);
+  switch (claimed.outcome) {
+    case "gone":
+      log("/i", "gone");
+      return gone;
+    case "forbidden":
+      log("/i", "forbidden");
+      return forbidden;
+    case "issued": {
+      const code: InviteCodeToken = { inv: inviteId, acct: account, aid, jti, exp: codeExp };
+      const url = new URL(claimed.redirect_uri);
+      url.searchParams.set("code", await keys.seal("icode", code));
+      if (claimed.state !== null) url.searchParams.set("state", claimed.state);
+      url.searchParams.set("iss", inviteUrls(secret).issuer);
+      log("/i", "issued");
+      return json(200, { redirect: url.href });
+    }
+  }
 }
 
 export async function handleOwnerPage(request: Request, env: Env, rid: string): Promise<Response> {
@@ -249,17 +399,20 @@ async function tokenResponse(keys: Keyring, base: Omit<AccessToken, "exp">, gen:
   });
 }
 
-/** Verifies everything the code grant must match; the code is already consumed. */
-async function checkRedeemed(redeemed: Redeemed, form: URLSearchParams): Promise<string | null> {
-  if (form.get("client_id") !== redeemed.client_id) return "client_id does not match the authorization";
-  if (form.get("redirect_uri") !== redeemed.redirect_uri) return "redirect_uri does not match the authorization";
+/** What the token call presents with a code; `resourceOk` tells whether a resource sent names
+ *  the code's own (ours, or the invite's). */
+async function proofOf(form: URLSearchParams, resourceOk: (resource: string) => boolean | Promise<boolean>): Promise<RedemptionProof> {
   const resource = form.get("resource");
-  if (resource !== null && !isOurResource(resource)) return "resource does not match the authorization";
   const verifier = form.get("code_verifier");
-  if (verifier === null || !CODE_VERIFIER.test(verifier)) return "code_verifier is missing or malformed";
-  if (!constantTimeEqual(await sha256b64(verifier), redeemed.code_challenge)) return "code_verifier does not match the code_challenge";
-  return null;
+  return {
+    client_id: form.get("client_id"),
+    redirect_uri: form.get("redirect_uri"),
+    verifier_hash: verifier !== null && CODE_VERIFIER.test(verifier) ? await sha256b64(verifier) : null,
+    resource_ok: resource === null || (await resourceOk(resource)),
+  };
 }
+
+const TOO_MANY_CONNECTIONS = "this HerdrUp account has too many AI app connections; remove one in HerdrUp";
 
 /** The token's rate-limit key: the connection or request it names, so every user behind one AI
  *  app's shared address has a budget of their own. A token that doesn't open spends the
@@ -282,7 +435,7 @@ async function codeGrant(env: Env, keys: Keyring, code: CodeToken | null, form: 
   // connection: the app created herdr grants for it.
   const input = await connectionInput(redeemed);
   const account = accountStub(env, redeemed.account);
-  const mismatch = await checkRedeemed(redeemed, form);
+  const mismatch = proofMismatch(redeemed, await proofOf(form, isOurResource));
   if (mismatch !== null) {
     log("/oauth/token", "code_mismatch");
     await account.recordEnded(redeemed.rid, input, "redemption_failed", now);
@@ -297,20 +450,62 @@ async function codeGrant(env: Env, keys: Keyring, code: CodeToken | null, form: 
   const created = await account.create(redeemed.rid, input, now);
   if (created === null) {
     log("/oauth/token", "too_many_connections");
-    return oauthError(400, "invalid_grant", "this HerdrUp account has too many AI app connections; remove one in HerdrUp");
+    return oauthError(400, "invalid_grant", TOO_MANY_CONNECTIONS);
   }
-  const machines: TokenMachine[] = redeemed.machines.map(({ host_id, node_pub, relay_url, grant_id, machine_label }) => ({ host_id, node_pub, relay_url, grant_id, machine_label }));
   log("/oauth/token", "issued");
-  return tokenResponse(keys, { cid: created.cid, acct: redeemed.account, priv: b64url(secret), machines }, created.gen, input.client_hash, now);
+  return tokenResponse(keys, { cid: created.cid, acct: redeemed.account, priv: b64url(secret), machines: tokenMachines(redeemed.machines) }, created.gen, input.client_hash, now);
 }
+
+/** An invite's code: the account redeems it and makes the connection in one step, so of two
+ *  token calls (or two codes) at most one uses the invite up, and a failure part way loses
+ *  nothing. The connection is an ordinary one, named by the invite id, with the Noise key the
+ *  app granted as the invite's device_pub. */
+async function inviteCodeGrant(env: Env, keys: Keyring, code: InviteCodeToken, form: URLSearchParams, now: number): Promise<Response> {
+  if (code.exp <= now || !ID_PATTERN.test(code.inv) || !ID_PATTERN.test(code.aid)) {
+    log("/oauth/token", "bad_code");
+    return oauthError(400, "invalid_grant", "the code is invalid or expired");
+  }
+  const proof = await proofOf(form, (resource) => isInviteResource(resource, code.inv));
+  const account = accountStub(env, code.acct);
+  const redeemed = await account.redeemInvite(code.inv, code.aid, code.jti, proof, now);
+  switch (redeemed.outcome) {
+    case "invalid":
+      log("/oauth/token", "code_used");
+      return oauthError(400, "invalid_grant", "the code is invalid, expired or already used");
+    case "mismatch":
+      log("/oauth/token", "code_mismatch");
+      return oauthError(400, "invalid_grant", redeemed.reason);
+    case "too_many_connections":
+      log("/oauth/token", "too_many_connections");
+      return oauthError(400, "invalid_grant", TOO_MANY_CONNECTIONS);
+    case "ok":
+      break;
+  }
+  const secret = await keys.noiseSecret(redeemed.kid, code.inv);
+  if (secret === null) {
+    // The connection exists already: end it, and the app revokes its grants.
+    log("/oauth/token", "kid_retired");
+    await account.end(code.inv, "redemption_failed", now);
+    return oauthError(400, "invalid_grant", "the authorization expired");
+  }
+  log("/oauth/token", "issued");
+  const base = { cid: code.inv, acct: code.acct, priv: b64url(secret), machines: tokenMachines(redeemed.machines), inv: code.inv };
+  return tokenResponse(keys, base, redeemed.gen, redeemed.client_hash, now);
+}
+
+const tokenMachines = (machines: ApprovedMachine[]): TokenMachine[] =>
+  machines.map(({ host_id, node_pub, relay_url, grant_id, machine_label }) => ({ host_id, node_pub, relay_url, grant_id, machine_label }));
 
 async function refreshGrant(env: Env, keys: Keyring, refresh: RefreshToken | null, form: URLSearchParams, now: number): Promise<Response> {
   if (refresh === null || refresh.exp <= now) {
     log("/oauth/token", "bad_refresh");
     return oauthError(400, "invalid_grant", "the refresh token is invalid or expired");
   }
+  // A connection made through an invite names one of that invite's addresses; any other names /mcp.
   const resource = form.get("resource");
-  if (resource !== null && !isOurResource(resource)) return oauthError(400, "invalid_target");
+  if (resource !== null && !(refresh.inv === undefined ? isOurResource(resource) : await isInviteResource(resource, refresh.inv))) {
+    return oauthError(400, "invalid_target");
+  }
   // A public client authenticates nothing but its id (RFC 6749 §6), so the refresh token is
   // bound to the id it was issued to and the id is required.
   const clientId = form.get("client_id");
@@ -326,7 +521,8 @@ async function refreshGrant(env: Env, keys: Keyring, refresh: RefreshToken | nul
     return oauthError(400, "invalid_grant", "the connection was revoked or the refresh token was already used");
   }
   log("/oauth/token", "refreshed");
-  return tokenResponse(keys, { cid: refresh.cid, acct: refresh.acct, priv: refresh.priv, machines: refresh.machines }, gen, clientHash, now);
+  const base = { cid: refresh.cid, acct: refresh.acct, priv: refresh.priv, machines: refresh.machines, ...(refresh.inv === undefined ? {} : { inv: refresh.inv }) };
+  return tokenResponse(keys, base, gen, clientHash, now);
 }
 
 export async function handleToken(request: Request, env: Env): Promise<Response> {
@@ -343,8 +539,10 @@ export async function handleToken(request: Request, env: Env): Promise<Response>
     case "authorization_code": {
       const text = form.get("code");
       const code = text === null ? null : await keys.unseal<CodeToken>("code", text);
-      if (!(await tokenUnderLimit(env, request, code === null ? null : `rid:${code.rid}`))) return limited();
-      return codeGrant(env, keys, code, form, now);
+      const invite = text === null || code !== null ? null : await keys.unseal<InviteCodeToken>("icode", text);
+      const key = code !== null ? `rid:${code.rid}` : invite !== null ? `inv:${invite.inv}` : null;
+      if (!(await tokenUnderLimit(env, request, key))) return limited();
+      return invite !== null ? inviteCodeGrant(env, keys, invite, form, now) : codeGrant(env, keys, code, form, now);
     }
     case "refresh_token": {
       const text = form.get("refresh_token");

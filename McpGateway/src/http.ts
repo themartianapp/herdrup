@@ -1,7 +1,7 @@
 // Shared HTTP plumbing. Every log line is {endpoint, outcome, code?}: never a URL, header,
 // token, code, request id, account id or IP.
 
-export type Endpoint = "/.well-known" | "/oauth/register" | "/oauth/authorize" | "/oauth/status" | "/oauth/continue" | "/oauth/token" | "/oauth/revoke" | "/v1/mcp" | "/mcp" | "relay" | "worker";
+export type Endpoint = "/.well-known" | "/oauth/register" | "/oauth/authorize" | "/oauth/status" | "/oauth/continue" | "/oauth/token" | "/oauth/revoke" | "/v1/mcp" | "/mcp" | "/i" | "relay" | "worker";
 
 export function log(endpoint: Endpoint, outcome: string, code?: number): void {
   console.log(JSON.stringify(code === undefined ? { endpoint, outcome } : { endpoint, outcome, code }));

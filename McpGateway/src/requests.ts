@@ -6,7 +6,7 @@
 // SHA-256 of the cookie secret.
 
 import { DurableObject } from "cloudflare:workers";
-import { accountStub, type ConnectionInput } from "./accounts";
+import { accountStub, type ConnectionInput, type ConnectionMachine } from "./accounts";
 import { constantTimeEqual, sha256b64 } from "./bytes";
 import type { Env } from "./env";
 
@@ -66,13 +66,38 @@ export interface Redeemed {
 
 export type ApproveOutcome = { outcome: "ok" } | { outcome: "not_pending" } | { outcome: "wrong_code"; attempts_left: number };
 
+/** What a token call presents with a code, ordinary or an invite's. */
+export interface RedemptionProof {
+  client_id: string | null;
+  redirect_uri: string | null;
+  /** SHA-256 of a well-formed code_verifier; null when it is missing or malformed. */
+  verifier_hash: string | null;
+  /** Whether a `resource` sent names this authorization's resource (or none was sent). */
+  resource_ok: boolean;
+}
+
+/** Why a code redemption does not match its authorization; null when it does. The one place
+ *  both flows check a redemption. */
+export function proofMismatch(authorization: { client_id: string; redirect_uri: string; code_challenge: string }, proof: RedemptionProof): string | null {
+  if (proof.client_id !== authorization.client_id) return "client_id does not match the authorization";
+  if (proof.redirect_uri !== authorization.redirect_uri) return "redirect_uri does not match the authorization";
+  if (!proof.resource_ok) return "resource does not match the authorization";
+  if (proof.verifier_hash === null) return "code_verifier is missing or malformed";
+  if (!constantTimeEqual(proof.verifier_hash, authorization.code_challenge)) return "code_verifier does not match the code_challenge";
+  return null;
+}
+
+/** Approved machines as a connection lists them. */
+export const connectionMachines = (machines: ApprovedMachine[]): ConnectionMachine[] =>
+  machines.map(({ host_id, machine_label, grant_id, agent_count }) => ({ host_id, machine_label, grant_id, agent_count }));
+
 /** The connection an approval makes, as the account records it. */
 export async function connectionInput(approval: { label: string; client_name: string; client_id: string; machines: ApprovedMachine[] }): Promise<ConnectionInput> {
   return {
     label: approval.label,
     client_name: approval.client_name,
     client_hash: await sha256b64(approval.client_id),
-    machines: approval.machines.map(({ host_id, machine_label, grant_id, agent_count }) => ({ host_id, machine_label, grant_id, agent_count })),
+    machines: connectionMachines(approval.machines),
   };
 }
 
@@ -126,9 +151,9 @@ export class McpRequest extends DurableObject<Env> {
     return record.status === "code_issued" ? "approved" : record.status;
   }
 
-  /** Approves when `code` is the human code the authorize page shows, which proves the owner
-   *  sees the page that will receive the connection. Each wrong code counts; the last allowed
-   *  one denies the request, and the browser gets access_denied. */
+  /** Approves when `code` is the human code the authorize page shows. That proves only that the
+   *  owner got it from someone who has the page open, not that the owner sees it. Each wrong code
+   *  counts; the last allowed one denies the request, and the browser gets access_denied. */
   approve(account: string, label: string, machines: ApprovedMachine[], code: string, now: number): ApproveOutcome {
     const record = this.#load(now);
     if (record === null || record.status !== "pending") return { outcome: "not_pending" };

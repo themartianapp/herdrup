@@ -4,6 +4,7 @@
 import type { Env } from "./env";
 import { RESOURCE_METADATA_URL } from "./env";
 import { accountStub } from "./accounts";
+import { inviteIdOf } from "./invites";
 import { BodyError, bearer, isRecord, json, log, readText, underLimit } from "./http";
 import { ConfigError, Keyring } from "./seal";
 import { callTool, realClock, TOOLS, type Clock } from "./tools";
@@ -27,8 +28,8 @@ const rpcFailure = (id: unknown, code: number, message: string) => ({ jsonrpc: "
 
 /** 401 pointing the client at the protected resource metadata (RFC 9728 §5.1); with
  *  error="invalid_token" when a token came and is no good (RFC 6750 §3.1). */
-function unauthorized(invalidToken: boolean): Response {
-  const challenge = invalidToken ? `Bearer error="invalid_token", resource_metadata="${RESOURCE_METADATA_URL}"` : `Bearer resource_metadata="${RESOURCE_METADATA_URL}"`;
+function unauthorized(invalidToken: boolean, metadata: string): Response {
+  const challenge = invalidToken ? `Bearer error="invalid_token", resource_metadata="${metadata}"` : `Bearer resource_metadata="${metadata}"`;
   return json(401, { error: invalidToken ? "invalid_token" : "unauthorized" }, { "WWW-Authenticate": challenge });
 }
 
@@ -79,7 +80,10 @@ async function dispatch(message: RpcMessage, token: AccessToken, env: Env, clock
   }
 }
 
-export async function handleMcp(request: Request, env: Env, clock: Clock = realClock): Promise<Response> {
+/** Called at /mcp, or at one of an invite's addresses: then `invite` carries its secret and the
+ *  resource metadata of the address called. */
+export async function handleMcp(request: Request, env: Env, invite?: { secret: string; metadata: string }, clock: Clock = realClock): Promise<Response> {
+  const metadata = invite?.metadata ?? RESOURCE_METADATA_URL;
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
   if (!originAllowed(env, request.headers.get("Origin"))) {
     log("/mcp", "bad_origin");
@@ -92,7 +96,7 @@ export async function handleMcp(request: Request, env: Env, clock: Clock = realC
   const text = bearer(request);
   if (text === null) {
     if (!(await underLimit(env.MCP_LIMIT, request))) return limited();
-    return unauthorized(false);
+    return unauthorized(false, metadata);
   }
   let keys: Keyring;
   try {
@@ -109,11 +113,16 @@ export async function handleMcp(request: Request, env: Env, clock: Clock = realC
   const now = clock.now();
   if (token === null || token.exp <= now) {
     log("/mcp", "bad_token");
-    return unauthorized(true);
+    return unauthorized(true, metadata);
+  }
+  // An invite's token works at its own invite's addresses and nowhere else.
+  if (token.inv !== (invite === undefined ? undefined : await inviteIdOf(invite.secret))) {
+    log("/mcp", "wrong_resource");
+    return unauthorized(true, metadata);
   }
   if (!(await accountStub(env, token.acct).use(token.cid, now))) {
     log("/mcp", "revoked");
-    return unauthorized(true);
+    return unauthorized(true, metadata);
   }
 
   let body: unknown;
