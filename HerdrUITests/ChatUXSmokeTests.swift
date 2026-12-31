@@ -1855,11 +1855,14 @@ final class ChatUXSmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["chat-note-done"].gone(within: 5), "Done must close only the question sheet")
     }
 
-    /// A refresh that worked leaves nothing on the screen (Jerry, 31 Dec).
+    /// Only the header's button shows a refresh: no words over the chat while it runs, and none
+    /// after one that worked (Jerry, 31 Dec).
     private func assertRefreshEndsQuietly(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(app.staticTexts["Refreshing chat…"].exists(within: 5), app.debugDescription, file: file, line: line)
-        XCTAssertTrue(app.staticTexts["Refreshing chat…"].gone(within: 15), app.debugDescription, file: file, line: line)
-        XCTAssertTrue(app.staticTexts["chat-refresh-result"].gone(within: 2), "a refresh that worked says nothing", file: file, line: line)
+        let button = app.buttons["terminal-refresh"].firstMatch
+        XCTAssertTrue(poll(5, every: 0.1) { button.label == "Refreshing" }, app.debugDescription, file: file, line: line)
+        XCTAssertFalse(app.staticTexts["chat-refresh-result"].exists, "no words while it runs", file: file, line: line)
+        XCTAssertTrue(poll(15, every: 0.2) { button.label == "Refresh" }, app.debugDescription, file: file, line: line)
+        XCTAssertFalse(app.staticTexts["chat-refresh-result"].exists, "a refresh that worked says nothing", file: file, line: line)
     }
 
     func testRefreshFailureKeepsLoadedConversation() {

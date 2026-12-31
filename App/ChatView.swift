@@ -2040,7 +2040,7 @@ struct ChatView: View {
             SnapshotStress.noteDrawn(model, rows: 0)
             #endif
         }
-        .overlay(alignment: .top) { refreshStatus.padding(.top, topInset) }
+        .overlay(alignment: .top) { refreshFailureNotice.padding(.top, topInset) }
         .onChange(of: landed) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .onChange(of: isActive) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .task(id: [isActive, live]) {
@@ -2663,22 +2663,19 @@ struct ChatView: View {
         }
     }
 
-    /// A manual refresh as the app's `Notice`: the spinner while it runs, then nothing, or a
-    /// failure dot and the error with Dismiss.
-    private var refreshStatus: some View {
-        let refreshing = model.manualRefreshing
-        return ZStack {
-            if refreshing || model.refreshFailure != nil {
-                Notice(refreshing ? "Refreshing chat…" : model.refreshFailure ?? "",
-                       mark: refreshing ? .working : .status(.died),
+    /// A manual refresh that failed: the error with Dismiss. While one runs, only the header's
+    /// refresh arrow turns, and one that worked says nothing.
+    private var refreshFailureNotice: some View {
+        ZStack {
+            if let failure = model.refreshFailure {
+                Notice(failure,
+                       mark: .status(.died),
                        textIdentifier: "chat-refresh-result",
-                       action: refreshing
-                           ? nil
-                           : Notice.Action(title: "Dismiss", identifier: "chat-refresh-dismiss") { model.refreshFailure = nil })
+                       action: Notice.Action(title: "Dismiss", identifier: "chat-refresh-dismiss") { model.refreshFailure = nil })
                     .transition(AppMotion.noticeTransition(reduceMotion: reduceMotion))
             }
         }
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: refreshing || model.refreshFailure != nil)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.refreshFailure != nil)
     }
 
     /// A row's inputs. Each is narrowed to the row (its own expanded keys, its own hits, the

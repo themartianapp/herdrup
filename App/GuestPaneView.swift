@@ -1032,16 +1032,12 @@ struct GuestPaneView: View {
                     }
                 }
                 PaneHeaderRefreshButton(identifier: "guest-refresh",
-                                        refreshing: showingChat && chatModel.manualRefreshing) {
+                                        refreshing: (showingChat && chatModel.manualRefreshing)
+                                            || (showingTopics && topicsModel.manualRefreshing)) {
                     if showingChat {
                         Task { await chatModel.manualRefresh(client: client) }
                     } else if showingTopics {
-                        Task {
-                            await topicsModel.refresh(client: client)
-                            if let topic = topicsModel.selectedTopicID {
-                                await topicsModel.chatModel(for: topic).manualRefresh(client: client)
-                            }
-                        }
+                        Task { await topicsModel.manualRefresh(client: client) }
                     } else {
                         streamGen += 1
                         Task { await refresh() }

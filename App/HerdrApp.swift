@@ -8936,7 +8936,8 @@ struct TerminalPaneContent: View {
                     PanePromptLogButton(store: promptLog, client: client)
                 }
                 PaneHeaderRefreshButton(identifier: "terminal-refresh",
-                                        refreshing: showingChat && chatModel.manualRefreshing) {
+                                        refreshing: (showingChat && chatModel.manualRefreshing)
+                                            || (showingTopics && topicsModel.manualRefreshing)) {
                     refreshActivePane()
                 }
                 // Per-agent actions (⋯), only for an agent pane — as before, where they lived
@@ -9186,12 +9187,7 @@ struct TerminalPaneContent: View {
     private func refreshActivePane() {
         if showingTopics {
             // The list, and the open conversation: a topic's, or the Inbox beside the list.
-            Task {
-                await topicsModel.refresh(client: client)
-                if let topic = topicsModel.selectedTopicID {
-                    await topicsModel.chatModel(for: topic).manualRefresh(client: client)
-                }
-            }
+            Task { await topicsModel.manualRefresh(client: client) }
             if inboxBesideTopics {
                 Task { await chatModel.manualRefresh(client: client) }
             }
