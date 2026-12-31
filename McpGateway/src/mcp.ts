@@ -4,6 +4,7 @@
 import type { Env } from "./env";
 import { RESOURCE_METADATA_URL } from "./env";
 import { accountStub } from "./accounts";
+import { inviteIdOf } from "./invites";
 import { BodyError, bearer, isRecord, json, log, readText, underLimit } from "./http";
 import { ConfigError, Keyring } from "./seal";
 import { callTool, realClock, TOOLS, type Clock } from "./tools";
@@ -79,9 +80,10 @@ async function dispatch(message: RpcMessage, token: AccessToken, env: Env, clock
   }
 }
 
-/** `metadata` is the resource metadata of the URL called: /mcp's, or an invite's (/i/S/mcp).
- *  Either way the token alone decides access. */
-export async function handleMcp(request: Request, env: Env, metadata = RESOURCE_METADATA_URL, clock: Clock = realClock): Promise<Response> {
+/** Called at /mcp, or at one of an invite's addresses: then `invite` carries its secret and the
+ *  resource metadata of the address called. */
+export async function handleMcp(request: Request, env: Env, invite?: { secret: string; metadata: string }, clock: Clock = realClock): Promise<Response> {
+  const metadata = invite?.metadata ?? RESOURCE_METADATA_URL;
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" }, { Allow: "POST" });
   if (!originAllowed(env, request.headers.get("Origin"))) {
     log("/mcp", "bad_origin");
@@ -111,6 +113,11 @@ export async function handleMcp(request: Request, env: Env, metadata = RESOURCE_
   const now = clock.now();
   if (token === null || token.exp <= now) {
     log("/mcp", "bad_token");
+    return unauthorized(true, metadata);
+  }
+  // An invite's token works at its own invite's addresses and nowhere else.
+  if (token.inv !== (invite === undefined ? undefined : await inviteIdOf(invite.secret))) {
+    log("/mcp", "wrong_resource");
     return unauthorized(true, metadata);
   }
   if (!(await accountStub(env, token.acct).use(token.cid, now))) {

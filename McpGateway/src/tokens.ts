@@ -10,13 +10,16 @@ export interface TokenMachine {
   machine_label: string;
 }
 
-/** Access token, one hour. `priv` is the connection's Noise static secret, base64url. */
+/** Access token, one hour. `priv` is the connection's Noise static secret, base64url. `inv` is
+ *  the invite id of a connection made through an invite: its tokens work at that invite's
+ *  addresses only, and other tokens never do. */
 export interface AccessToken {
   cid: string;
   acct: string;
   exp: number;
   priv: string;
   machines: TokenMachine[];
+  inv?: string;
 }
 
 /** Refresh token, 90 days, rotating: `gen` must equal the connection's current generation, and

@@ -29,21 +29,25 @@ export async function inviteIdOf(secret: string): Promise<string> {
   return b64url((await sha256(`herdrup-mcp invite v1:${secret}`)).subarray(0, 16));
 }
 
-/** The addresses of one invite: its own authorization server (issuer) and protected resource. */
+/** The addresses of one invite: its own authorization server (issuer), and one of its three MCP
+ *  addresses (the link /i/S, the link with a chat code /i/S/CODE, or /i/S/mcp) with that
+ *  address's own resource metadata. */
 export interface InviteUrls {
   issuer: string;
   resource: string;
   resourceMetadata: string;
 }
 
-export function inviteUrls(secret: string): InviteUrls {
+/** `suffix` is "", "/CODE" or "/mcp". */
+export function inviteUrls(secret: string, suffix = "/mcp"): InviteUrls {
   const issuer = `${ISSUER}/i/${secret}`;
-  return { issuer, resource: `${issuer}/mcp`, resourceMetadata: `${ISSUER}/.well-known/oauth-protected-resource/i/${secret}/mcp` };
+  return { issuer, resource: `${issuer}${suffix}`, resourceMetadata: `${ISSUER}/.well-known/oauth-protected-resource/i/${secret}${suffix}` };
 }
 
-const INVITE_RESOURCE = /^https:\/\/mcp\.herdrup\.app\/i\/([A-Za-z0-9_-]{43})\/mcp\/?$/;
+const INVITE_RESOURCE = /^https:\/\/mcp\.herdrup\.app\/i\/([A-Za-z0-9_-]{43})(?:\/mcp|\/[A-Za-z0-9_-]{34})?\/?$/;
 
-/** Whether `resource` is the URL of invite `inviteId` (a trailing slash tolerated, as for /mcp). */
+/** Whether `resource` is one of the three addresses of invite `inviteId` (a trailing slash
+ *  tolerated, as for /mcp). The secret binds; which address of it does not matter. */
 export async function isInviteResource(resource: string, inviteId: string): Promise<boolean> {
   const secret = INVITE_RESOURCE.exec(resource)?.[1];
   return secret !== undefined && (await inviteIdOf(secret)) === inviteId;

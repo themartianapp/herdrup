@@ -35,11 +35,11 @@ grant and serves only the MCP method set on the granted agents.
 | `PUT /v1/mcp/invites/:id` | App bearer: `{label, machines, from?, what?}` (machines as for an approval; `from`, the owner's name, and `what`, the shared agent's or folder's name, 1–64 chars or absent/null). `label` is the owner's own name for the person and never shows on the invite's pages. Finishes the draft once: `{ok: true, expires_ms}`. 404 for another account's or an unknown id, 409 `{error: "not_draft"}` once finished |
 | `GET /v1/mcp/invites` | App bearer: `[{invite_id, label, from, what, machines, created_ms, expires_ms}]`, the finished, unused invites. Never the URL |
 | `DELETE /v1/mcp/invites/:id` | App bearer: withdraws an unused invite, draft or finished; 404 for another account's. The app revokes its herdr grants itself |
-| `GET /i/S` | The link as a person opens it: "{from} shared {what} with you" ("an agent" or "N agents" without `what`, "… was shared with you" without `from`), the number of agents when several share one `what`, the MCP address to copy and folded help per app. Reading it never uses the invite up |
+| `GET /i/S` | The link as a person opens it (any GET or HEAD but one asking for `text/event-stream` and not `text/html`): "{from} shared {what} with you" ("an agent" or "N agents" without `what`, "… was shared with you" without `from`), the number of agents when several share one `what`, the link itself as the address to copy and folded help per app. Reading it never uses the invite up |
 | `GET /i/S/CODE` | The same, with a guest chat invitation (`CODE`: exactly 34 base64url characters, herdr's short guest code) offered first as "Chat in the browser" on `guest.herdrup.app/i/CODE`. The gateway does not look `CODE` up; once the invite is dead the chat is still offered |
-| `POST /i/S/mcp` | As `/mcp`; its 401 names `/.well-known/oauth-protected-resource/i/S/mcp` |
-| `GET /.well-known/oauth-protected-resource/i/S/mcp`, `/i/S/mcp/.well-known/oauth-protected-resource` | Resource `https://mcp.herdrup.app/i/S/mcp`, authorization server `https://mcp.herdrup.app/i/S` |
-| `GET /.well-known/oauth-authorization-server/i/S`, `/.well-known/openid-configuration/i/S`, `/i/S/.well-known/oauth-authorization-server`, `/i/S/.well-known/openid-configuration`, and the same four for `/i/S/mcp` (clients that derive them from the MCP address) | The invite's issuer `https://mcp.herdrup.app/i/S` and `authorization_endpoint` `…/i/S/oauth/authorize`; registration, token and revocation are shared |
+| `POST /i/S/mcp`, `/i/S`, `/i/S/CODE` | The invite's three MCP addresses, each as `/mcp` (other methods, and a GET asking for an event stream, are MCP too: 405). The 401 of address `ADDR` names `/.well-known/oauth-protected-resource/ADDR`. A token of the invite works at all three and nowhere else, and no other token works there |
+| `GET /.well-known/oauth-protected-resource/ADDR`, `/ADDR/.well-known/oauth-protected-resource` for each address `ADDR` | Resource exactly `https://mcp.herdrup.app/ADDR` (the TypeScript SDK wants it to prefix the address it was given), authorization server `https://mcp.herdrup.app/i/S` |
+| `GET /.well-known/oauth-authorization-server/ADDR`, `/.well-known/openid-configuration/ADDR`, `/ADDR/.well-known/oauth-authorization-server`, `/ADDR/.well-known/openid-configuration` for each address `ADDR` | The invite's issuer `https://mcp.herdrup.app/i/S` and `authorization_endpoint` `…/i/S/oauth/authorize`; registration, token and revocation are shared |
 | `GET /i/S/oauth/authorize` | The invite's authorize page: "Connect {client} to HerdrUp", "{from} invited you to use {what}.", the redirect host and one Connect button. Same parameter checks as `/oauth/authorize` |
 | `POST /i/S/oauth/authorize/A/connect` | The Connect button (fetch, same origin, bound to the invite's `__Host-` cookie): `{redirect}` to `redirect_uri?code&state&iss` with `iss` the invite's issuer |
 
@@ -53,7 +53,8 @@ per machine for `device_pub`, then calls `PUT` with the label and machines. A dr
 finished goes after 15 minutes. A finished invite connects for 7 days, to the first person who
 completes it:
 
-1. The colleague adds the URL to any MCP app and presses Connect there. The app finds the invite's
+1. The colleague adds the link (or `/i/S/mcp`) to any MCP app and presses Connect there; `resource`
+   may name any of the invite's three addresses, never another invite's. The app finds the invite's
    metadata, registers and opens `/i/S/oauth/authorize` in the browser.
 2. Pressing Connect on that page claims the invite's one live code for 60 s, for that browser. While
    it is live, another browser gets the gone answer; the same browser may start again, which

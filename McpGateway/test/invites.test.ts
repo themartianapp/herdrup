@@ -142,8 +142,9 @@ function redeem(opened: Opened, secret: string, code: string, overrides: Record<
   });
 }
 
-function inviteMcp(secret: string, token: string | null, body: unknown): Promise<Response> {
-  return SELF.fetch(`${ORIGIN}/i/${secret}/mcp`, {
+/** An MCP call at `address`: by default the invite's /i/S/mcp. */
+function inviteMcp(secret: string, token: string | null, body: unknown, address = `${ORIGIN}/i/${secret}/mcp`): Promise<Response> {
+  return SELF.fetch(address, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -154,6 +155,12 @@ function inviteMcp(secret: string, token: string | null, body: unknown): Promise
     body: JSON.stringify(body),
   });
 }
+
+/** herdr's short guest codes are base64url: "-" and "_" are common. */
+const CHAT = "A1b2-3d4E5f6G7h8I9j0K1l2M3n4O5p_Q7";
+/** The three MCP addresses of an invite, as what follows /i/S. */
+const SUFFIXES = ["", `/${CHAT}`, "/mcp"];
+const listTools = { jsonrpc: "2.0", id: 9, method: "tools/list" };
 
 /** A page's body without its per-response nonce, so two answers compare. */
 const stripNonce = (html: string): string => html.replace(/nonce-?="?[A-Za-z0-9_-]+"?/g, "nonce");
@@ -487,10 +494,11 @@ describe("invite link page", () => {
       expect(html).toContain("<h1>Ada shared 2 agents with you</h1>");
       expect(html).not.toContain("Ada&#39;s agents");
       expect(html).not.toContain("<p>2 agents</p>");
-      expect(html).toContain(`<code class="value" id="address">${invite.url}</code><button class="copy" type="button" data-copy="address">Copy</button>`);
+      expect(html).toContain(`<code class="value" id="address">${ORIGIN}/i/${invite.secret}</code><button class="copy" type="button" data-copy="address">Copy</button>`);
       expect(html).toContain("Works with any app that takes an MCP server address.");
       expect(html.match(/<summary>([^<]+)<\/summary>/g)).toEqual(["Claude", "ChatGPT", "Orca", "Claude Code", "Codex", "Another app"].map((title) => `<summary>${title}</summary>`));
-      expect(html).toContain(`codex mcp add herdrup --url ${invite.url}`);
+      expect(html).toContain(`codex mcp add herdrup --url ${ORIGIN}/i/${invite.secret}\n`);
+      expect(html).not.toContain(invite.url);
       expect(html).not.toContain("Chat in the browser");
       for (const link of html.match(/<a [^>]*href="https:\/\/(?!mcp\.herdrup\.app)[^"]*"[^>]*>/g) ?? []) expect(link).toContain('rel="noreferrer noopener"');
     }
@@ -532,12 +540,12 @@ describe("invite link page", () => {
 
   it("offers the browser chat first with a chat code, live or dead", async () => {
     const invite = await readyInvite();
-    // herdr's short guest codes are base64url: "-" and "_" are common.
-    const code = "A1b2-3d4E5f6G7h8I9j0K1l2M3n4O5p_Q7";
+    const code = CHAT;
     const live = await (await SELF.fetch(`${ORIGIN}/i/${invite.secret}/${code}`)).text();
     expect(live).toContain(`<a class="btn primary" href="https://guest.herdrup.app/i/${code}" rel="noreferrer noopener">Chat in the browser</a>`);
     expect(live.indexOf("Chat in the browser")).toBeLessThan(live.indexOf("In an AI app"));
-    expect(live).toContain(invite.url);
+    // The link itself is the address to give an AI app.
+    expect(live).toContain(`<code class="value" id="address">${ORIGIN}/i/${invite.secret}/${code}</code>`);
 
     expect((await appFetch(`/v1/mcp/invites/${invite.invite_id}`, invite.token, { method: "DELETE" })).status).toBe(200);
     const deadResponse = await SELF.fetch(`${ORIGIN}/i/${invite.secret}/${code}`);
@@ -545,7 +553,7 @@ describe("invite link page", () => {
     const dead = await deadResponse.text();
     expect(dead).toContain(`https://guest.herdrup.app/i/${code}`);
     expect(dead).toContain("It was already used, or it is no longer valid.");
-    expect(dead).not.toContain(invite.url);
+    expect(dead).not.toContain('id="address"');
   });
 
   it("is not found for anything but a 34-character code", async () => {
@@ -582,35 +590,36 @@ describe("invite metadata", () => {
     expect(await (await SELF.fetch(`${ORIGIN}/.well-known/oauth-authorization-server`)).json()).toMatchObject({ issuer: ORIGIN, authorization_endpoint: `${ORIGIN}/oauth/authorize` });
   });
 
-  // Every address rmcp, the MCP TypeScript SDK and the Python SDK derive from the invite's MCP
-  // address (/i/S/mcp) or from its issuer (/i/S), inserted before the path or appended to it.
+  // Every address rmcp, the MCP TypeScript SDK and the Python SDK derive from one of the invite's
+  // three addresses or from its issuer (/i/S), inserted before the path or appended to it. Each
+  // address's resource document names exactly that address.
   it("answers every client's candidate address with the invite's own documents", async () => {
     const secret = "S".repeat(43);
     const issuer = `${ORIGIN}/i/${secret}`;
-    const resource = { resource: `${issuer}/mcp`, authorization_servers: [issuer] };
     const server = { issuer, authorization_endpoint: `${issuer}/oauth/authorize` };
-    const candidates: [string, object][] = [
-      [`/.well-known/oauth-protected-resource/i/${secret}/mcp`, resource],
-      [`/i/${secret}/mcp/.well-known/oauth-protected-resource`, resource],
-      ...["oauth-authorization-server", "openid-configuration"].flatMap((name): [string, object][] => [
-        [`/.well-known/${name}/i/${secret}`, server],
-        [`/i/${secret}/.well-known/${name}`, server],
-        [`/.well-known/${name}/i/${secret}/mcp`, server],
-        [`/i/${secret}/mcp/.well-known/${name}`, server],
-      ]),
-    ];
+    const candidates: [string, object][] = SUFFIXES.flatMap((suffix): [string, object][] => {
+      const resource = { resource: `${issuer}${suffix}`, authorization_servers: [issuer] };
+      return [
+        [`/.well-known/oauth-protected-resource/i/${secret}${suffix}`, resource],
+        [`/i/${secret}${suffix}/.well-known/oauth-protected-resource`, resource],
+        ...["oauth-authorization-server", "openid-configuration"].flatMap((name): [string, object][] => [
+          [`/.well-known/${name}/i/${secret}${suffix}`, server],
+          [`/i/${secret}${suffix}/.well-known/${name}`, server],
+        ]),
+      ];
+    });
     for (const [path, document] of candidates) {
       const response = await SELF.fetch(`${ORIGIN}${path}`);
       expect(response.status, path).toBe(200);
       expect(await response.json(), path).toMatchObject(document);
     }
     for (const path of [
-      `/.well-known/oauth-protected-resource/i/${secret}`,
       `/.well-known/oauth-authorization-server/i/${secret}/other`,
       `/.well-known/openid-configuration/i/${secret}/mcp/x`,
+      `/.well-known/oauth-protected-resource/i/${secret}/${CHAT}/mcp`,
       `/i/${secret}/mcp/.well-known/other`,
-      `/i/${secret}/${"C".repeat(34)}/mcp`,
-      `/i/${secret}/${"C".repeat(34)}/.well-known/oauth-authorization-server`,
+      `/i/${secret}/${CHAT}/mcp`,
+      `/i/${secret}/${CHAT}/.well-known/other`,
     ]) {
       expect((await SELF.fetch(`${ORIGIN}${path}`)).status, path).toBe(404);
     }
@@ -627,7 +636,99 @@ describe("invite metadata", () => {
   });
 });
 
+describe("the link itself as the MCP address", () => {
+  for (const suffix of SUFFIXES) {
+    const name = suffix === "" ? "/i/S" : suffix === "/mcp" ? "/i/S/mcp" : "/i/S/CODE";
+    it(`connects through ${name}, and the token works at the invite's three addresses only`, async () => {
+      const invite = await readyInvite();
+      const other = await readyInvite();
+      const address = `${ORIGIN}/i/${invite.secret}${suffix}`;
+      const otherAddress = `${ORIGIN}/i/${other.secret}${suffix}`;
+      const metadataUrl = `${ORIGIN}/.well-known/oauth-protected-resource/i/${invite.secret}${suffix}`;
+
+      const unauthorized = await inviteMcp(invite.secret, null, listTools, address);
+      expect(unauthorized.status).toBe(401);
+      expect(unauthorized.headers.get("WWW-Authenticate")).toBe(`Bearer resource_metadata="${metadataUrl}"`);
+      expect(await (await SELF.fetch(metadataUrl)).json()).toMatchObject({ resource: address, authorization_servers: [`${ORIGIN}/i/${invite.secret}`] });
+
+      // Another invite's address, or the ordinary resource, is refused on the page.
+      for (const resource of [otherAddress, `${ORIGIN}/mcp`]) {
+        const refused = await openAuthorize(invite.secret, { resource });
+        expect(new URL(refused.response.headers.get("Location")!).searchParams.get("error"), resource).toBe("invalid_target");
+      }
+      const opened = await openAuthorize(invite.secret, { resource: address });
+      expect(opened.response.status).toBe(200);
+      const code = await codeFrom(opened, invite.secret);
+      // ... and at redemption, which spends the code but keeps the invite.
+      expect((await redeem(opened, invite.secret, code, { resource: otherAddress })).status).toBe(400);
+      const again = await openAuthorize(invite.secret, { resource: address, cookie: opened.cookie! });
+      const response = await redeem(again, invite.secret, await codeFrom(again, invite.secret), { resource: address });
+      expect(response.status).toBe(200);
+      const tokens = (await response.json()) as Tokens;
+
+      for (const at of SUFFIXES.map((one) => `${ORIGIN}/i/${invite.secret}${one}`)) {
+        const listed = await inviteMcp(invite.secret, tokens.access_token, listTools, at);
+        expect(listed.status, at).toBe(200);
+        expect(((await listed.json()) as { result: { tools: unknown[] } }).result.tools.length, at).toBeGreaterThan(0);
+      }
+      for (const at of [`${ORIGIN}/mcp`, ...SUFFIXES.map((one) => `${ORIGIN}/i/${other.secret}${one}`)]) {
+        expect((await inviteMcp(invite.secret, tokens.access_token, listTools, at)).status, at).toBe(401);
+      }
+
+      // Refresh names an address of the same invite; another invite's or the ordinary one is refused.
+      for (const resource of [otherAddress, `${ORIGIN}/mcp`]) {
+        const refused = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: again.clientId, resource });
+        expect(((await refused.json()) as { error: string }).error, resource).toBe("invalid_target");
+      }
+      const refreshed = await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: again.clientId, resource: address });
+      expect(refreshed.status).toBe(200);
+      const fresh = (await refreshed.json()) as Tokens;
+      expect((await inviteMcp(invite.secret, fresh.access_token, listTools, address)).status).toBe(200);
+      expect((await inviteMcp(invite.secret, fresh.access_token, listTools, `${ORIGIN}/mcp`)).status).toBe(401);
+
+      // Once used, the address answers a call without a token exactly as /i/S/mcp does.
+      const used = await inviteMcp(invite.secret, null, listTools, address);
+      const plain = await inviteMcp(invite.secret, null, listTools);
+      expect([used.status, await used.json()]).toEqual([plain.status, await plain.json()]);
+    });
+  }
+
+  it("shows browsers, link previews and HEAD the page, and uses nothing up", async () => {
+    const invite = await readyInvite();
+    const browserLike: RequestInit[] = [
+      { headers: { Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" } },
+      { headers: { Accept: "*/*" } },
+      {},
+      { headers: { Accept: "text/html, text/event-stream" } },
+      { method: "HEAD" },
+    ];
+    for (const suffix of ["", `/${CHAT}`]) {
+      for (const init of browserLike) {
+        const response = await SELF.fetch(`${ORIGIN}/i/${invite.secret}${suffix}`, init);
+        expect(response.status, JSON.stringify(init)).toBe(200);
+        expect(response.headers.get("Content-Type")).toContain("text/html");
+      }
+      // An AI app's event stream GET and DELETE are MCP: refused as /mcp refuses them.
+      for (const init of [{ headers: { Accept: "text/event-stream" } }, { method: "DELETE" }]) {
+        const response = await SELF.fetch(`${ORIGIN}/i/${invite.secret}${suffix}`, init);
+        expect(response.status, JSON.stringify(init)).toBe(405);
+        expect(response.headers.get("Allow")).toBe("POST");
+      }
+    }
+    expect(await (await appFetch("/v1/mcp/invites", invite.token)).json()).toEqual([expect.objectContaining({ invite_id: invite.invite_id })]);
+    const opened = await openAuthorize(invite.secret);
+    expect((await redeem(opened, invite.secret, await codeFrom(opened, invite.secret))).status).toBe(200);
+  });
+});
+
 describe("ordinary flow beside invites", () => {
+  it("does not take an invite's token at /mcp, nor an ordinary token at an invite", async () => {
+    const one = host();
+    const { tokens } = await connect(accounts, [one]);
+    const invite = await readyInvite();
+    expect((await inviteMcp(invite.secret, tokens.access_token, listTools)).status).toBe(401);
+    expect((await inviteMcp(invite.secret, tokens.access_token, listTools, `${ORIGIN}/i/${invite.secret}`)).status).toBe(401);
+  });
   it("still connects through /mcp", async () => {
     const one = host();
     const { tokens } = await connect(accounts, [one]);
@@ -659,11 +760,24 @@ describe("invite secrets", () => {
     const invite = await readyInvite();
     const pending = await readyInvite();
     await SELF.fetch(`${ORIGIN}/i/${pending.secret}`);
-    const opened = await openAuthorize(invite.secret);
+    // The chat code travels in the link, the page, the resource and every call: it stays out of
+    // storage, logs and every error.
+    const address = `${ORIGIN}/i/${invite.secret}/${CHAT}`;
+    expect(await (await SELF.fetch(address)).text()).toContain(CHAT);
+    const unauthorized = await inviteMcp(invite.secret, null, listTools, address);
+    expect(await unauthorized.text()).not.toContain(CHAT);
+    const refused = await openAuthorize(pending.secret, { resource: address });
+    expect(refused.response.headers.get("Location")).not.toContain(CHAT);
+    const opened = await openAuthorize(invite.secret, { resource: address });
     const code = await codeFrom(opened, invite.secret);
-    const tokens = (await (await redeem(opened, invite.secret, code)).json()) as Tokens;
+    const mismatch = await redeem(opened, invite.secret, code, { resource: `${ORIGIN}/i/${pending.secret}/${CHAT}` });
+    expect(await mismatch.text()).not.toContain(CHAT);
+    const again = await openAuthorize(invite.secret, { resource: address, cookie: opened.cookie! });
+    const tokens = (await (await redeem(again, invite.secret, await codeFrom(again, invite.secret), { resource: address })).json()) as Tokens;
+    expect((await inviteMcp(invite.secret, tokens.access_token, listTools, address)).status).toBe(200);
+    expect((await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: again.clientId, resource: address })).status).toBe(200);
     const browser = opened.cookie!.split("=")[1]!;
-    const forbidden = [invite.secret, pending.secret, code, browser, tokens.access_token, tokens.refresh_token];
+    const forbidden = [invite.secret, pending.secret, code, browser, tokens.access_token, tokens.refresh_token, CHAT];
 
     expect(logged.some((line) => line.includes('"/i"'))).toBe(true);
     for (const line of logged) for (const secret of forbidden) expect(line).not.toContain(secret);

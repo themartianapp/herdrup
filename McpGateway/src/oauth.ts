@@ -209,17 +209,18 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
   return page;
 }
 
-/** The link a person opens in a browser: /i/S, or /i/S/CODE when it also carries a guest chat
- *  invitation. It only reads the invite, so opening it never uses it up. */
+/** The link a person opens in a browser (GET or HEAD): /i/S, or /i/S/CODE when it also carries a
+ *  guest chat invitation. It only reads the invite, so opening it never uses it up. The link is
+ *  also the address to give an AI app, so the page shows the link itself. */
 export async function handleInviteLink(request: Request, env: Env, secret: string, chatCode: string | null): Promise<Response> {
-  if (request.method !== "GET") return json(405, { error: "method_not_allowed" }, { Allow: "GET" });
   if (!(await underLimit(env.OAUTH_LIMIT, request))) return errorPage(429, "Too many attempts. Wait a minute and try again.");
   const view = INVITE_SECRET.test(secret) ? await inviteView(env, await inviteIdOf(secret)) : null;
   if (view === null) {
     log("/i", "gone");
     return chatCode === null ? inviteGonePage() : inviteLinkPage({ address: null, from: null, what: null, agentCount: 0, chatCode });
   }
-  return inviteLinkPage({ address: inviteUrls(secret).resource, from: view.from, what: view.what, agentCount: view.agent_count, chatCode });
+  const address = inviteUrls(secret, chatCode === null ? "" : `/${chatCode}`).resource;
+  return inviteLinkPage({ address, from: view.from, what: view.what, agentCount: view.agent_count, chatCode });
 }
 
 async function inviteView(env: Env, inviteId: string): Promise<InviteView | null> {
@@ -488,7 +489,8 @@ async function inviteCodeGrant(env: Env, keys: Keyring, code: InviteCodeToken, f
     return oauthError(400, "invalid_grant", "the authorization expired");
   }
   log("/oauth/token", "issued");
-  return tokenResponse(keys, { cid: code.inv, acct: code.acct, priv: b64url(secret), machines: tokenMachines(redeemed.machines) }, redeemed.gen, redeemed.client_hash, now);
+  const base = { cid: code.inv, acct: code.acct, priv: b64url(secret), machines: tokenMachines(redeemed.machines), inv: code.inv };
+  return tokenResponse(keys, base, redeemed.gen, redeemed.client_hash, now);
 }
 
 const tokenMachines = (machines: ApprovedMachine[]): TokenMachine[] =>
@@ -499,9 +501,11 @@ async function refreshGrant(env: Env, keys: Keyring, refresh: RefreshToken | nul
     log("/oauth/token", "bad_refresh");
     return oauthError(400, "invalid_grant", "the refresh token is invalid or expired");
   }
-  // A connection made through an invite (its id is the invite's) also names the invite's URL.
+  // A connection made through an invite names one of that invite's addresses; any other names /mcp.
   const resource = form.get("resource");
-  if (resource !== null && !isOurResource(resource) && !(await isInviteResource(resource, refresh.cid))) return oauthError(400, "invalid_target");
+  if (resource !== null && !(refresh.inv === undefined ? isOurResource(resource) : await isInviteResource(resource, refresh.inv))) {
+    return oauthError(400, "invalid_target");
+  }
   // A public client authenticates nothing but its id (RFC 6749 §6), so the refresh token is
   // bound to the id it was issued to and the id is required.
   const clientId = form.get("client_id");
@@ -517,7 +521,8 @@ async function refreshGrant(env: Env, keys: Keyring, refresh: RefreshToken | nul
     return oauthError(400, "invalid_grant", "the connection was revoked or the refresh token was already used");
   }
   log("/oauth/token", "refreshed");
-  return tokenResponse(keys, { cid: refresh.cid, acct: refresh.acct, priv: refresh.priv, machines: refresh.machines }, gen, clientHash, now);
+  const base = { cid: refresh.cid, acct: refresh.acct, priv: refresh.priv, machines: refresh.machines, ...(refresh.inv === undefined ? {} : { inv: refresh.inv }) };
+  return tokenResponse(keys, base, gen, clientHash, now);
 }
 
 export async function handleToken(request: Request, env: Env): Promise<Response> {
