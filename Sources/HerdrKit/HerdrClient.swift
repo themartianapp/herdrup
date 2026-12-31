@@ -3404,14 +3404,15 @@ public actor HerdrClient {
         try await call("mcp.grant.update", params, as: McpGrantUpdated.self)
     }
 
-    /// Lists stored MCP grants on this machine (`mcp.grant.list`).
-    public func mcpGrantList() async throws -> McpGrantList {
-        try await call("mcp.grant.list", McpGrantListParams(), as: McpGrantList.self)
+    /// Lists stored MCP grants on this machine, or on `machine` behind it (`mcp.grant.list`).
+    public func mcpGrantList(machine: String? = nil) async throws -> McpGrantList {
+        try await call("mcp.grant.list", McpGrantListParams(machine: machine), as: McpGrantList.self)
     }
 
     /// Revokes one MCP grant and immediately closes its live sessions (`mcp.grant.revoke`).
-    public func mcpGrantRevoke(grantID: String) async throws -> McpGrantRevoked {
-        try await call("mcp.grant.revoke", McpGrantRevokeParams(grantID: grantID), as: McpGrantRevoked.self)
+    public func mcpGrantRevoke(grantID: String, machine: String? = nil) async throws -> McpGrantRevoked {
+        try await call("mcp.grant.revoke", McpGrantRevokeParams(grantID: grantID, machine: machine),
+                       as: McpGrantRevoked.self)
     }
 
     // MARK: - Side panel (`agent.files_changed`, `pane.tool_requested`)

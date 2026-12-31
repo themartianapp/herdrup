@@ -447,6 +447,8 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
     /// as `2cc0ffe…/voice`. Absent on a local agent, an older daemon, or an
     /// explicit non-saved peer; decoded leniently so those stay unaffected.
     public let machineLabel: String?
+    /// The install id of the machine that runs this agent, the same whichever machine lists it.
+    public let originMachineID: String?
     public let reachability: String?
     public let lastKnownStatus: String?
     /// Remote agents only (herdr #403, capability `gram_reachable`): whether this home's
@@ -613,6 +615,7 @@ public struct AgentInfo: Decodable, Equatable, Sendable, Identifiable {
         case lastCompletedTurn = "last_completed_turn"
         case machineID = "machine_id"
         case machineLabel = "machine_label"
+        case originMachineID = "origin_machine_id"
         case lastKnownStatus = "last_known_status"
         case accountConfigDir = "account_config_dir"
         case accountUnresolved = "account_unresolved"

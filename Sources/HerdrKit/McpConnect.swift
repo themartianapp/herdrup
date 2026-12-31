@@ -27,17 +27,21 @@ public struct McpGrantCreateParams: Encodable, Equatable, Sendable {
     public let devicePub: String
     public let agents: [McpAgentTarget]
     public let machineLabel: String
+    /// The machine behind the connected one that gets the grant; nil is the connected one.
+    public let machine: String?
 
     public init(
         label: String,
         devicePub: String,
         agents: [McpAgentTarget],
-        machineLabel: String
+        machineLabel: String,
+        machine: String? = nil
     ) {
         self.label = label
         self.devicePub = devicePub
         self.agents = agents
         self.machineLabel = machineLabel
+        self.machine = machine
     }
 
     enum CodingKeys: String, CodingKey {
@@ -45,6 +49,7 @@ public struct McpGrantCreateParams: Encodable, Equatable, Sendable {
         case devicePub = "device_pub"
         case agents
         case machineLabel = "machine_label"
+        case machine
     }
 }
 
@@ -52,36 +57,47 @@ public struct McpGrantCreateParams: Encodable, Equatable, Sendable {
 public struct McpGrantUpdateParams: Encodable, Equatable, Sendable {
     public let grantID: String
     public let agents: [McpAgentTarget]
+    public let machine: String?
 
     public init(
         grantID: String,
-        agents: [McpAgentTarget]
+        agents: [McpAgentTarget],
+        machine: String? = nil
     ) {
         self.grantID = grantID
         self.agents = agents
+        self.machine = machine
     }
 
     enum CodingKeys: String, CodingKey {
         case grantID = "grant_id"
         case agents
+        case machine
     }
 }
 
 /// Parameters for `mcp.grant.list`.
 public struct McpGrantListParams: Encodable, Equatable, Sendable {
-    public init() {}
+    public let machine: String?
+
+    public init(machine: String? = nil) {
+        self.machine = machine
+    }
 }
 
 /// Parameters for `mcp.grant.revoke`.
 public struct McpGrantRevokeParams: Encodable, Equatable, Sendable {
     public let grantID: String
+    public let machine: String?
 
-    public init(grantID: String) {
+    public init(grantID: String, machine: String? = nil) {
         self.grantID = grantID
+        self.machine = machine
     }
 
     enum CodingKeys: String, CodingKey {
         case grantID = "grant_id"
+        case machine
     }
 }
 
@@ -302,11 +318,44 @@ public struct McpConnectMachineAgents: Identifiable, Equatable, Sendable {
     public let machineID: String
     public let machineLabel: String
     public let agents: [McpConnectAgent]
+    /// Why this machine cannot share its agents now; nil when it can.
+    public let unavailable: McpMachineUnavailable?
 
-    public init(machineID: String, machineLabel: String, agents: [McpConnectAgent]) {
+    public init(
+        machineID: String,
+        machineLabel: String,
+        agents: [McpConnectAgent],
+        unavailable: McpMachineUnavailable? = nil
+    ) {
         self.machineID = machineID
         self.machineLabel = machineLabel
         self.agents = agents
+        self.unavailable = unavailable
+    }
+
+    public var unavailableNote: String? {
+        switch unavailable {
+        case .needsUpdate: return "\(machineLabel): update herdr on it to share its agents"
+        case .unreachable: return "\(machineLabel) is not reachable"
+        case nil: return nil
+        }
+    }
+}
+
+public enum McpMachineUnavailable: Equatable, Sendable {
+    case needsUpdate, unreachable
+}
+
+/// The ID of a machine seen only through a saved one: `<saved ID>/<ID on that machine>`.
+/// Neither part can contain a `/`.
+public enum McpMachineID {
+    public static func encode(hub: String, inner: String) -> String { "\(hub)/\(inner)" }
+
+    /// nil for the ID of a saved machine.
+    public static func parse(_ id: String) -> (hub: String, inner: String)? {
+        guard let slash = id.firstIndex(of: "/") else { return nil }
+        let hub = String(id[..<slash]), inner = String(id[id.index(after: slash)...])
+        return hub.isEmpty || inner.isEmpty ? nil : (hub, inner)
     }
 }
 
@@ -589,14 +638,26 @@ public enum McpConnectModel {
         return mergedGrantTargets(existing: existing, selectedTerminalIDs: ordered + extra)
     }
 
-    /// Maps `agent.list` entries to selectable local active agents, dropping federated
-    /// remote agents, archived agents, and entries without a terminal ID.
-    public static func localActiveAgents(from listed: [AgentInfo]) -> [McpConnectAgent] {
+    /// Maps `agent.list` entries to the selectable active agents of one machine: the one that
+    /// answered, or `machine` behind it. Drops the agents of other machines, archived agents,
+    /// and entries without a terminal ID.
+    public static func localActiveAgents(from listed: [AgentInfo], machine: String? = nil) -> [McpConnectAgent] {
         listed.compactMap { info in
-            if let remote = info.machineID, !remote.isEmpty { return nil }
-            guard info.archived == nil, let tid = info.terminalID, !tid.isEmpty else { return nil }
+            guard (info.machineID ?? "") == (machine ?? "") else { return nil }
+            guard info.archived == nil, let tid = ownTerminalID(info), !tid.isEmpty else { return nil }
             return makeAgent(from: info, terminalID: tid, titleOverride: nil)
         }
+    }
+
+    /// The listing machine puts `<machine_id>/` before the names and IDs of agents behind it;
+    /// a grant takes the ID their own machine uses.
+    private static func ownTerminalID(_ info: AgentInfo) -> String? {
+        info.terminalID.map { withoutMachine($0, info) }
+    }
+
+    private static func withoutMachine(_ raw: String, _ info: AgentInfo) -> String {
+        guard let machine = info.machineID, !machine.isEmpty, raw.hasPrefix("\(machine)/") else { return raw }
+        return String(raw.dropFirst(machine.count + 1))
     }
 
     /// Builds the agent rows for Settings › Edit agents: every local active agent plus any
@@ -604,14 +665,15 @@ public enum McpConnectModel {
     /// can see and untick inactive granted agents and counts always match visible rows.
     public static func editAgents(
         from listed: [AgentInfo],
+        machine: String? = nil,
         grantedTargets: [McpAgentTarget]
     ) -> [McpConnectAgent] {
-        var result = localActiveAgents(from: listed)
+        var result = localActiveAgents(from: listed, machine: machine)
         var seen = Set(result.map(\.terminalID))
         var localByTID: [String: AgentInfo] = [:]
         for info in listed {
-            if let remote = info.machineID, !remote.isEmpty { continue }
-            guard let tid = info.terminalID, !tid.isEmpty, localByTID[tid] == nil else { continue }
+            guard (info.machineID ?? "") == (machine ?? "") else { continue }
+            guard let tid = ownTerminalID(info), !tid.isEmpty, localByTID[tid] == nil else { continue }
             localByTID[tid] = info
         }
         for target in grantedTargets {
@@ -631,7 +693,7 @@ public enum McpConnectModel {
         terminalID tid: String,
         titleOverride: String?
     ) -> McpConnectAgent {
-        let rawName = info.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = info.name.map { withoutMachine($0, info) }?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawTitle = info.terminalTitleStripped?.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName = (rawName?.isEmpty == false ? rawName : nil)
             ?? (rawTitle?.isEmpty == false ? rawTitle : nil)
@@ -1129,12 +1191,33 @@ public struct McpMachineLink: Sendable {
 public struct McpConnectMachine: Sendable {
     public let id: String
     public let label: String
+    /// The machine's install ID when this device already knows it, so that the same machine
+    /// seen through another one is recognized even while this one is offline.
+    public let originMachineID: String?
     public let open: @Sendable () async throws -> McpMachineLink
+    /// Set for a machine reached through the saved one that `open` connects to: the
+    /// `machine` that one routes `mcp.grant.*` calls to.
+    private(set) var innerID: String?
 
-    public init(id: String, label: String, open: @escaping @Sendable () async throws -> McpMachineLink) {
+    public init(
+        id: String,
+        label: String,
+        originMachineID: String? = nil,
+        open: @escaping @Sendable () async throws -> McpMachineLink
+    ) {
         self.id = id
         self.label = label
+        self.originMachineID = originMachineID
         self.open = open
+    }
+
+    func behind(innerID: String, label: String, originMachineID: String? = nil) -> McpConnectMachine {
+        var inner = McpConnectMachine(
+            id: McpMachineID.encode(hub: id, inner: innerID),
+            label: label, originMachineID: originMachineID, open: open
+        )
+        inner.innerID = innerID
+        return inner
     }
 }
 
@@ -1215,6 +1298,10 @@ public actor McpConnectCoordinator {
     public let gateway: McpGatewayClient
     public let machineTimeout: TimeInterval
     private var hostMachineCache: [String: String] = [:]
+    /// Labels of machines behind a saved one, by combined ID.
+    private var innerLabels: [String: String] = [:]
+    /// Install IDs of saved machines, by saved ID.
+    private var knownOrigins: [String: String] = [:]
 
     public init(gateway: McpGatewayClient = McpGatewayClient(), machineTimeout: TimeInterval = 20) {
         self.gateway = gateway
@@ -1226,28 +1313,55 @@ public actor McpConnectCoordinator {
         hostMachineCache[hostID] = machineID
     }
 
-    /// Clears cached host-to-machine hints (called on sign-out).
+    /// Clears what was remembered about machines (called on sign-out).
     public func clearCache() {
         hostMachineCache.removeAll()
+        innerLabels.removeAll()
+        knownOrigins.removeAll()
     }
 
-    /// Lists active local agents grouped by saved owner machines that advertise `capabilities.mcp_grants`.
-    /// Skips unreachable machines, older daemons, archived agents, and federated remote agents.
+    /// The saved machine with this ID, or the one behind a saved machine that it names.
+    private func machine(_ id: String, in saved: [McpConnectMachine]) -> McpConnectMachine? {
+        if let direct = saved.first(where: { $0.id == id }) { return direct }
+        guard let (hubID, innerID) = McpMachineID.parse(id),
+              let hub = saved.first(where: { $0.id == hubID }) else { return nil }
+        return hub.behind(innerID: innerID, label: innerLabels[id] ?? innerID)
+    }
+
+    /// Lists the active agents of every saved machine, each followed by the machines seen
+    /// through it. A machine that cannot share is listed with the reason. The same machine
+    /// (by install ID) is listed once, preferring the saved entry, then one that can share.
     public func listAgents(machines: [McpConnectMachine]) async -> [McpConnectMachineAgents] {
         let timeout = machineTimeout
-        return await withTaskGroup(of: (Int, McpConnectMachineAgents?).self) { group in
+        let listings = await withTaskGroup(of: (Int, MachineListing).self) { group in
             for (index, machine) in machines.enumerated() {
-                group.addTask {
-                    let result = await Self.listAgentsOnMachine(machine, timeout: timeout)
-                    return (index, result)
-                }
+                group.addTask { (index, await Self.listAgentsOnMachine(machine, timeout: timeout)) }
             }
-            var indexed: [(Int, McpConnectMachineAgents)] = []
-            for await (index, entry) in group {
-                if let entry { indexed.append((index, entry)) }
-            }
+            var indexed: [(Int, MachineListing)] = []
+            for await entry in group { indexed.append(entry) }
             return indexed.sorted { $0.0 < $1.0 }.map(\.1)
         }
+
+        var seen: Set<String> = []
+        for (machine, listing) in zip(machines, listings) {
+            if let origin = listing.originMachineID { knownOrigins[machine.id] = origin }
+            if let origin = knownOrigins[machine.id] ?? machine.originMachineID { seen.insert(origin) }
+        }
+        let shareable = Set(listings.flatMap(\.behind)
+            .filter { $0.entry.unavailable == nil }.compactMap(\.originMachineID))
+        var result: [McpConnectMachineAgents] = []
+        for listing in listings {
+            result.append(listing.entry)
+            for inner in listing.behind {
+                if let origin = inner.originMachineID {
+                    if inner.entry.unavailable != nil, shareable.contains(origin) { continue }
+                    guard seen.insert(origin).inserted else { continue }
+                }
+                innerLabels[inner.entry.machineID] = inner.entry.machineLabel
+                result.append(inner.entry)
+            }
+        }
+        return result
     }
 
     private static func withTimeout<T: Sendable>(
@@ -1268,31 +1382,105 @@ public actor McpConnectCoordinator {
         return info.hostID
     }
 
+    private struct MachineListing: Sendable {
+        let entry: McpConnectMachineAgents
+        var originMachineID: String?
+        var behind: [MachineListing] = []
+
+        init(_ machine: McpConnectMachine, agents: [McpConnectAgent] = [], unavailable: McpMachineUnavailable? = nil) {
+            entry = McpConnectMachineAgents(
+                machineID: machine.id, machineLabel: machine.label, agents: agents, unavailable: unavailable)
+            originMachineID = machine.originMachineID
+        }
+    }
+
     private static func listAgentsOnMachine(
         _ machine: McpConnectMachine,
         timeout: TimeInterval
-    ) async -> McpConnectMachineAgents? {
+    ) async -> MachineListing {
         guard let link = try? await withTimeout(timeout, { try await machine.open() }, late: {
             if case .success(let l) = $0 { await l.close() }
         }) else {
-            return nil
+            return MachineListing(machine, unavailable: .unreachable)
         }
         defer { Task { await link.close() } }
         guard let (_, caps) = try? await withTimeout(timeout, {
             try await link.client.serverVersionAndCapabilities()
-        }), caps?.mcpGrants == true else {
-            return nil
-        }
-        guard let listed = try? await withTimeout(timeout, {
-            try await link.client.agentList()
         }) else {
-            return nil
+            return MachineListing(machine, unavailable: .unreachable)
         }
-        return McpConnectMachineAgents(
-            machineID: machine.id,
-            machineLabel: machine.label,
-            agents: McpConnectModel.localActiveAgents(from: listed)
-        )
+        let listed = try? await withTimeout(timeout, {
+            try await link.client.agentListing()
+        })
+        guard caps?.mcpGrants == true, let listed else {
+            var listing = MachineListing(machine, unavailable: caps?.mcpGrants == true ? .unreachable : .needsUpdate)
+            listing.originMachineID = listed?.originMachineID ?? machine.originMachineID
+            return listing
+        }
+        var listing = MachineListing(machine, agents: McpConnectModel.localActiveAgents(from: listed.agents))
+        listing.originMachineID = listed.originMachineID ?? machine.originMachineID
+        let behind = await machinesBehind(machine, listed: listed.agents, client: link.client, timeout: timeout)
+        listing.behind = await withTaskGroup(of: (Int, MachineListing).self) { group in
+            for (index, inner) in behind.enumerated() {
+                group.addTask {
+                    let unavailable = inner.offline ? .unreachable
+                        : await whyUnavailable(inner.machine, client: link.client, timeout: timeout)
+                    let agents = unavailable == nil
+                        ? McpConnectModel.localActiveAgents(from: listed.agents, machine: inner.machine.innerID) : []
+                    return (index, MachineListing(inner.machine, agents: agents, unavailable: unavailable))
+                }
+            }
+            var indexed: [(Int, MachineListing)] = []
+            for await entry in group { indexed.append(entry) }
+            return indexed.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        return listing
+    }
+
+    private struct BehindMachine: Sendable {
+        let machine: McpConnectMachine
+        let offline: Bool
+    }
+
+    /// The machines `hub` routes calls to: those with agents in its list, plus its saved ones
+    /// that run no agents (they can still hold a grant).
+    private static func machinesBehind(
+        _ hub: McpConnectMachine,
+        listed: [AgentInfo],
+        client: HerdrClient,
+        timeout: TimeInterval
+    ) async -> [BehindMachine] {
+        let saved = ((try? await withTimeout(timeout, { try await client.machineStatuses() })) ?? [])
+            .filter { $0.savedState != "disabled" }
+        let peers = PeerSummary.peerSummaries(from: listed)
+        let offline = Set(peers.filter { $0.reachability == .offline }.map(\.alias))
+            .union(saved.filter { $0.federationReachability == "unreachable" }.map(\.profileID))
+        return GuestMachine.directory(localLabel: hub.label, savedMachines: saved, agentPeers: peers).compactMap { peer in
+            guard let alias = peer.alias, !alias.isEmpty else { return nil }
+            let origin = listed.first { $0.machineID == alias && $0.originMachineID != nil }?.originMachineID
+                ?? saved.first { $0.profileID == alias }?.validatedMachineID
+            return BehindMachine(
+                machine: hub.behind(innerID: alias, label: peer.label, originMachineID: origin),
+                offline: offline.contains(alias)
+            )
+        }
+    }
+
+    /// A machine behind another does not report its capabilities, so ask it for its grants.
+    private static func whyUnavailable(
+        _ inner: McpConnectMachine,
+        client: HerdrClient,
+        timeout: TimeInterval
+    ) async -> McpMachineUnavailable? {
+        do {
+            _ = try await withTimeout(timeout, { try await client.mcpGrantList(machine: inner.innerID) })
+            return nil
+        } catch let api as APIError where ["unsupported", "federation_protocol_mismatch"].contains(api.code)
+            || HerdrClient.isUnknownMethod(api, "mcp.grant.list") {
+            return .needsUpdate
+        } catch {
+            return .unreachable
+        }
     }
 
     private struct CreatedGrant: Sendable {
@@ -1332,7 +1520,6 @@ public actor McpConnectCoordinator {
             throw McpGatewayError.message("Connection request is missing device public key.")
         }
 
-        let byID = Dictionary(uniqueKeysWithValues: machines.map { ($0.id, $0) })
         struct ChosenMachine: Sendable {
             let machine: McpConnectMachine
             let targets: [McpAgentTarget]
@@ -1341,7 +1528,7 @@ public actor McpConnectCoordinator {
         var seenMachines: Set<String> = []
         for selection in selections {
             guard !selection.agents.isEmpty, !seenMachines.contains(selection.machineID) else { continue }
-            guard let machine = byID[selection.machineID] else {
+            guard let machine = machine(selection.machineID, in: machines) else {
                 throw McpGatewayError.message("Saved machine \"\(selection.machineID)\" not found.")
             }
             var seenAgents: Set<String> = []
@@ -1397,20 +1584,24 @@ public actor McpConnectCoordinator {
                             label: cleanLabel,
                             devicePub: cleanPub,
                             agents: item.targets,
-                            machineLabel: item.machine.label
+                            machineLabel: item.machine.label,
+                            machine: item.machine.innerID
                         ))
                     }, late: { late in
                         // If the grant completed after the deadline, revoke it before closing the link.
                         if case .success(let res) = late {
                             _ = try? await Self.withTimeout(timeout, {
-                                try await link.client.mcpGrantRevoke(grantID: res.grantID)
+                                try await link.client.mcpGrantRevoke(
+                                    grantID: res.grantID, machine: item.machine.innerID)
                             })
                         }
                         await link.close()
                     })
                     grantResult = .success(res)
                 } catch let api as APIError {
-                    // herdr answered with an error: no grant was created.
+                    // herdr answered with an error: no grant was created, unless the machine in
+                    // between lost the other one after passing the call on.
+                    grantUncertain = ["delivery_unknown", "stale_peer_generation"].contains(api.code)
                     grantResult = .failure(api)
                 } catch WebAccessApproval.Failure.timedOut {
                     // Keep link open so the `late` closure can revoke and close if a reply arrives.
@@ -1558,7 +1749,7 @@ public actor McpConnectCoordinator {
         defer { Task { await link.close() } }
         do {
             _ = try await withTimeout(timeout, {
-                try await link.client.mcpGrantRevoke(grantID: item.grantID)
+                try await link.client.mcpGrantRevoke(grantID: item.grantID, machine: item.machine.innerID)
             })
             return nil
         } catch let api as APIError where api.code == "mcp_grant_not_found" {
@@ -1588,7 +1779,7 @@ public actor McpConnectCoordinator {
         let listed: McpGrantList
         do {
             listed = try await withTimeout(timeout, {
-                try await link.client.mcpGrantList()
+                try await link.client.mcpGrantList(machine: machine.innerID)
             })
         } catch {
             return "cleanup uncertain on \(machine.label): couldn't list grants (\(McpConnectModel.describeError(error)))"
@@ -1601,7 +1792,7 @@ public actor McpConnectCoordinator {
         for grant in matching {
             do {
                 _ = try await withTimeout(timeout, {
-                    try await link.client.mcpGrantRevoke(grantID: grant.grantID)
+                    try await link.client.mcpGrantRevoke(grantID: grant.grantID, machine: machine.innerID)
                 })
             } catch let api as APIError where api.code == "mcp_grant_not_found" {
                 continue
@@ -1631,10 +1822,9 @@ public actor McpConnectCoordinator {
         case notSaved(displayName: String)
     }
 
-    /// Walks saved machines in cached-first order, opens each link, checks `mcp_grants`
-    /// capability, and runs `operation`. When `operation` returns `nil`, verifies the live
-    /// `owner_access.info` `host_id` to distinguish confirmed absence on the owning machine
-    /// from another machine (evicting a stale cache entry) or a real lookup failure.
+    /// Walks saved machines in cached-first order, then the machines behind them: opens each
+    /// link, checks `mcp_grants` capability, and runs `operation` until one machine has the
+    /// grant or is confirmed to be the owner without it (`lookUpGrant`).
     private func findGrantOwner<Value: Sendable>(
         for gm: McpConnectionMachine,
         saved: [McpConnectMachine],
@@ -1649,7 +1839,7 @@ public actor McpConnectCoordinator {
         let cachedID = hostMachineCache[gm.hostID]
         let candidates: [McpConnectMachine]
         if let cachedID,
-           let cached = saved.first(where: { $0.id == cachedID }) {
+           let cached = machine(cachedID, in: saved) {
             candidates = [cached] + saved.filter { $0.id != cachedID }
         } else {
             candidates = saved
@@ -1657,6 +1847,7 @@ public actor McpConnectCoordinator {
 
         let timeout = machineTimeout
         var failed: [String] = []
+        var hubs: [(machine: McpConnectMachine, link: McpMachineLink)] = []
         for machine in candidates {
             let link: McpMachineLink
             do {
@@ -1676,20 +1867,39 @@ public actor McpConnectCoordinator {
                     failed.append("\(machine.label) (does not support MCP grants)")
                     continue
                 }
-                if let value = try await operation(machine, link.client, timeout) {
-                    rememberHostMachine(hostID: gm.hostID, machineID: machine.id)
-                    return .found(machine: machine, value: value)
-                }
-                let actualHostID = try await Self.daemonHostID(from: link.client, timeout: timeout)
-                if !gm.hostID.isEmpty, actualHostID == gm.hostID {
-                    rememberHostMachine(hostID: gm.hostID, machineID: machine.id)
-                    return .confirmedAbsent(machine: machine)
-                }
-                if machine.id == cachedID, actualHostID != gm.hostID {
-                    hostMachineCache.removeValue(forKey: gm.hostID)
+                if machine.innerID == nil { hubs.append((machine, link)) }
+                if let outcome = try await lookUpGrant(
+                    for: gm, on: machine, client: link.client, timeout: timeout, operation: operation) {
+                    return outcome
                 }
             } catch {
                 failed.append("\(machine.label) (\(McpConnectModel.describeError(error)))")
+            }
+        }
+
+        for (hub, link) in hubs {
+            let listed: [AgentInfo]
+            do {
+                listed = try await Self.withTimeout(timeout, { try await link.client.agentList() })
+            } catch {
+                failed.append("\(hub.label) (\(McpConnectModel.describeError(error)))")
+                continue
+            }
+            for inner in await Self.machinesBehind(hub, listed: listed, client: link.client, timeout: timeout)
+            where inner.machine.id != cachedID {
+                innerLabels[inner.machine.id] = inner.machine.label
+                guard !inner.offline else {
+                    failed.append("\(inner.machine.label) (not reachable)")
+                    continue
+                }
+                do {
+                    if let outcome = try await lookUpGrant(
+                        for: gm, on: inner.machine, client: link.client, timeout: timeout, operation: operation) {
+                        return outcome
+                    }
+                } catch {
+                    failed.append("\(inner.machine.label) (\(McpConnectModel.describeError(error)))")
+                }
             }
         }
 
@@ -1697,6 +1907,36 @@ public actor McpConnectCoordinator {
             return .failed(displayName: displayName, reasons: failed)
         }
         return .notSaved(displayName: displayName)
+    }
+
+    /// Runs `operation` on one machine. When it returns `nil`, verifies the live
+    /// `owner_access.info` `host_id` to distinguish confirmed absence on the owning machine
+    /// from another machine (evicting a stale cache entry), for which this returns `nil`.
+    private func lookUpGrant<Value: Sendable>(
+        for gm: McpConnectionMachine,
+        on machine: McpConnectMachine,
+        client: HerdrClient,
+        timeout: TimeInterval,
+        operation: @Sendable (McpConnectMachine, HerdrClient, TimeInterval) async throws -> Value?
+    ) async throws -> GrantMachineLookup<Value>? {
+        if let value = try await operation(machine, client, timeout) {
+            rememberHostMachine(hostID: gm.hostID, machineID: machine.id)
+            return .found(machine: machine, value: value)
+        }
+        // `owner_access.info` is not routed to a machine behind another, so there only the
+        // host ID it gave earlier can show that it is the owner.
+        guard machine.innerID == nil else {
+            return hostMachineCache[gm.hostID] == machine.id ? .confirmedAbsent(machine: machine) : nil
+        }
+        let actualHostID = try await Self.daemonHostID(from: client, timeout: timeout)
+        if !gm.hostID.isEmpty, actualHostID == gm.hostID {
+            rememberHostMachine(hostID: gm.hostID, machineID: machine.id)
+            return .confirmedAbsent(machine: machine)
+        }
+        if hostMachineCache[gm.hostID] == machine.id {
+            hostMachineCache.removeValue(forKey: gm.hostID)
+        }
+        return nil
     }
 
     // MARK: - Revoke (fail-closed: revoke herdr grants BEFORE gateway DELETE)
@@ -1739,10 +1979,10 @@ public actor McpConnectCoordinator {
             for: gm,
             saved: saved,
             fallbackLabel: "machine"
-        ) { _, client, timeout in
+        ) { machine, client, timeout in
             do {
                 _ = try await Self.withTimeout(timeout, {
-                    try await client.mcpGrantRevoke(grantID: grantID)
+                    try await client.mcpGrantRevoke(grantID: grantID, machine: machine.innerID)
                 })
                 return true
             } catch let api as APIError where api.code == "mcp_grant_not_found" {
@@ -1787,9 +2027,9 @@ public actor McpConnectCoordinator {
             for: gm,
             saved: saved,
             fallbackLabel: "This machine"
-        ) { _, client, timeout in
+        ) { machine, client, timeout in
             let grantList = try await Self.withTimeout(timeout, {
-                try await client.mcpGrantList()
+                try await client.mcpGrantList(machine: machine.innerID)
             })
             guard let grant = grantList.grants.first(where: { $0.grantID == grantID }) else {
                 return nil
@@ -1800,7 +2040,8 @@ public actor McpConnectCoordinator {
             let listed = try await Self.withTimeout(timeout, {
                 try await client.agentList()
             })
-            let agents = McpConnectModel.editAgents(from: listed, grantedTargets: grant.agents)
+            let agents = McpConnectModel.editAgents(
+                from: listed, machine: machine.innerID, grantedTargets: grant.agents)
             return LoadedGrant(grant: grant, agents: agents)
         }
 
@@ -1871,7 +2112,7 @@ public actor McpConnectCoordinator {
         targets: [McpAgentTarget],
         savedMachines: [McpConnectMachine]
     ) async throws -> McpGrantInfo {
-        guard let machine = savedMachines.first(where: { $0.id == machineID }) else {
+        guard let machine = machine(machineID, in: savedMachines) else {
             throw McpGatewayError.message("Saved machine not found.")
         }
         var seen: Set<McpAgentTarget> = []
@@ -1901,7 +2142,8 @@ public actor McpConnectCoordinator {
             let updated = try await Self.withTimeout(machineTimeout, {
                 try await link.client.mcpGrantUpdate(McpGrantUpdateParams(
                     grantID: grantID,
-                    agents: finalTargets
+                    agents: finalTargets,
+                    machine: machine.innerID
                 ))
             })
             return updated.grant

@@ -158,7 +158,8 @@ enum McpConnectMachines {
         return store.hosts.map { saved in
             switch store.connection(for: saved) {
             case .ready(let credentials):
-                return McpConnectMachine(id: saved.id.uuidString, label: saved.label) {
+                return McpConnectMachine(id: saved.id.uuidString, label: saved.label,
+                                         originMachineID: AskPushAnswer.machineID(for: credentials)) {
                     var creds = credentials
                     creds.session = nil
                     let transport = CitadelTransport(credentials: creds, hostKeyPolicy: KeychainHostKeyPolicy.shared)
@@ -330,7 +331,12 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
             )
         }
         var result = [
-            McpConnectMachineAgents(machineID: "m1", machineLabel: "Work Mac", agents: m1Agents)
+            McpConnectMachineAgents(machineID: "m1", machineLabel: "Work Mac", agents: m1Agents),
+            McpConnectMachineAgents(
+                machineID: McpMachineID.encode(hub: "m1", inner: "garden-pi"),
+                machineLabel: "Garden Pi",
+                agents: [McpConnectAgent(terminalID: "term-1", name: "Sprinkler", title: "Watering plan", agent: "omp")]
+            ),
         ]
         if secondHalf > 0 {
             let m2Agents = ((firstHalf + 1)...agentCount).map { idx in
@@ -369,7 +375,7 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         let connMachines = selections.map { sel in
             McpConnectionMachine(
                 hostID: "host-\(sel.machineID)",
-                machineLabel: sel.machineID == "m1" ? "Work Mac" : "Linux Box",
+                machineLabel: Self.label(of: sel.machineID),
                 grantID: "grant-\(sel.machineID)-\(approvedRecords.count)",
                 agentCount: sel.agents.count
             )
@@ -425,13 +431,18 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         }
     }
 
+    private static func label(of machineID: String) -> String {
+        if McpMachineID.parse(machineID) != nil { return "Garden Pi" }
+        return machineID == "m1" ? "Work Mac" : "Linux Box"
+    }
+
     func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
         McpGrantInfo(
             grantID: grantID,
             label: "Claude",
             devicePub: "",
             fingerprint: "",
-            machineLabel: machineID == "m1" ? "Work Mac" : "Linux Box",
+            machineLabel: Self.label(of: machineID),
             agents: targets,
             createdMs: 0,
             revoked: false
