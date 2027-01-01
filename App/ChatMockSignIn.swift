@@ -15,6 +15,15 @@ final class ChatMockSignIn: @unchecked Sendable {
     static var capability: String { enabled && mode != "old" ? #","agent_signin":true"# : "" }
 
     private let lock = NSLock()
+
+    /// The messages that wait stay on the device: those of an earlier run must not count in this one.
+    private init() {
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("waiting-messages.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     private var signin: [String: Any]?
     private var started = 0
     /// Polls a code still waits for its page.

@@ -30,6 +30,11 @@ final class ChatSignInTests: XCTestCase {
         let row = app.staticTexts[name].firstMatch
         // Every agent rests in this mock, and the "Idle" group starts folded.
         let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+        // An upright iPad folds the list away while a chat is open.
+        let showList = app.buttons["Show sidebar"].firstMatch
+        XCTAssertTrue(poll(12, every: 0.2) { row.exists || idle.exists || showList.exists },
+                      "the home should list its agents, or offer to")
+        if !row.exists, !idle.exists { showList.tap() }
         XCTAssertTrue(poll(12, every: 0.2) { row.exists || idle.exists }, "the home should list its agents")
         if !row.exists { idle.tapToExpand() }
         XCTAssertTrue(row.exists(within: 6), "the home should list \(name)")
