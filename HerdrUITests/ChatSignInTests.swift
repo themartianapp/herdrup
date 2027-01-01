@@ -28,7 +28,11 @@ final class ChatSignInTests: XCTestCase {
 
     private func openAgent(_ name: String, in app: XCUIApplication) {
         let row = app.staticTexts[name].firstMatch
-        XCTAssertTrue(row.exists(within: 12), "the home should list \(name)")
+        // Every agent rests in this mock, and the "Idle" group starts folded.
+        let idle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Idle")).firstMatch
+        XCTAssertTrue(poll(12, every: 0.2) { row.exists || idle.exists }, "the home should list its agents")
+        if !row.exists { idle.tapToExpand() }
+        XCTAssertTrue(row.exists(within: 6), "the home should list \(name)")
         row.tap()
         if name == "herdr-app" { XCTAssertTrue(any(app, "chat-view").exists(within: 12), "the chat opens") }
     }
