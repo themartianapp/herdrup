@@ -6,7 +6,7 @@ public struct PlanTopic: Sendable, Equatable {
     public let name: String
     public internal(set) var left: [Int] = []
     public internal(set) var done: [Int] = []
-    /// The agent works on it: a task in it is in progress, else its first task is the next one.
+    /// The agent works on it: it holds the task the status line names (`PlanTopics.next`).
     public internal(set) var current = false
 
     /// How much of it is done, from 0 to 1.
@@ -16,6 +16,11 @@ public struct PlanTopic: Sendable, Equatable {
 /// The to-do by topic (owner 2026-12-30): each topic with how much of it is left, only the one the
 /// agent works on open. What is finished stays behind a line.
 public enum PlanTopics {
+    /// The place of the task the agent works on: the first in progress, else the first one left.
+    public static func next(_ items: [TranscriptPlanItem]) -> Int? {
+        items.firstIndex { $0.status == .inProgress } ?? items.firstIndex { !$0.done }
+    }
+
     /// The topics in the order of their first task.
     public static func topics(_ items: [TranscriptPlanItem]) -> [PlanTopic] {
         var topics: [PlanTopic] = []
@@ -29,9 +34,9 @@ public enum PlanTopics {
             }
             if item.done { topics[place].done.append(index) } else { topics[place].left.append(index) }
         }
-        let current = topics.firstIndex { $0.left.contains { items[$0].status == .inProgress } }
-            ?? topics.firstIndex { !$0.left.isEmpty }
-        if let current { topics[current].current = true }
+        if let next = next(items), let current = topics.firstIndex(where: { $0.left.contains(next) }) {
+            topics[current].current = true
+        }
         return topics
     }
 

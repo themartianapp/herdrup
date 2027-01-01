@@ -140,12 +140,18 @@ final class LiveActivityController: ObservableObject {
     /// prior watch first (a reclaimed activity across relaunch re-issues its token here too).
     private func observePushToken() {
         tokenTask?.cancel()
-        guard let activity else { pushToken = nil; return }
+        guard let activity else { setPushToken(nil); return }
         tokenTask = Task { [weak self] in
             for await data in activity.pushTokenUpdates {
-                self?.pushToken = data.map { String(format: "%02x", $0) }.joined()
+                self?.setPushToken(data.map { String(format: "%02x", $0) }.joined())
             }
         }
+    }
+
+    /// `@Published` announces every write, also one of the same value, and RootView observes this
+    /// controller: without an activity each roster change wrote nil again and drew the whole app twice.
+    private func setPushToken(_ token: String?) {
+        if pushToken != token { pushToken = token }
     }
 
     /// Mint a replacement if the banner is gone, and do NOTHING otherwise.
@@ -171,7 +177,7 @@ final class LiveActivityController: ObservableObject {
             // publishes with the server.
             tokenTask?.cancel()
             tokenTask = nil
-            pushToken = nil
+            setPushToken(nil)
             self.activity = nil
             // A DISMISSED banner comes back on the next roster change rather than only
             // on the next reconnect. Swiping it away is not "stop watching this
@@ -193,7 +199,7 @@ final class LiveActivityController: ObservableObject {
     func end() {
         tokenTask?.cancel()
         tokenTask = nil
-        pushToken = nil
+        setPushToken(nil)
         activity = nil
         hostLabel = nil
         Task {

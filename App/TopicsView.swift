@@ -211,6 +211,19 @@ final class TopicsModel: ObservableObject {
         await rounds.refresh { [weak self] in await self?.refreshOnce(client: client) ?? false }
     }
 
+    /// The header's Refresh is running: the list, then the open topic's chat.
+    @Published private(set) var manualRefreshing = false
+
+    func manualRefresh(client: HerdrClient) async {
+        guard !manualRefreshing else { return }
+        manualRefreshing = true
+        defer { manualRefreshing = false }
+        await refresh(client: client)
+        if let topic = selectedTopicID {
+            await chatModel(for: topic).manualRefresh(client: client)
+        }
+    }
+
     /// Why the newest list call failed, for discovery; nil after one succeeds.
     private var lastListError: Error?
 

@@ -5614,6 +5614,64 @@ open class Terminal {
         + "\u{1b}[0m\u{1b}[3J\u{1b}[2J\u{1b}[H"
     ).utf8)
 
+    /**
+     * herdr: replaces everything the normal buffer holds, scrollback and screen, with
+     * `bytes`: a complete snapshot of a pane's recent rows, separated by CR LF. Feeding an
+     * overlapping snapshot after clearing only the screen would add its rows to the
+     * scrollback once more on every read (herdrup #1612).
+     *
+     * A reader who has scrolled up keeps the rows they were reading. Rows only ever leave
+     * a snapshot at its top, so the old rows are found again a number of rows higher up.
+     * When the reader's rows are no longer in the snapshot, the row index is kept, or the
+     * first row is shown if the snapshot is known to have moved past it.
+     *
+     * - Parameter tracking: also look for the shift when nobody has scrolled up (the
+     *   caller has a selection to move).
+     * - Returns: how many rows left the top, nil when that was not asked for or the old
+     *   rows were not found.
+     */
+    @discardableResult
+    public func replaceContents (_ bytes: ArraySlice<UInt8>, tracking: Bool = false) -> Int?
+    {
+        let reading = userScrolling && !isCurrentBufferAlternate
+        let oldTop = normalBuffer.yDisp
+        let oldBase = normalBuffer.yBase
+        let old = reading || tracking ? normalBufferRows (upTo: min (oldBase, oldTop + rows)) : []
+
+        feed (buffer: Self.historyReplacementSequence[...])
+        feed (buffer: bytes)
+        feed (buffer: [0x1b, 0x5b, 0x30, 0x6d])
+
+        guard reading || tracking else { return nil }
+        let shift = Self.rowsLeftAtTop (old: old, new: normalBufferRows (upTo: old.count), readerTop: oldTop)
+        if reading {
+            normalBuffer.yDisp = min (max (oldTop - (shift ?? 0), 0), normalBuffer.yBase)
+        }
+        return shift
+    }
+
+    /// The text of the normal buffer's first `count` rows.
+    private func normalBufferRows (upTo count: Int) -> [String]
+    {
+        (0..<min (count, normalBuffer.lines.count)).map {
+            normalBuffer.translateBufferLineToString (lineIndex: $0, trimRight: true,
+                                                      characterProvider: { self.getCharacter (for: $0) })
+        }
+    }
+
+    /// The smallest number of rows dropped from the top of `old` that makes the rest the
+    /// start of `new`. The rows on the reader's screen count too, unless they changed
+    /// since: then the rows down to the reader's first one decide.
+    private static func rowsLeftAtTop (old: [String], new: [String], readerTop: Int) -> Int?
+    {
+        for end in [old.count, min (readerTop + 1, old.count)] {
+            if let shift = (0..<end).first (where: { old [$0..<end].elementsEqual (new.prefix (end - $0)) }) {
+                return shift
+            }
+        }
+        return nil
+    }
+
     // MARK: - herdr: scrollback memory budget
     //
     // The scrollback ring is sized in rows, but a row's cost is its width: every row holds

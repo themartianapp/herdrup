@@ -436,12 +436,7 @@ struct PairingCommandGuidance: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
 
             VStack(spacing: 3) {
-                Text("QR looks distorted? Open a clean version with")
-                Text(HerdrSetup.openQRCommand)
-                    .font(Typography.machine(12, .medium))
-                    .foregroundStyle(Palette.text)
-                Text("Or save an SVG with")
-                    .padding(.top, 2)
+                Text("QR looks distorted? Save it as a picture with")
                 Text(HerdrSetup.saveQRCommand)
                     .font(Typography.machine(11, .medium))
                     .foregroundStyle(Palette.text)

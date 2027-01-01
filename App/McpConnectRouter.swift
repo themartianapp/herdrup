@@ -1,7 +1,27 @@
 import Combine
 import Foundation
 import HerdrKit
+import Observation
 import SwiftUI
+
+/// Lazily loaded map from exact AI app connection label to client name (only when unique),
+/// observed only by chat rows that render an MCP guest message for the owner.
+@MainActor @Observable
+final class GuestAppNameCache {
+    private(set) var clientNamesByLabel: [String: String] = [:]
+
+    func apply(_ next: [String: String]) {
+        if next != clientNamesByLabel {
+            clientNamesByLabel = next
+        }
+    }
+
+    func clear() {
+        if !clientNamesByLabel.isEmpty {
+            clientNamesByLabel = [:]
+        }
+    }
+}
 
 /// One queued `herdrup://mcp-connect` request (either a validated link or a parse failure),
 /// Identifiable so a second deep link replaces the currently presented sheet.
@@ -25,14 +45,41 @@ final class McpConnectRouter: ObservableObject {
     @Published var pending: PendingMcpConnect?
     /// Incremented after an approval so Settings › AI apps reloads immediately.
     @Published private(set) var connectionsVersion = 0
+    /// Lazily populated label → unique client name map for guest MCP messages in Chat.
+    let guestAppNames = GuestAppNameCache()
 
     let coordinator: McpConnectCoordinator
     private var busyPendingID: UUID?
     private var queuedPending: PendingMcpConnect?
+    private var guestAppNamesLoadedVersion: Int?
+    private var guestAppNamesTask: Task<Void, Never>?
+
+    /// Share links on this device's account and saved machines.
+    private lazy var liveShares = ShareLinks(
+        coordinator: coordinator, session: HerdrUpAccount.shared.session,
+        store: (try? FileShareRecordStore.standard()) ?? InMemoryShareRecordStore(),
+        machines: { await McpConnectMachines.current() })
 
     #if DEBUG
     var mockAPI: McpConnectMockAPI?
+    private var mockShares: ShareLinkMock?
     #endif
+
+    /// Makes, lists and ends share links.
+    var shares: any ShareBackend {
+        #if DEBUG
+        if let mockShares { return mockShares }
+        #endif
+        return liveShares
+    }
+
+    /// Whether a new share link may work in AI apps: the rest is known only once it is made.
+    var sharesWithAIApps: Bool {
+        #if DEBUG
+        if let mockShares { return mockShares.offered }
+        #endif
+        return HerdrUpAccount.shared.signedIn
+    }
 
     var isPresentingSheet: Bool { pending != nil }
 
@@ -41,6 +88,7 @@ final class McpConnectRouter: ObservableObject {
         if ScreenshotMock.mode != nil {
             let mock = McpConnectMockAPI.fromEnvironment()
             self.mockAPI = mock
+            self.mockShares = ShareLinkMock.fromEnvironment()
         }
         #endif
         self.coordinator = McpConnectCoordinator()
@@ -111,12 +159,52 @@ final class McpConnectRouter: ObservableObject {
         connectionsVersion &+= 1
     }
 
+    /// Reads the names again after the Shared list was, but only once a chat has asked for them.
+    func sharedListRefreshed() {
+        guard guestAppNamesLoadedVersion != nil else { return }
+        guestAppNamesLoadedVersion = nil
+        ensureGuestAppNamesLoaded()
+    }
+
+    /// Reads the connections themselves, not `shares`: that list needs share links on the
+    /// gateway, names people by this device's records and ends what expired links left behind.
+    private func loadGuestAppNames() async throws -> [String: String] {
+        #if DEBUG
+        if let mockShares {
+            return GuestPromptPresentation.clientNamesByLabel(
+                from: try await mockShares.list().map { (label: $0.name, clientName: $0.clientName) })
+        }
+        #endif
+        let session = HerdrUpAccount.shared.session
+        guard try await session.isSignedIn() else { return [:] }
+        return GuestPromptPresentation.clientNamesByLabel(
+            from: try await coordinator.gateway.listConnections(session: session))
+    }
+
+    /// Lazily loads the connection list at most once per app run plus after `connectionsVersion`
+    /// changes. Never blocks drawing; failures stay silent so callers show `"via AI app"`.
+    func ensureGuestAppNamesLoaded() {
+        let targetVersion = connectionsVersion
+        guard guestAppNamesLoadedVersion != targetVersion, guestAppNamesTask == nil else { return }
+        guestAppNamesTask = Task { [weak self] in
+            defer { self?.guestAppNamesTask = nil }
+            let names = try? await self?.loadGuestAppNames()
+            guard !Task.isCancelled, let self, self.connectionsVersion == targetVersion else { return }
+            if let names { self.guestAppNames.apply(names) }
+            self.guestAppNamesLoadedVersion = targetVersion
+        }
+    }
+
     /// Drops any pending approval sheet and clears cached host-to-machine mappings on sign-out.
     func clearAfterSignOut() async {
         pending = nil
         busyPendingID = nil
         queuedPending = nil
         connectionsVersion = 0
+        guestAppNamesTask?.cancel()
+        guestAppNamesTask = nil
+        guestAppNamesLoadedVersion = nil
+        guestAppNames.clear()
         await coordinator.clearCache()
     }
 
@@ -142,7 +230,12 @@ final class McpConnectRouter: ObservableObject {
         busyPendingID = nil
         queuedPending = nil
         connectionsVersion = 0
+        guestAppNamesTask?.cancel()
+        guestAppNamesTask = nil
+        guestAppNamesLoadedVersion = nil
+        guestAppNames.clear()
         mockAPI = ScreenshotMock.mode != nil ? McpConnectMockAPI.fromEnvironment() : nil
+        mockShares = ScreenshotMock.mode != nil ? ShareLinkMock.fromEnvironment() : nil
         Task { await coordinator.clearCache() }
     }
     #endif
@@ -153,12 +246,22 @@ final class McpConnectRouter: ObservableObject {
 /// fail-closed revoke/edit can name them instead of silently dropping them.
 @MainActor
 enum McpConnectMachines {
+    /// The saved machine the app is connected to (`connectionMachineKey`), as `current` names
+    /// it; nil when it is not saved.
+    static func savedID(connectionKey: String) -> String? {
+        let store = SavedHostsStore.shared
+        return store.hosts.first { saved in
+            guard case .ready(let credentials) = store.connection(for: saved) else { return false }
+            return SessionChoice.machineKey(credentials) == connectionKey
+        }?.id.uuidString
+    }
     static func current() -> [McpConnectMachine] {
         let store = SavedHostsStore.shared
         return store.hosts.map { saved in
             switch store.connection(for: saved) {
             case .ready(let credentials):
-                return McpConnectMachine(id: saved.id.uuidString, label: saved.label) {
+                return McpConnectMachine(id: saved.id.uuidString, label: saved.label,
+                                         originMachineID: AskPushAnswer.machineID(for: credentials)) {
                     var creds = credentials
                     creds.session = nil
                     let transport = CitadelTransport(credentials: creds, hostKeyPolicy: KeychainHostKeyPolicy.shared)
@@ -330,7 +433,12 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
             )
         }
         var result = [
-            McpConnectMachineAgents(machineID: "m1", machineLabel: "Work Mac", agents: m1Agents)
+            McpConnectMachineAgents(machineID: "m1", machineLabel: "Work Mac", agents: m1Agents),
+            McpConnectMachineAgents(
+                machineID: McpMachineID.encode(hub: "m1", inner: "garden-pi"),
+                machineLabel: "Garden Pi",
+                agents: [McpConnectAgent(terminalID: "term-1", name: "Sprinkler", title: "Watering plan", agent: "omp")]
+            ),
         ]
         if secondHalf > 0 {
             let m2Agents = ((firstHalf + 1)...agentCount).map { idx in
@@ -369,7 +477,7 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         let connMachines = selections.map { sel in
             McpConnectionMachine(
                 hostID: "host-\(sel.machineID)",
-                machineLabel: sel.machineID == "m1" ? "Work Mac" : "Linux Box",
+                machineLabel: Self.label(of: sel.machineID),
                 grantID: "grant-\(sel.machineID)-\(approvedRecords.count)",
                 agentCount: sel.agents.count
             )
@@ -425,13 +533,18 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         }
     }
 
+    private static func label(of machineID: String) -> String {
+        if McpMachineID.parse(machineID) != nil { return "Garden Pi" }
+        return machineID == "m1" ? "Work Mac" : "Linux Box"
+    }
+
     func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
         McpGrantInfo(
             grantID: grantID,
             label: "Claude",
             devicePub: "",
             fingerprint: "",
-            machineLabel: machineID == "m1" ? "Work Mac" : "Linux Box",
+            machineLabel: Self.label(of: machineID),
             agents: targets,
             createdMs: 0,
             revoked: false

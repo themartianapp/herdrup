@@ -113,8 +113,10 @@ straight between your phone and your own machine over SSH.
   and messages the agent from the herdrup app or **a web browser**, with no account and no SSH access.
 - Traffic goes through a relay but is **end-to-end encrypted**, and every message is labelled
   `<name> (via HerdrUp):` in the pane.
-- Guests can answer the agent's questions. Nothing else reaches the pane. **Settings → Shared access**
-  lists every guest, revokes access and shows an activity log.
+- Signed in to HerdrUp, the same link is also an **MCP address**: they can paste it into Orca, Claude, ChatGPT or any
+  other AI app that takes one, and that app can read and message the shared agent.
+- Guests can answer the agent's questions. Nothing else reaches the pane. **Settings → Shared**
+  lists everyone, in the chat or an AI app, stops sharing and shows an activity log.
 
 ## iPhone, iPad, Mac and iPhone Duo
 

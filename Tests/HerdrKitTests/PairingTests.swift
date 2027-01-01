@@ -232,7 +232,7 @@ final class PairingTests: XCTestCase {
             // A person needs to know codes are single-use and expire; "pairing refused"
             // does not say that.
             XCTAssertTrue(
-                (error as? Pairing.Error)?.userFacingMessage.contains("herdr pair") == true)
+                (error as? Pairing.Error)?.userFacingMessage.contains("pairing command") == true)
         }
     }
 
@@ -420,7 +420,7 @@ final class PairingTests: XCTestCase {
             let message = error.userFacingMessage
             XCTAssertFalse(message.isEmpty)
             XCTAssertTrue(
-                message.contains("herdr pair") || message.contains("Update the app"),
+                message.contains("pairing command") || message.contains("Update the app"),
                 "\(error) gives no next step: \(message)")
         }
     }

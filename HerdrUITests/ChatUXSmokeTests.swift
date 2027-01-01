@@ -1007,11 +1007,8 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Chat-only larger text through existing size controls")
 
         app.buttons["terminal-refresh"].tap()
-        XCTAssertTrue(app.staticTexts["Refreshing chat…"].exists(within: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15), app.debugDescription)
+        assertRefreshEndsQuietly(app)
         XCTAssertTrue(app.staticTexts["Review the table"].exists)
-        record(app, "Chat refresh result notice")
-        XCTAssertTrue(app.staticTexts["Up to date"].gone(within: 8), "Up to date goes by itself")
         XCTAssertTrue(model.waitForHittable(timeout: 5), "the model label is on screen")
         assertTailGap(app, "Following the tail after a refresh")
         record(app, "Tail gap between the model label and the composer")
@@ -1508,8 +1505,7 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Centered clear-glass jump returns to latest without a composer fade")
 
         app.buttons["terminal-refresh"].tap()
-        XCTAssertTrue(app.staticTexts["Refreshing chat…"].exists(within: 5))
-        XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15))
+        assertRefreshEndsQuietly(app)
         XCTAssertTrue(app.staticTexts["Incoming café update after refresh."].isHittableOnScreen)
         XCTAssertTrue(app.staticTexts["chat-model"].isHittableOnScreen, "New content must retain the tail while following")
 
@@ -1523,8 +1519,7 @@ final class ChatUXSmokeTests: XCTestCase {
         let incoming = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Incoming update ")).firstMatch
         let previousUpdate = incoming.label
         app.buttons["terminal-refresh"].tap()
-        XCTAssertTrue(app.staticTexts["Refreshing chat…"].exists(within: 5))
-        XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15))
+        assertRefreshEndsQuietly(app)
         XCTAssertNotEqual(incoming.label, previousUpdate, "The refresh must deliver changed reply content before checking reader position")
         XCTAssertFalse(app.staticTexts["chat-model"].isHittableOnScreen, "An incoming reply must not pull the reader out of history")
         XCTAssertTrue(app.buttons["chat-jump-latest"].isHittableOnScreen)
@@ -1549,11 +1544,10 @@ final class ChatUXSmokeTests: XCTestCase {
         app.buttons["terminal-find-previous"].tap()
         XCTAssertEqual(count.label, "2/2")
         app.buttons["terminal-refresh"].tap()
-        XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15), app.debugDescription)
+        assertRefreshEndsQuietly(app)
         XCTAssertEqual(count.label, "2/3", "The new reply must add one match without moving the selected table match")
         app.buttons["terminal-refresh"].tap()
-        XCTAssertTrue(app.staticTexts["Refreshing chat…"].exists(within: 5))
-        XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15))
+        assertRefreshEndsQuietly(app)
         XCTAssertEqual(count.label, "2/3", "A no-change refresh must not duplicate the incoming reply")
         record(app, "Unicode search counts an incoming reply and preserves selection through a no-change refresh")
         app.buttons["terminal-find"].tap()
@@ -1614,7 +1608,7 @@ final class ChatUXSmokeTests: XCTestCase {
         waitForSearchCount(app, "38/40", timeout: 10)
         XCTAssertFalse(app.buttons["Load older"].exists)
         app.buttons["terminal-refresh"].tap()
-        XCTAssertTrue(app.staticTexts["Up to date"].exists(within: 15))
+        assertRefreshEndsQuietly(app)
         XCTAssertEqual(count.label, "38/40", "Refresh must retain paged history and the same selected prompt")
         record(app, "Loaded-history search expands to all forty prompts and preserves selection across refresh")
     }
@@ -1859,6 +1853,16 @@ final class ChatUXSmokeTests: XCTestCase {
         record(app, "Agent surface immediately after closing the question sheet")
         XCTAssertTrue(app.descendants(matching: .any)["chat-view"].firstMatch.exists(within: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["chat-note-done"].gone(within: 5), "Done must close only the question sheet")
+    }
+
+    /// Only the header's button shows a refresh: no words over the chat while it runs, and none
+    /// after one that worked (Jerry, 31 Dec).
+    private func assertRefreshEndsQuietly(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons["terminal-refresh"].firstMatch
+        XCTAssertTrue(poll(5, every: 0.1) { button.label == "Refreshing" }, app.debugDescription, file: file, line: line)
+        XCTAssertFalse(app.staticTexts["chat-refresh-result"].exists, "no words while it runs", file: file, line: line)
+        XCTAssertTrue(poll(15, every: 0.2) { button.label == "Refresh" }, app.debugDescription, file: file, line: line)
+        XCTAssertFalse(app.staticTexts["chat-refresh-result"].exists, "a refresh that worked says nothing", file: file, line: line)
     }
 
     func testRefreshFailureKeepsLoadedConversation() {

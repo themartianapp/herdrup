@@ -531,16 +531,18 @@ struct McpConnectSheet: View {
                         .font(Typography.app(13, .medium))
                         .foregroundStyle(Palette.textDim)
                     Spacer()
-                    Text("\(machine.agents.count) \(machine.agents.count == 1 ? "agent" : "agents")")
-                        .font(Typography.machine(12))
-                        .foregroundStyle(Palette.textFaint)
+                    if machine.unavailable == nil {
+                        Text("\(machine.agents.count) \(machine.agents.count == 1 ? "agent" : "agents")")
+                            .font(Typography.machine(12))
+                            .foregroundStyle(Palette.textFaint)
+                    }
                 }
                 .padding(.horizontal, DesignTokens.Space.stackLarge)
                 .padding(.vertical, DesignTokens.Space.stackMedium)
 
                 if machine.agents.isEmpty {
                     Divider().overlay(Palette.hairlineQuiet)
-                    Text("No active agents on this machine.")
+                    Text(machine.unavailableNote ?? "No active agents on this machine.")
                         .font(Typography.app(13))
                         .foregroundStyle(Palette.textFaint)
                         .frame(maxWidth: .infinity)

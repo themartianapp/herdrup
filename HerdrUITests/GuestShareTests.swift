@@ -2,8 +2,8 @@ import UIKit
 import XCTest
 
 /// The owner's guest-access flow over the stateful `share` / `sharedaccess` mocks: sharing an
-/// agent from its ••• menu, the invite that results, and revoking or cancelling from
-/// Settings → Shared access. Each case also attaches a screenshot of the screen it proves.
+/// agent from its ••• menu, the one link that results, and stopping or cancelling from
+/// Settings → Shared. Each case also attaches a screenshot of the screen it proves.
 final class GuestShareTests: XCTestCase {
     private var app: XCUIApplication!
     /// How long a screen may take to react to an action. Generous because on a busy shared
@@ -61,7 +61,7 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(element("guest-share-name").exists(within: Self.actionTimeout), "share sheet did not open")
     }
 
-    /// The invite's QR is up and the sheet has stopped moving. Create invite leaves the keyboard
+    /// The link's QR is up and the sheet has stopped moving. Create link leaves the keyboard
     /// up for a moment, holding the sheet high; a tap or swipe aimed then misses, because the
     /// sheet drops under it (#1389 iphone-app: j_f7ae7c61 Copy link, j_a4375f69 swipe to close).
     private func waitForInvite(_ message: String) {
@@ -107,23 +107,42 @@ final class GuestShareTests: XCTestCase {
         openShareSheet()
         XCTAssertFalse(element("guest-owner-name").exists, "a known owner name must not be asked again")
         let create = element("guest-share-create")
-        XCTAssertFalse(create.isEnabled, "Create invite needs a name first")
+        XCTAssertFalse(create.isEnabled, "Create link needs a name first")
+        XCTAssertFalse(text(containing: "MCP address").exists, "signed out, the link is for the browser only")
+        XCTAssertTrue(text(containing: "Can't type into the terminal").exists, "one line says what they can do")
+        element("guest-share-access").tap()
+        XCTAssertTrue(text(containing: "Send messages and files").exists(within: Self.actionTimeout),
+                      "a tap opens the details")
 
         typeGuestName("plotarmordev")
         XCTAssertTrue(text(containing: "plotarmordev (via HerdrUp):").exists(within: Self.actionTimeout),
                       "the preview must show the exact label the agent will see")
-        XCTAssertTrue(text(containing: "Type into the terminal").exists)
         XCTAssertTrue(create.isEnabled)
 
         create.tap()
-        waitForInvite("no QR code after Create invite")
-        XCTAssertTrue(app.staticTexts["Invite for plotarmordev"].exists)
-        XCTAssertTrue(text(containing: "Works once · expires in 24 h").exists)
+        waitForInvite("no QR code after Create link")
+        XCTAssertTrue(app.staticTexts["Link for plotarmordev"].exists)
+        XCTAssertTrue(text(containing: "Works once. Expires on").exists)
+        XCTAssertTrue(text(containing: "Chat only. ").exists, "the link says why AI apps are left out")
         XCTAssertTrue(text(containing: "Jerry's Mac Studio").exists)
         XCTAssertTrue(element("guest-invite-send").exists, "Send… (share sheet) is missing")
         let copy = element("guest-invite-copy")
         copy.tap()
         XCTAssertTrue(app.buttons["Copied"].exists(within: Self.actionTimeout), "Copy link gave no feedback")
+    }
+
+    /// Signed in, the one link also works in AI apps, and the sheet says how to use it.
+    func testTheOneLinkAlsoWorksInAIApps() {
+        launch("share", environment: ["HERDR_MOCK_SHARE_LINKS": "1"])
+        openShareSheet()
+        XCTAssertTrue(text(containing: "any AI app that takes an MCP address").exists)
+        typeGuestName("plotarmordev")
+        element("guest-share-create").tap()
+        waitForInvite("no QR code after Create link")
+        XCTAssertTrue(text(containing: "pastes it into an AI app as the MCP address").exists)
+        XCTAssertFalse(text(containing: "Chat only.").exists)
+        XCTAssertTrue(element("guest-invite-copy").exists && element("guest-invite-send").exists)
+        shoot("owner-link-ai-apps")
     }
 
     func testAnInvalidNameIsRejectedBeforeAnythingIsSent() {
@@ -170,13 +189,13 @@ final class GuestShareTests: XCTestCase {
         XCTAssertFalse(element("guest-owner-name").exists, "Your name must only be asked the first time")
     }
 
-    // MARK: Shared access
+    // MARK: Shared
 
     private func openSharedAccess() {
-        let row = app.staticTexts["Shared access"]
-        XCTAssertTrue(row.exists(within: 20), "Settings should list Shared access")
+        let row = app.staticTexts["Shared"].firstMatch
+        XCTAssertTrue(row.exists(within: 20), "Settings should list Shared")
         row.tap()
-        XCTAssertTrue(text(containing: "PEOPLE").exists(within: Self.actionTimeout), "Shared access did not open")
+        XCTAssertTrue(text(containing: "PEOPLE").exists(within: Self.actionTimeout), "Shared did not open")
     }
 
     /// Opens a PEOPLE row's page, where the guest's agents, devices and removal live.
@@ -187,21 +206,28 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(element("guest-person-header").exists(within: Self.actionTimeout), "\(name)'s page did not open")
     }
 
-    /// Remove <name> on the open person page, through its confirmation; the page closes.
-    private func removePerson(_ name: String, shot: String? = nil) {
+    /// Stop sharing on the open person page: opens the sheet that lists what ends, and returns
+    /// its button.
+    private func openStopSheet(_ name: String) -> XCUIElement {
         let remove = element("guest-person-remove")
         XCTAssertTrue(remove.exists(within: Self.actionTimeout))
-        for _ in 0..<3 where !remove.isHittableOnScreen { app.swipeUp() }
+        reveal(remove)
         remove.tap()
-        // iOS 27 nests a button of the same label inside each alert action: `.firstMatch`
-        // or the tap fails on "Multiple matching elements found".
-        let confirm = app.alerts.buttons["Remove \(name)"].firstMatch
-        XCTAssertTrue(confirm.exists(within: Self.actionTimeout), "removing must ask for confirmation")
-        XCTAssertTrue(app.staticTexts["Remove \(name)?"].exists)
+        let confirm = element("guest-confirm-remove")
+        XCTAssertTrue(confirm.exists(within: Self.actionTimeout), "stopping must ask first")
+        XCTAssertTrue(app.staticTexts["Stop sharing with \(name)?"].exists)
+        return confirm
+    }
+
+    /// Ends everything shared with the person of the open page; the page closes.
+    private func stopSharing(_ name: String, shot: String? = nil) {
+        let confirm = openStopSheet(name)
         if let shot { shoot(shot) }
-        XCTAssertTrue(remove.exists, "nothing is revoked before the confirmation")
+        reveal(confirm)
         confirm.tap()
-        XCTAssertTrue(remove.gone(within: Self.actionTimeout), "the page closes once \(name) is gone")
+        XCTAssertTrue(confirm.gone(within: Self.actionTimeout), "the sheet closes once everything ended")
+        XCTAssertTrue(element("guest-person-header").gone(within: Self.actionTimeout),
+                      "the page closes once \(name) is gone")
     }
 
     func testSharedAccessListsPeopleAndTheActivityLog() {
@@ -229,7 +255,7 @@ final class GuestShareTests: XCTestCase {
         launch("sharedaccess")
         openSharedAccess()
         openPerson("plotarmordev")
-        removePerson("plotarmordev", shot: "owner-5-revoke-confirm")
+        stopSharing("plotarmordev", shot: "owner-5-revoke-confirm")
 
         XCTAssertTrue(text(containing: "Nobody has access").exists(within: Self.actionTimeout))
         XCTAssertFalse(element("guest-person-plotarmordev").exists)
@@ -241,13 +267,28 @@ final class GuestShareTests: XCTestCase {
         launch("sharedaccess", pendingInvite: true)
         openSharedAccess()
         let cancel = element("guest-cancel-sam")
-        XCTAssertTrue(cancel.exists(within: Self.actionTimeout), "the pending invite should be listed")
-        XCTAssertTrue(text(containing: "PENDING INVITES").exists)
+        XCTAssertTrue(cancel.exists(within: Self.actionTimeout), "the unopened link should be listed")
+        XCTAssertTrue(text(containing: "Link not opened yet").exists)
         shoot("owner-6-pending-invite")
+        XCTAssertTrue(poll(Self.actionTimeout, every: 0.25) { cancel.isEnabled })
         cancel.tap()
         XCTAssertTrue(cancel.gone(within: Self.actionTimeout))
-        XCTAssertFalse(text(containing: "PENDING INVITES").exists)
+        XCTAssertFalse(text(containing: "Link not opened yet").exists)
         XCTAssertTrue(element("guest-person-plotarmordev").exists, "cancelling an invite must not touch guests")
+    }
+
+    /// Cancel link takes both halves, the chat and the AI app part: neither stays listed.
+    func testCancellingALinkEndsItInAIAppsToo() {
+        launch("sharedaccess", pendingInvite: true, environment: ["HERDR_MOCK_SHARE_LINKS": "1"])
+        openSharedAccess()
+        let cancel = element("guest-cancel-sam")
+        XCTAssertTrue(cancel.exists(within: Self.actionTimeout))
+        XCTAssertTrue(poll(Self.actionTimeout, every: 0.25) { cancel.isEnabled })
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "guest-cancel-sam").count, 1,
+                       "one link is one row")
+        cancel.tap()
+        XCTAssertTrue(cancel.gone(within: Self.actionTimeout))
+        XCTAssertFalse(text(containing: "Link not opened").exists)
     }
 
     /// mcb-air is a saved machine with no agents, so nothing in the agent list names it. Its
@@ -260,7 +301,7 @@ final class GuestShareTests: XCTestCase {
                       "a guest on an agent-less saved machine must be listed")
         XCTAssertTrue(text(containing: "notes on mcb-air").exists, "the row must name the machine that holds it")
         openPerson("sam")
-        removePerson("sam")
+        stopSharing("sam")
         XCTAssertTrue(element("guest-person-plotarmordev").exists(within: Self.actionTimeout), "only sam is revoked")
         XCTAssertFalse(row.exists)
     }
@@ -278,7 +319,7 @@ final class GuestShareTests: XCTestCase {
     }
 
     /// herdrup#1602: when `machine.status` fails, mcb-air (no agents) is not known, so Shared
-    /// access must say that a read failed, and pull to refresh must bring mcb-air's guest back.
+    /// must say that a read failed, and pull to refresh must bring mcb-air's guest back.
     func testAFailedMachineListShowsInSharedAccessUntilAPullReadsItAgain() {
         launch("sharedaccess", environment: ["HERDR_MOCK_SAVED_PEER_GUEST": "1",
                                              "HERDR_MOCK_MACHINE_STATUS": "fail-once"])
@@ -448,14 +489,14 @@ final class GuestShareTests: XCTestCase {
         shoot("guest-folder-owner-invite")
     }
 
-    /// One person holding a folder and an agent: the page titles the section for both and
-    /// the folder row lists its live agents, with its own Remove.
+    /// One person holding a folder and an agent: both are under CHAT, and the folder row lists
+    /// its live agents, with its own Remove.
     func testPersonPageListsAFolderNextToAnAgent() {
         launch("sharedaccess", environment: Self.folderShare)
         openSharedAccess()
         openPerson("plotarmordev")
-        XCTAssertTrue(text(containing: "AGENTS & FOLDERS").exists(within: Self.actionTimeout),
-                      "a person with a folder and an agent gets one section for both")
+        XCTAssertTrue(text(containing: "CHAT").exists(within: Self.actionTimeout),
+                      "a folder and an agent share one section")
         let folder = element("guest-agent-Research")
         XCTAssertTrue(folder.exists, "the folder grant is listed")
         XCTAssertTrue(folder.label.contains("2 agents: llm-opt, bench"), "the row lists Research's agents: \(folder.label)")
@@ -546,7 +587,7 @@ final class GuestShareTests: XCTestCase {
     /// iPad with the sidebar hidden: the round Show sidebar button must not cover the person
     /// page's Back (#1116 post-merge P1), whose bar is a `SectionTopBar`, not the pane header.
     /// Through the home shell (`sharedaccesshome`): Settings alone has no sidebar to hide. A
-    /// portrait iPad floats the sidebar and choosing Shared access put it away; a wide
+    /// portrait iPad floats the sidebar and choosing Shared put it away; a wide
     /// landscape window stands it beside the page until Hide sidebar.
     func testHiddenSidebarLeavesThePersonPagesBackReachable() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else {
@@ -556,8 +597,8 @@ final class GuestShareTests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForHittable(timeout: 20), "the sidebar offers Settings")
         settings.tap()
-        let sharedAccess = app.staticTexts["Shared access"].firstMatch
-        XCTAssertTrue(sharedAccess.waitForHittable(timeout: Self.actionTimeout), "Settings should list Shared access")
+        let sharedAccess = app.staticTexts["Shared"].firstMatch
+        XCTAssertTrue(sharedAccess.waitForHittable(timeout: Self.actionTimeout), "Settings should list Shared")
         sharedAccess.tap()
         XCTAssertTrue(app.sidebarScrim.gone(within: Self.actionTimeout), "choosing a page puts a floating sidebar away")
         let floating = app.sidebarToggle("Hide sidebar") == nil
@@ -621,27 +662,76 @@ final class GuestShareTests: XCTestCase {
         XCTAssertTrue(element("guest-agent-orgstudio").exists, "nothing says orgstudio went")
     }
 
-    /// o3: Remove Nike asks first, naming the agents, the machine and every device, then
+    /// o3: Stop sharing asks first, naming the agents, the machine and every device, then
     /// revokes the person: the page closes and her row is gone, sam's stays.
     func testRemovingAPersonAsksThenRemovesEveryShare() {
         openAccountPeople()
         openPerson("Nike")
-        let remove = element("guest-person-remove")
-        reveal(remove)
-        remove.tap()
-        let confirm = app.alerts.buttons["Remove Nike"].firstMatch
-        XCTAssertTrue(confirm.exists(within: Self.actionTimeout), "removing Nike asks first")
-        XCTAssertTrue(app.staticTexts["Remove Nike?"].exists)
-        XCTAssertTrue(text(containing: "Nike loses llm-opt and orgstudio on Jerry's Mac Studio on all 3 devices").exists,
-                      "the confirmation names what goes")
-        XCTAssertTrue(app.alerts.buttons["Cancel"].firstMatch.exists)
+        let confirm = openStopSheet("Nike")
+        let chat = element("guest-stop-row")
+        XCTAssertTrue(chat.label.contains("llm-opt, orgstudio on Jerry's Mac Studio"), chat.label)
+        XCTAssertTrue(chat.label.contains("iPhone, MacBook, Browser (Chrome on macOS)"), chat.label)
+        XCTAssertTrue(element("guest-stop-cancel").exists)
         designShot("shares-o3-confirm")
+        reveal(confirm)
         confirm.tap()
 
-        XCTAssertTrue(remove.gone(within: Self.actionTimeout), "the page closes once Nike is gone")
+        XCTAssertTrue(element("guest-person-header").gone(within: Self.actionTimeout), "the page closes once Nike is gone")
         XCTAssertTrue(element("guest-person-sam").exists(within: Self.actionTimeout), "sam keeps his share")
         XCTAssertFalse(element("guest-person-Nike").exists, "Nike's row is gone")
         XCTAssertTrue(text(containing: "Access revoked").exists(within: Self.actionTimeout),
                       "the revoke shows in the activity log")
+    }
+
+    // MARK: AI apps
+
+    /// Nike's AI app is on her row and page. Stop sharing lists it with the chat; when it can't
+    /// be ended the sheet says so and stays, and trying again ends the rest.
+    func testStoppingReportsAnAIAppThatCouldNotBeEndedAndTriesAgain() {
+        openAccountPeople(["HERDR_MOCK_SHARE_LINKS": "stop-fails-once"])
+        let nike = element("guest-person-Nike")
+        XCTAssertTrue(nike.exists(within: Self.actionTimeout))
+        XCTAssertTrue(poll(Self.actionTimeout, every: 0.25) {
+            nike.label.contains("AI app (Claude) · llm-opt on Jerry's Mac Studio")
+        }, nike.label)
+        designShot("shared-ai-apps")
+        openPerson("Nike")
+        XCTAssertTrue(element("guest-app-Claude").exists(within: Self.actionTimeout), "the page lists the AI app")
+        XCTAssertTrue(element("guest-app-remove-Claude").exists, "the AI app has its own Remove")
+        designShot("shared-person-ai-app")
+
+        let confirm = openStopSheet("Nike")
+        XCTAssertTrue(text(containing: "AI app (Claude)").exists)
+        reveal(confirm)
+        confirm.tap()
+        XCTAssertTrue(text(containing: "Couldn't stop AI app (Claude)").exists(within: Self.actionTimeout),
+                      "the part that could not be ended is named")
+        designShot("shared-stop-failed")
+        reveal(confirm)
+        confirm.tap()
+        XCTAssertTrue(confirm.gone(within: Self.actionTimeout), "the second try ends it")
+        XCTAssertTrue(element("guest-person-sam").exists(within: Self.actionTimeout), "sam keeps his share")
+        XCTAssertFalse(element("guest-person-Nike").exists)
+    }
+
+    /// An AI app that only has sam's name may be the owner's own: it ends only when ticked.
+    func testAnAIAppThatMayBeTheOwnersIsPickedDeliberately() {
+        openAccountPeople(["HERDR_MOCK_SHARE_LINKS": "1"])
+        openPerson("sam")
+        XCTAssertTrue(element("guest-app-ChatGPT").exists(within: Self.actionTimeout))
+        let confirm = openStopSheet("sam")
+        let app = element("guest-stop-app-ChatGPT")
+        XCTAssertTrue(app.label.contains("May be your own app"), app.label)
+        XCTAssertTrue(poll(Self.actionTimeout, every: 0.25) { app.label.contains("llm-opt") },
+                      "the sheet names the agents the app can use now: \(app.label)")
+        XCTAssertEqual(app.value as? String, "unselected")
+        app.tap()
+        XCTAssertTrue(poll(Self.actionTimeout, every: 0.25) { app.value as? String == "selected" })
+        designShot("shared-stop-untied")
+        reveal(confirm)
+        confirm.tap()
+        XCTAssertTrue(confirm.gone(within: Self.actionTimeout))
+        XCTAssertTrue(element("guest-person-Nike").exists(within: Self.actionTimeout))
+        XCTAssertFalse(element("guest-person-sam").exists)
     }
 }

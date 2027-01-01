@@ -19,6 +19,8 @@ public struct SavedMachineStatus: Decodable, Identifiable, Sendable {
     public let savedState: String
     public let federationConfigured: Bool?
     public let federationReachability: String?
+    /// The machine's install id, once herdr has verified it.
+    public let validatedMachineID: String?
     public let stale: Bool
 
     public var id: String { profileID }
@@ -32,6 +34,7 @@ public struct SavedMachineStatus: Decodable, Identifiable, Sendable {
         case savedState = "saved_state"
         case federationConfigured = "federation_configured"
         case federationReachability = "federation_reachability"
+        case validatedMachineID = "validated_machine_id"
         case stale
     }
 }

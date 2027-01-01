@@ -256,6 +256,11 @@ final class ChatMockConversation: @unchecked Sendable {
     /// `HERDR_MOCK_JOB_TIMELINE=1`: serves an invented conversation with an ended job timeline,
     /// a 14-report folded timeline, and a live 4-report running timeline.
     static var jobTimeline: Bool { UITestConfig.environment["HERDR_MOCK_JOB_TIMELINE"] == "1" }
+    /// `HERDR_MOCK_GUEST_MESSAGES=1`: serves an invented conversation showing left-aligned
+    /// guest bubbles (long folded MCP message with known app when `HERDR_MOCK_SHARE_LINKS=1`
+    /// and `HERDR_MOCK_ACCOUNT_PEOPLE=1`, short HerdrUp guest message, and unknown-app MCP
+    /// message) alongside the reader's own right-aligned messages.
+    static var guestMessages: Bool { UITestConfig.environment["HERDR_MOCK_GUEST_MESSAGES"] == "1" }
     static var gitmoot: Bool { gitmootMode == "1" || gitmootMode == "unsupported" }
     static var gitmootCapability: String { (gitmootMode == "1" || chatBoard) ? #","gitmoot_message_show":true"# : "" }
     /// `HERDR_MOCK_CHAT_COMPACTING=<seconds>`: serves a transcript with `compacting` active
@@ -1031,6 +1036,9 @@ final class ChatMockConversation: @unchecked Sendable {
         if Self.jobTimeline {
             return Self.jobTimelineTurns()
         }
+        if Self.guestMessages {
+            return Self.guestMessagesOwnerTurns()
+        }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
@@ -1703,7 +1711,97 @@ final class ChatMockConversation: @unchecked Sendable {
         ]
     }
 
+    /// Invented conversation for UI tests and screenshots of guest messages (design option 1)
+    /// from the owner's view: owner prompt on the right, long folded MCP guest prompt on the
+    /// left (matches `ShareLinkMock` `"Nike"` -> `"Claude"`), short HerdrUp guest prompt, and
+    /// an older-server legacy MCP prefix with an unknown app name (`"via AI app"`).
+    private static func guestMessagesOwnerTurns() -> [[[String: Any]]] {
+        let t1 = Self.today(12, 10)
+        let t2 = Self.today(12, 16)
+        let t3 = Self.today(12, 21)
+        let t4 = Self.today(12, 24)
+        let longBody = """
+        Quick check on the quality bar before we show the new connect page publicly.
+
+        Please don't release anything that isn't solid on security and speed. The experience comes first.
+
+        1. Setting it up feels effortless: one link, no terminal.
+        2. Every error says what to do next.
+        3. It works just as well on a phone.
+
+        Send me the page when it's ready to test.
+        """
+        return [
+            [
+                Self.entry("gm1u", t1, ["kind": "user", "author": "owner",
+                                        "text": "Check the new connect page on a phone."]),
+                Self.entry("gm1s1", t1 + 5_000, ["kind": "step", "tool": "bash", "intent": "Running layout check", "status": "ok"]),
+                Self.entry("gm1r", t1 + 30_000, ["kind": "reply", "final": true,
+                                                 "text": "It works on iPhone. One label was cut off, and I fixed it."]),
+                Self.entry("gm1e", t1 + 31_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gm2u", t2, ["kind": "user", "author": "guest", "author_name": "Nike",
+                                        "author_via": "mcp", "text": longBody]),
+                Self.entry("gm2s1", t2 + 4_000, ["kind": "step", "tool": "read", "intent": "Checking error copy", "status": "ok"]),
+                Self.entry("gm2r", t2 + 25_000, ["kind": "reply", "final": true,
+                                                 "text": "Setup is one link now, with no terminal. Errors say what to do next."]),
+                Self.entry("gm2e", t2 + 26_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gm3u", t3, ["kind": "user", "author": "guest", "author_name": "Maya",
+                                        "text": "Can you also check it on Android?"]),
+                Self.entry("gm3r", t3 + 15_000, ["kind": "reply", "final": true,
+                                                 "text": "Checked Android too; the link flow wraps cleanly."]),
+                Self.entry("gm3e", t3 + 16_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gm4u", t4, ["kind": "user", "author": "owner",
+                                        "text": "Kira (via MCP): Did the QR code scan cleanly?"]),
+                Self.entry("gm4r", t4 + 12_000, ["kind": "reply", "final": true,
+                                                 "text": "Yes, scanned on the first try."]),
+                Self.entry("gm4e", t4 + 13_000, ["kind": "turn_end", "status": "done"]),
+            ],
+        ]
+    }
+
+    /// Invented conversation for UI tests and screenshots of guest messages from a guest's view
+    /// (`plotarmordev` on the right; owner on the left with name + time only; another guest on
+    /// the left with `"via HerdrUp"` or `"via AI app"`).
+    private static func guestMessagesGuestTurns() -> [[[String: Any]]] {
+        let t1 = Self.today(12, 10)
+        let t2 = Self.today(12, 16)
+        let t3 = Self.today(12, 21)
+        return [
+            [
+                Self.entry("gmg1u", t1, ["kind": "user", "author": "owner",
+                                         "text": "Share the latest connect page draft here."]),
+                Self.entry("gmg1r", t1 + 20_000, ["kind": "reply", "final": true,
+                                                  "text": "Posted the latest build to staging."]),
+                Self.entry("gmg1e", t1 + 21_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gmg2u", t2, ["kind": "user", "author": "guest", "author_name": "plotarmordev",
+                                         "text": "Looks good on my phone. Can we shorten the error hint?"]),
+                Self.entry("gmg2r", t2 + 20_000, ["kind": "reply", "final": true,
+                                                  "text": "Trimmed the hint to one sentence."]),
+                Self.entry("gmg2e", t2 + 21_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gmg3u", t3, ["kind": "user", "author": "guest", "author_name": "Noor",
+                                         "author_via": "mcp",
+                                         "text": "Also check the tablet width before we ship."]),
+                Self.entry("gmg3r", t3 + 15_000, ["kind": "reply", "final": true,
+                                                  "text": "Tablet width is capped at 560 pt and looks balanced."]),
+                Self.entry("gmg3e", t3 + 16_000, ["kind": "turn_end", "status": "done"]),
+            ],
+        ]
+    }
+
     private func guestTurns() -> [[[String: Any]]] {
+        if Self.guestMessages {
+            return Self.guestMessagesGuestTurns()
+        }
         let q4 = Self.daysAgo(1, hour: 18, minute: 40)
         var first: [[String: Any]] = [
             Self.entry("g1u", q4, ["kind": "user", "author": "guest", "author_name": "plotarmordev",

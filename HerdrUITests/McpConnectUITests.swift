@@ -47,4 +47,39 @@ final class McpConnectUITests: XCTestCase {
         approve.tap()
         XCTAssertTrue(sheet.gone(within: 10), "Approving should dismiss the sheet")
     }
+
+    func testApprovesAgentOnMachineBehindASavedOne() throws {
+        let app = XCUIApplication.forUITest()
+        app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = "account"
+        app.launchEnvironment["HERDR_MOCK_ACCOUNT_SIGNED_IN"] = "1"
+        app.launchEnvironment["HERDR_MOCK_MCP_CONNECT"] = "4"
+        app.launchArguments += ["-dev.herdr.savedHosts.v1", "<5b5d>", "-dev.herdr.sharedMachines.v1", "<5b5d>"]
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
+            app.restoreFullScreen()
+        }
+
+        let sheet = app.descendants(matching: .any)["mcp-connect-sheet"]
+        XCTAssertTrue(sheet.exists(within: 20), "MCP approval sheet should open")
+        let codeField = app.textFields["mcp-connect-code"]
+        XCTAssertTrue(codeField.waitForHittable(timeout: 5))
+        codeField.tap()
+        codeField.typeText("abcd-2345")
+
+        let scroll = app.scrollViews["mcp-connect-scroll"]
+        let agent = app.buttons["mcp-agent-m1/garden-pi-term-1"]
+        var swipes = 0
+        while !agent.waitForHittable(timeout: 0.5), swipes < 10 {
+            scroll.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(agent.waitForHittable(timeout: 5), "the agent behind Work Mac must be reachable by scrolling")
+        XCTAssertTrue(app.staticTexts["Garden Pi"].exists)
+        agent.tap()
+
+        let approve = app.buttons["mcp-connect-approve"]
+        XCTAssertTrue(approve.isEnabled)
+        approve.tap()
+        XCTAssertTrue(sheet.gone(within: 10), "Approving should dismiss the sheet")
+    }
 }

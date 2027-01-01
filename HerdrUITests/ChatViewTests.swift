@@ -343,7 +343,12 @@ final class ChatViewTests: XCTestCase {
         openAgent("herdr-app", in: app)
         XCTAssertTrue(page.staticTexts["Added 2"].exists(within: 15), "the page should be as it was left")
         page.buttons["Add gift box"].tap()
-        XCTAssertTrue(page.staticTexts["Added 3"].exists(within: 5), "and still work")
+        if !page.staticTexts["Added 3"].exists(within: 5) {
+            // Seen once in 132 returns, for a press 0.15 s after the page was back (#1786).
+            page.buttons["Add gift box"].tap()
+            let answers = page.staticTexts["Added 3"].exists(within: 5)
+            XCTFail("the press after the return was lost; the next one \(answers ? "counts" : "is lost too")")
+        }
     }
 
     /// A Claude agent has no Chat: no switch, the terminal as before.
@@ -608,6 +613,62 @@ final class ChatViewTests: XCTestCase {
         attach(app, "chat-board-status-open")
         status.tap()
         XCTAssertTrue(board.gone(within: 5), "the status line closes the board")
+    }
+
+    /// What other people wrote stands on the left under their name and how they wrote it; a long
+    /// message folds, and keeps its line breaks when it opens (owner 2026-12-31, option 1).
+    func testGuestMessagesStandOnTheLeftWithNameAndApp() {
+        let app = launch("chatview", ["HERDR_MOCK_GUEST_MESSAGES": "1", "HERDR_MOCK_SHARE_LINKS": "1",
+                                      "HERDR_MOCK_ACCOUNT_PEOPLE": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+        let senders = app.descendants(matching: .any).matching(identifier: "chat-guest-sender")
+        func sender(_ start: String) -> XCUIElement {
+            senders.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+        }
+        for start in ["Kira, via AI app, ", "Maya, via HerdrUp, ", "Nike, via Claude, "] {
+            XCTAssertTrue(sender(start).exists(within: 8), "\(start)\n\(app.debugDescription)")
+        }
+        XCTAssertEqual(senders.count, 3, "the owner's own message has no name over it")
+        attach(app, "guest-messages-newest")
+
+        let more = app.buttons["chat-guest-more"].firstMatch
+        XCTAssertTrue(more.exists(within: 5), "the long message folds")
+        for _ in 0..<8 where !more.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(more.waitForHittable(timeout: 5), app.debugDescription)
+        more.waitForSettledFrame()
+        XCTAssertEqual(more.label, "Show more")
+        XCTAssertLessThan(sender("Nike").frame.minX, chat.frame.midX, "a guest stands on the left")
+        attach(app, "guest-messages-folded")
+        let fullText = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "no terminal.\n2. Every error")).firstMatch
+        XCTAssertFalse(fullText.exists)
+        more.tap()
+        XCTAssertTrue(fullText.exists(within: 5), "the open message keeps its line breaks")
+        XCTAssertTrue(poll(5, every: 0.2) { more.label == "Show less" })
+        attach(app, "guest-messages-open")
+    }
+
+    /// A guest sees their own messages without a name, the owner by name only, and never which
+    /// AI app another guest uses.
+    func testAGuestSeesTheOwnerAndOtherGuestsOnTheLeft() {
+        let app = launch("guestchat", ["HERDR_MOCK_GUEST_MESSAGES": "1"])
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 12))
+        let senders = app.descendants(matching: .any).matching(identifier: "chat-guest-sender")
+        XCTAssertTrue(senders.matching(NSPredicate(format: "label BEGINSWITH 'Noor, via AI app, '"))
+            .firstMatch.exists(within: 8), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "chat-user-bubble")
+            .matching(NSPredicate(format: "label CONTAINS 'Looks good on my phone'")).firstMatch.exists,
+                      "the reader's own message is on the right")
+        // The owner wrote several messages; how many are drawn depends on the screen.
+        XCTAssertEqual(senders.matching(NSPredicate(format: "NOT (label BEGINSWITH 'Jerry, ' OR label BEGINSWITH 'Noor, ')")).count, 0,
+                       "the reader's own message has no name over it\n\(app.debugDescription)")
+        XCTAssertEqual(senders.matching(NSPredicate(format: "label CONTAINS 'via'")).count, 1,
+                       "the owner has a name and a time only")
+        attach(app, "guest-messages-as-a-guest")
     }
 
     /// `HERDR_MOCK_JOB_TIMELINE=1` (owner pick, 2026-12-29): a running job's reports share one
@@ -1782,14 +1843,11 @@ final class ChatViewTests: XCTestCase {
                           "Chat should land at the newest turn")
             XCTAssertEqual(probe(app).label, "none", "precondition: question 37's reply is above the viewport, unread")
         }
-        // Question 38 jumps to the top of the chat, below the header: question 37's reply, just
-        // above it, is under the header or above the screen.
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@",
-                                                   "Synthetic question 38: is check 38 green?")).firstMatch
-        XCTAssertTrue(row.waitForHittable(timeout: 8), "question 38 should list as a selectable row")
-        row.tap()
-        let close = app.buttons["chat-tools-close"].firstMatch
-        if close.isHittableOnScreen { close.tap() }
+        // Question 30 first, so the rows above question 38 are drawn and the long drag below does
+        // not end at their top. Then question 38 jumps to the top of the chat, below the header:
+        // question 37's reply, just above it, is under the header or above the screen.
+        pickPrompt(30, in: app)
+        pickPrompt(38, in: app)
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 6))
         let question = app.staticTexts["Synthetic question 38: is check 38 green?"].firstMatch
@@ -1861,19 +1919,93 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(underHeader(),
                       "and it stayed under the header throughout (reply \(replyFrameProbe.label), top \(headerTop), foot \(edge.frame))")
 
-        // Below the header's foot it shows, and once it has held for the dwell it is read.
+        // Behind the status line's open board it is not seen either (#1701). One quick drag takes it
+        // there: it must not rest in the open part of the chat for the dwell.
+        let status = app.buttons["chat-status-line"].firstMatch
+        XCTAssertTrue(status.waitForHittable(timeout: 5), "the chat's status line")
+        status.tap()
+        let board = app.descendants(matching: .any)["chat-status-board"].firstMatch
+        XCTAssertTrue(board.exists(within: 5), "the status line opens its board")
+        board.waitForSettledFrame()
         guard let beforeDrag = replySpan() else {
             XCTFail("reply geometry missing before scroll (\(replyFrameProbe.label))")
             return
         }
-        dragRows(down: edge.frame.maxY - beforeDrag.minY + 60)
+        let from = chat.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: chat.frame.width / 2, dy: edge.frame.maxY - chat.frame.minY + 24))
+        from.press(forDuration: 0.05,
+                   thenDragTo: from.withOffset(CGVector(dx: 0, dy: board.frame.minY - beforeDrag.minY + 30)),
+                   withVelocity: XCUIGestureVelocity(rawValue: 5000), thenHoldForDuration: 0.3)
         waitForSettledReplySpan()
-        let afterDrag = replySpan()
-        XCTAssertTrue(afterDrag.map { $0.minY >= edge.frame.maxY && $0.maxY <= chat.frame.maxY } ?? false,
-                      "the reply scrolled into view (reply \(replyFrameProbe.label), foot \(edge.frame), chat \(chat.frame))")
+        // `.fast` (750 points a second) kept it in the open part for longer than the 0.5 s dwell.
+        XCTAssertEqual(probe(app).label, "none", "precondition: the drag crossed the open part within the dwell")
+        func behindBoard() -> Bool {
+            replySpan().map { $0.minY >= board.frame.minY && $0.maxY <= status.frame.maxY } ?? false
+        }
+        // The chat can keep the quick drag's speed and carry the reply questions past the board. From
+        // below it comes back up behind the board without crossing the open part.
+        for _ in 0..<16 where !behindBoard() {
+            guard let span = replySpan(), span.maxY > status.frame.maxY else { break }
+            let up = (span.minY + span.maxY - board.frame.minY - status.frame.maxY) / 2
+            dragRows(down: -max(4, min(up, chat.frame.height * 0.4)))
+            waitForSettledReplySpan()
+        }
+        XCTAssertTrue(behindBoard(), "precondition: the reply lies behind the board (reply \(replyFrameProbe.label), board \(board.frame))")
+        attach(app, "chat-reply-behind-board")
+        XCTAssertFalse(poll(2.5, every: 0.25) { probe(app).label != "none" },
+                       "a reply behind the board is not seen: nothing is marked after the dwell (\(probe(app).label))")
+        XCTAssertTrue(behindBoard(), "and it stayed behind the board throughout (reply \(replyFrameProbe.label))")
+
+        // With the board closed it shows, and once it has held for the dwell it is read.
+        status.tap()
+        XCTAssertTrue(board.gone(within: 5), "the status line closes the board")
+        XCTAssertTrue(replySpan().map { $0.minY >= edge.frame.maxY && $0.minY < status.frame.minY } ?? false,
+                      "the reply is in view (reply \(replyFrameProbe.label), foot \(edge.frame), line \(status.frame))")
         XCTAssertTrue(poll(6, every: 0.25) { probe(app).label == "pl-q37" },
                       "a reply in view is marked read on its own (\(probe(app).label))")
         attach(app, "chat-reply-in-view-read")
+    }
+
+    /// A jump draws only a few rows above its question, so a small drag down draws the next block.
+    /// The chat moves with the finger and no further: the block used to be drawn twice, and the
+    /// chat stood ten questions further up.
+    func testASmallDragAfterAJumpKeepsTheQuestionInView() {
+        let (app, _) = openChatToolsPrompts()
+        pickPrompt(38, in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        let question = app.staticTexts["Synthetic question 38: is check 38 green?"].firstMatch
+        XCTAssertTrue(poll(8, every: 0.3) { question.exists && question.isHittableOnScreen }, "Chat jumped to question 38")
+        question.waitForSettledFrame()
+        let before = question.frame.minY
+        let start = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 160)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(question.exists, "question 38 is still drawn")
+        question.waitForSettledFrame()
+        attach(app, "chat-drag-after-jump")
+        XCTAssertEqual(question.frame.minY - before, 160, accuracy: 60, "the chat moved with the finger")
+    }
+
+    /// Picks question `number` in the Prompts tab, opening the panel again if it closed, and
+    /// closes the panel where it covers the chat.
+    private func pickPrompt(_ number: Int, in app: XCUIApplication) {
+        let panel = app.descendants(matching: .any)["chat-tools-panel"].firstMatch
+        if !panel.exists {
+            app.buttons["chat-tools-toggle"].firstMatch.tap()
+            XCTAssertTrue(panel.exists(within: 6), "the side panel should open")
+            let tab = app.buttons["side-panel-tab-tool:prompts"].firstMatch
+            if tab.exists(within: 3) { tab.tap() }
+        }
+        let row = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Synthetic question \(number): is check \(number) green?")).firstMatch
+        for _ in 0..<6 where !row.waitForHittable(timeout: 3) { panel.swipeUp() }
+        XCTAssertTrue(row.isHittableOnScreen, "question \(number) should list as a selectable row")
+        row.tap()
+        let close = app.buttons["chat-tools-close"].firstMatch
+        if close.isHittableOnScreen {
+            close.tap()
+            XCTAssertTrue(panel.gone(within: 5), "the side panel should close")
+        }
     }
 
     /// `HERDR_MOCK_CHAT_REFUSE_AFTER=1`: the first page loads, then the agent refuses its

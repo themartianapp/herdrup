@@ -1044,7 +1044,7 @@ case "$shard" in
     run_suite iPadStarPrompt "$IPAD_UDID" 10m \
       -only-testing:HerdrUITests/GitHubStarPromptTests/testBarFitsTheIPadSidebar || failed=1
     check_classes_ran TestReceipts/iPadStarPrompt-first.xcresult GitHubStarPromptTests || failed=1
-    # Shared access's people and a person's page (account-linked shares, frames o1-o3), whose
+    # Shared's people and a person's page (account-linked shares, frames o1-o3), whose
     # screenshots the design compares on both devices; the iPhone half runs in iPhoneGuest.
     run_suite iPadGuestPeople "$IPAD_UDID" 10m \
       -only-testing:HerdrUITests/GuestShareTests/testPeopleListOneRowPerPersonWithTheirDevices \

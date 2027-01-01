@@ -205,22 +205,22 @@ extension Pairing {
         public var userFacingMessage: String {
             switch self {
             case .notAPairingCode:
-                return "That code isn't a herdr pairing code. On your computer, run "
-                    + "`herdr pair` and scan the code it prints."
+                return "That code isn't a pairing code. On your computer, run "
+                    + "the pairing command and scan the code it prints."
             case .unsupportedVersion:
                 return "This pairing code was made by a newer version of herdr. "
                     + "Update the app, then scan it again."
             case .unreachable:
                 return "Couldn't reach that computer. Check both devices are on the same "
-                    + "Tailscale network, then run `herdr pair` again."
+                    + "Tailscale network, then run the pairing command again."
             case .refused:
                 return "The computer turned down this code. Pairing codes work once and "
-                    + "expire — run `herdr pair` again for a fresh one."
+                    + "expire — run the pairing command again for a fresh one."
             case .badResponse:
-                return "Got an unexpected reply from that computer. Run `herdr pair` again."
+                return "Got an unexpected reply from that computer. Run the pairing command again."
             case .unverifiedReply:
                 return "That computer couldn't prove it made this pairing code, so this "
-                    + "device wasn't paired. Run `herdr pair` again and scan the new code."
+                    + "device wasn't paired. Run the pairing command again and scan the new code."
             }
         }
     }

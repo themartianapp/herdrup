@@ -159,14 +159,14 @@ final class DevicePairing: ObservableObject {
     private static func ended(_ error: Error, approver: String?) -> Phase {
         let who = approver ?? "Your other device"
         let kind = HerdrUpAccount.deviceKind
-        let tail = "Ask again for a new code, or pair with herdr pair instead."
+        let tail = "Ask again for a new code, or pair with a QR code instead."
         switch error {
         case PairRequester.Failure.denied:
             return .ended(title: "Not approved", message: "\(who) didn’t approve this \(kind).\n\(tail)")
         case PairRequester.Failure.expired:
             return .ended(title: "The request expired", message: "No device approved this \(kind) in 10 minutes.\n\(tail)")
         case let error as AccountError where error.code == "too_many_requests":
-            return .ended(title: "Not paired", message: "\(PairRequester.describe(error))\nOr pair with herdr pair instead.")
+            return .ended(title: "Not paired", message: "\(PairRequester.describe(error))\nOr pair with a QR code instead.")
         default:
             return .ended(title: "Not paired", message: "\(PairRequester.describe(error))\n\(tail)")
         }
@@ -346,11 +346,11 @@ struct PairThisDeviceSheet: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Button(action: onQR) {
-                    Label("Use herdr pair (QR)", systemImage: "qrcode.viewfinder")
+                    Label("Pair with a QR code", systemImage: "qrcode.viewfinder")
                 }
                 .buttonStyle(.capsule(approveAvailable ? .secondary : .filled, .large, fullWidth: true))
                 .accessibilityIdentifier("pair-device-qr-option")
-                caption("Run herdr pair on each machine and scan.")
+                caption("Run the pairing command on each machine and scan.")
             }
             if hasPasswordMachine {
                 caption("Password machines switch to a key.")
@@ -404,7 +404,7 @@ struct PairThisDeviceCard: View {
                     Button("Ask again") { pairing.ask() }
                         .buttonStyle(.capsule(.filled))
                         .accessibilityIdentifier("pair-device-ask-again")
-                    Button("Use herdr pair (QR)") {
+                    Button("Pair with a QR code") {
                         pairing.dismissCard()
                         onQR()
                     }

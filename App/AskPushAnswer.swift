@@ -22,6 +22,15 @@ enum AskPushAnswer {
         UserDefaults.standard.set(data, forKey: routesKey)
     }
 
+    /// The install id recorded for the machine `credentials` reach, whatever their session.
+    static func machineID(for credentials: SSHCredentials) -> String? {
+        loadRoutes().machines.first { _, endpoints in
+            endpoints.contains {
+                $0.host == credentials.host && $0.port == credentials.port && $0.username == credentials.username
+            }
+        }?.key
+    }
+
     /// Answer `ask` with `option` (nil: a form's "Accept recommendations", `agent.answer_form`
     /// with no values) and post the follow-up notification. Returns once both are done, so the
     /// notification delegate holds the background launch open until then.

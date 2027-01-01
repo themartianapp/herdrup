@@ -60,7 +60,7 @@ public struct ChatStatusLine: Sendable, Equatable {
         }
 
         let done = plan.filter(\.done).count
-        let next = plan.first(where: { $0.status == .inProgress }) ?? plan.first(where: { !$0.done })
+        let next = PlanTopics.next(plan).map { plan[$0] }
         // Use TranscriptCiCheck's normalised status: failed when status == .failed OR failed > 0
         // (including while other jobs still run), and never for unconfirmed (.unknown) snapshots.
         let failed = checks.filter(\.hasFailure).count

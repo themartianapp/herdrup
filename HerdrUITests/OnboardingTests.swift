@@ -33,7 +33,7 @@ final class OnboardingTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copied"].exists(within: 2),
                       "tapping the installer should confirm the clipboard write")
 
-        let pair = app.buttons["Copy command: herdr pair"]
+        let pair = app.buttons["Copy command: curl -fsSL https://herdrup.app/pair | sh"]
         XCTAssertTrue(pair.exists(within: 3),
                       "the pairing command should be visible and tappable")
         pair.tap()
@@ -46,14 +46,12 @@ final class OnboardingTests: XCTestCase {
                       "the first screen should give the command that starts herdr after pairing")
     }
 
-    func testScannerExplainsBothCleanQRAlternatives() {
+    func testScannerExplainsTheCleanQRAlternative() {
         let app = XCUIApplication.launched(mock: "pairing-guidance")
 
         let fallback = app.descendants(matching: .any)["pairing-qr-fallback"]
         XCTAssertTrue(fallback.exists(within: 8),
                       "scanner guidance should explain what to do with a distorted QR")
-        XCTAssertTrue(fallback.label.contains("herdr pair --open"),
-                      "scanner guidance should offer a clean opened QR")
         XCTAssertTrue(fallback.label.contains("--qr-file"),
                       "scanner guidance should offer an SVG file")
     }

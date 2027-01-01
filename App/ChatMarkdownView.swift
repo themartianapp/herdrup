@@ -14,6 +14,38 @@ extension EnvironmentValues {
     }
 }
 
+private struct ChatInsideCardKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The markdown stands in a bordered card: what it would draw as a card of its own is a plain
+    /// raised block there, so that no outline stands in an outline.
+    var chatInsideCard: Bool {
+        get { self[ChatInsideCardKey.self] }
+        set { self[ChatInsideCardKey.self] = newValue }
+    }
+}
+
+extension View {
+    func chatBlockCard(_ shape: RoundedRectangle, line: Color) -> some View {
+        modifier(ChatBlockCard(shape: shape, line: line))
+    }
+}
+
+private struct ChatBlockCard: ViewModifier {
+    let shape: RoundedRectangle
+    let line: Color
+    @Environment(\.chatInsideCard) private var insideCard
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.chatInsideCard, true)
+            .background(insideCard ? Palette.surfaceRaised : Palette.surface, in: shape)
+            .overlay(shape.strokeBorder(insideCard ? Color.clear : line, lineWidth: 1))
+    }
+}
+
 /// An omp reply drawn as native SwiftUI, like the Claude and ChatGPT apps: no bubble, 16 pt
 /// Geist on 23 pt lines, with paragraphs, lists, headings, inline code, fenced code and
 /// tables. HerdrKit's `ChatMarkdown` splits the blocks; inline styling uses Foundation's
@@ -198,8 +230,7 @@ struct ChatCalloutCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.surface, in: Self.shape)
-        .overlay(Self.shape.strokeBorder(Palette.hairline, lineWidth: 1))
+        .chatBlockCard(Self.shape, line: Palette.hairline)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-markdown-callout-\(kind)")
     }

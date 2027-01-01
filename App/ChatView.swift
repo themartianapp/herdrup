@@ -11,6 +11,13 @@ enum ChatViewer: Equatable {
     case guest(name: String, ownerName: String)
 
     var isGuest: Bool { if case .guest = self { return true } else { return false } }
+
+    var guestPromptReader: GuestPromptReader {
+        switch self {
+        case .owner: return .owner
+        case .guest(let name, let ownerName): return .guest(name: name, ownerName: ownerName)
+        }
+    }
 }
 
 enum ChatStyle {
@@ -99,13 +106,17 @@ final class ChatModel {
     private(set) var turnsRevision = 0
     /// The reply rows on the reader's screen once the chat has landed (`ChatView`), each with
     /// the sample it reported: the prompt history reads a reply once its row is seen, and only
-    /// a sample taken at the current `turnsRevision` and `composerCover` that has held for the
+    /// a sample taken at the current `turnsRevision` and `bottomCover` that has held for the
     /// dwell proves that (`PromptLogRowSample.isSeen`). Not tracked: nothing here draws it.
     @ObservationIgnored private(set) var seenReplies: [String: PromptLogRowSample] = [:]
     /// How far the page's composer covers the chat's bottom now, as the page last measured it
     /// (`setComposerCover`). A change outdates every sample taken under the old cover until
     /// its row reports again.
     @ObservationIgnored private(set) var composerCover: Double = 0
+    /// How far the status line and its open board cover the chat above the composer (`ChatView`).
+    @ObservationIgnored private(set) var statusCover: Double = 0
+    /// All that covers the chat's bottom: a row behind it is not on the reader's screen.
+    var bottomCover: Double { composerCover + statusCover }
     /// When (`SeenClock`) the turns, the cover, the landed read or whether rows are reported
     /// at all last changed: a reply's dwell starts no earlier (`PromptLogSeenChat`'s `since`).
     @ObservationIgnored private(set) var seenSince: Double = -.infinity
@@ -113,7 +124,7 @@ final class ChatModel {
     /// launch, or one a failed reload left, may not be the session as it is now, so the
     /// prompt history marks nothing from it.
     @ObservationIgnored private(set) var transcriptLanded = false
-    /// Called when `seenReplies`, `composerCover`, `transcriptLanded` or the turns change.
+    /// Called when `seenReplies`, `bottomCover`, `transcriptLanded` or the turns change.
     @ObservationIgnored var onSeenChange: (() -> Void)?
 
     func setSeenReplies(_ samples: [String: PromptLogRowSample]) {
@@ -126,6 +137,13 @@ final class ChatModel {
     func setComposerCover(_ cover: Double) {
         guard cover != composerCover else { return }
         composerCover = cover
+        seenSince = SeenClock.now
+        onSeenChange?()
+    }
+
+    func setStatusCover(_ cover: Double) {
+        guard cover != statusCover else { return }
+        statusCover = cover
         seenSince = SeenClock.now
         onSeenChange?()
     }
@@ -147,11 +165,8 @@ final class ChatModel {
     private(set) var showingCached = false
     private(set) var failure: String?
     private(set) var manualRefreshing = false
-    /// A manual refresh's result: "Up to date" goes by itself after a moment; a failure stays
-    /// until dismissed (`refreshFailed`).
-    var refreshReceipt: String?
-    private(set) var refreshFailed = false
-    @ObservationIgnored private var refreshReceiptExpiry: Task<Void, Never>?
+    /// A failed manual refresh, shown until dismissed. A refresh that worked says nothing.
+    var refreshFailure: String?
     private(set) var hasOlder = false
     private(set) var loadingOlder = false
     private(set) var olderFailed = false
@@ -379,20 +394,12 @@ final class ChatModel {
     func manualRefresh(client: HerdrClient) async {
         guard !manualRefreshing else { return }
         manualRefreshing = true
-        refreshReceiptExpiry?.cancel()
-        refreshReceipt = nil
+        refreshFailure = nil
         await runWithInitialRefreshTracking {
             await store.refresh(client: client)
         }
         manualRefreshing = false
-        refreshFailed = failure != nil
-        refreshReceipt = failure.map { "Refresh failed: \($0)" } ?? "Up to date"
-        guard !refreshFailed else { return }
-        refreshReceiptExpiry = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled, let self, !self.manualRefreshing else { return }
-            self.refreshReceipt = nil
-        }
+        refreshFailure = failure.map { "Refresh failed: \($0)" }
     }
 
     /// Snapshot of visible row IDs captured synchronously right before `store.loadOlder` merges
@@ -1156,6 +1163,7 @@ private struct ChatPrompt: Equatable {
     let text: String
     let author: TranscriptAuthor?
     let attachment: GramAttachmentPrompt.Parsed?
+    let tsMs: UInt64
 }
 
 /// One line of the chat list, flattened from the turns so every row scrolls by id.
@@ -1240,7 +1248,7 @@ private enum ChatRow: Identifiable, Equatable {
                 previousMs = turn.startMs
                 if let mark = marks[turn.id] { rows.append(mark) }
                 rows.append(.prompt(ChatPrompt(id: turn.id, text: turn.promptText ?? "", author: turn.promptAuthor,
-                                               attachment: turn.attachmentPrompt)))
+                                               attachment: turn.attachmentPrompt, tsMs: turn.startMs)))
             }
             for item in turn.items {
                 if let mark = marks[item.id] { rows.append(mark) }
@@ -1444,77 +1452,27 @@ private final class ChatPromptTops {
         guard let edge = boundaryTracker.edges[turnID] else { return false }
         return edge == .atTop || edge == .belowTop
     }
-    enum PendingOlderFollowUp: Int, Comparable {
-        case none = 0
-        case revealOnly = 1
-        case fetchAllowed = 2
-        case retryFetch = 3
-
-        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-    }
-
     /// Live Find state, mirrored by reference so async paging continuations never read a stale
     /// `findRequest` captured from an earlier `ChatView` value.
     var finding = false
-    /// Navigation generation that currently owns an in-flight scroll-anchor restore, so close-
-    /// triggered reveals and completing older-page fetches cannot schedule competing restores.
-    private var restoringNavigation: Int?
-    /// Follow-up work requested for the active restore: initialized by the owner (`.revealOnly`
-    /// for a loaded-window reveal, `.none` for a freshly fetched page) and upgraded if an
-    /// overlapping reveal (`.revealOnly`), fetch-eligible top-sentinel event (`.fetchAllowed`),
-    /// or explicit Retry tap (`.retryFetch`) arrives while `restoringNavigation` owns the anchor.
-    private var pendingOlder: PendingOlderFollowUp = .none
-
-    /// Whether the current navigation generation already owns an in-flight older-page restore.
-    var isRestoringOlder: Bool { restoringNavigation == navigation }
-
-    /// Claims restore ownership for `generation` with `initialFollowUp`. Returns false if
-    /// `generation` is stale or already restoring (upgrading any pending follow-up to at least
-    /// `.revealOnly` without downgrading a deferred fetch or retry).
-    func claimOlderRestore(for generation: Int, initialFollowUp: PendingOlderFollowUp = .none) -> Bool {
-        guard generation == navigation else { return false }
-        if restoringNavigation == generation {
-            pendingOlder = max(pendingOlder, max(.revealOnly, initialFollowUp))
-            return false
-        }
-        restoringNavigation = generation
-        pendingOlder = initialFollowUp
-        return true
-    }
-
-    /// Preserves a fetch-eligible top-sentinel event or explicit Retry tap that arrived during an
-    /// active restore so releasing ownership honors it once.
-    func deferOlderFetch(for generation: Int, retry: Bool = false) {
-        guard generation == navigation, restoringNavigation == generation else { return }
-        pendingOlder = max(pendingOlder, retry ? .retryFetch : .fetchAllowed)
-    }
-
-    func hasPendingOlder(for generation: Int) -> Bool {
-        restoringNavigation == generation && pendingOlder != .none
-    }
-
-    /// Releases restore ownership for `generation` and returns any follow-up deferred while
-    /// this restore owned the anchor.
-    func releaseOlderRestore(for generation: Int) -> PendingOlderFollowUp {
-        guard restoringNavigation == generation else { return .none }
-        restoringNavigation = nil
-        let pending = pendingOlder
-        pendingOlder = .none
-        return pending
-    }
+    /// Puts the chat back in its place after older rows were drawn above it, one at a time.
+    var olderRestore = OlderRowsRestore()
 
     /// The reader moved the chat (a drag, a deceleration, a wheel or trackpad scroll, or a settle
     /// sample that saw it move): the one fail-safe retirement path (#1242). The prompt arrows
     /// search from where they are now, any pending jump or `Up` older-page search stops
     /// immediately (review of #649, F1), and neither an older-page fetch in flight nor a restore
-    /// already queued (by a landed page or a settled jump) may scroll back to its old anchor. A
+    /// already queued (by a landed page or a settled jump) may scroll back to its old anchor; one
+    /// whose rows are drawn shifts the chat by their height instead (`OlderRowsRestore`). A
     /// top-sentinel check the jump deferred waits for `readerTakeoverSettled`.
     func readerInput() {
+        let before = navigation
         let hadSettledJump = lastJump != nil
         settle.readerInput()
         lastJump = nil
         scrollIssuedGeneration = nil
         jumpCoordinator.readerInput(hadSettledJump: hadSettledJump)
+        olderRestore.readerInput(from: before, to: navigation)
     }
 
     /// The reader's takeover settled: whether the top sentinel should be paged once now.
@@ -1532,8 +1490,7 @@ private final class ChatPromptTops {
         lastJump = nil
         scrollIssuedGeneration = nil
         jumpCoordinator.cancel()
-        restoringNavigation = nil
-        pendingOlder = .none
+        olderRestore.cancel()
     }
 }
 
@@ -1882,6 +1839,8 @@ struct ChatView: View {
     @State private var statusBoardOpen = false
     @State private var chatHeight: CGFloat = 0
     @State private var statusLineHeight: CGFloat = 44
+    /// The status line with its open board, as measured: opaque over the rows behind it.
+    @State private var statusCover: CGFloat = 0
     @State private var atBottom = true
     @State private var followingLatest = true
     @State private var userScrolling = false
@@ -2065,8 +2024,13 @@ struct ChatView: View {
         }
         .environment(\.chatLinksFiles, onOpenFile != nil)
         .environment(\.openURL, OpenURLAction { [onOpenFile] url in
-            guard ChatFileLinks.isInternalURL(url) else { return .systemAction }
-            if let path = ChatFileLinks.filePath(from: url) { onOpenFile?(path) }
+            if ChatFileLinks.isInternalURL(url) {
+                if let path = ChatFileLinks.filePath(from: url) { onOpenFile?(path) }
+                return .handled
+            }
+            // iOS opens no path without a scheme: the app shows the file or says why not.
+            guard let onOpenFile, let path = ChatFileLinks.linkedPath(url.absoluteString) else { return .systemAction }
+            onOpenFile(path)
             return .handled
         })
         .overlay(alignment: .topLeading) { copyProbe }
@@ -2084,7 +2048,7 @@ struct ChatView: View {
             SnapshotStress.noteDrawn(model, rows: 0)
             #endif
         }
-        .overlay(alignment: .top) { refreshStatus.padding(.top, topInset) }
+        .overlay(alignment: .top) { refreshFailureNotice.padding(.top, topInset) }
         .onChange(of: landed) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .onChange(of: isActive) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
         .task(id: [isActive, live]) {
@@ -2116,8 +2080,10 @@ struct ChatView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
         .onChange(of: statusLine == nil) { _, hidden in
             if hidden, statusBoardOpen { statusBoardOpen = false }
+            if hidden { setStatusCover(0) }
         }
         .onAppear {
+            model.setStatusCover(Double(statusCover))
             model.setShowDetails(showDetails)
             model.setFoldAgentMessages(foldAgentMessages)
             syncOpenGroups()
@@ -2157,6 +2123,7 @@ struct ChatView: View {
         let statusLift: CGFloat = activeStatus != nil ? statusLineHeight : 0
         return ScrollView {
             transcriptColumn(proxy, hits: hits)
+                .environment(\.chatComposerCover, composerCover + statusCover)
                 .modifier(ChatTailClearance(extraBottom: statusLift))
         }
         .coordinateSpace(name: Self.scrollSpace)
@@ -2256,6 +2223,7 @@ struct ChatView: View {
         .overlay(alignment: .bottom) {
             if let activeStatus {
                 statusOverlay(activeStatus)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setStatusCover($0) }
                     .padding(.bottom, composerCover)
             }
         }
@@ -2703,23 +2671,19 @@ struct ChatView: View {
         }
     }
 
-    /// A manual refresh as the app's `Notice`: the spinner while it runs, then a done dot and
-    /// "Up to date" that goes by itself, or a failure dot and the error with Dismiss.
-    private var refreshStatus: some View {
-        let refreshing = model.manualRefreshing
-        let failed = !refreshing && model.refreshFailed
-        return ZStack {
-            if refreshing || model.refreshReceipt != nil {
-                Notice(refreshing ? "Refreshing chat…" : model.refreshReceipt ?? "",
-                       mark: refreshing ? .working : .status(failed ? .died : .done),
+    /// A manual refresh that failed: the error with Dismiss. While one runs, only the header's
+    /// refresh arrow turns, and one that worked says nothing.
+    private var refreshFailureNotice: some View {
+        ZStack {
+            if let failure = model.refreshFailure {
+                Notice(failure,
+                       mark: .status(.died),
                        textIdentifier: "chat-refresh-result",
-                       action: failed
-                           ? Notice.Action(title: "Dismiss", identifier: "chat-refresh-dismiss") { model.refreshReceipt = nil }
-                           : nil)
+                       action: Notice.Action(title: "Dismiss", identifier: "chat-refresh-dismiss") { model.refreshFailure = nil })
                     .transition(AppMotion.noticeTransition(reduceMotion: reduceMotion))
             }
         }
-        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: refreshing || model.refreshReceipt != nil)
+        .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.refreshFailure != nil)
     }
 
     /// A row's inputs. Each is narrowed to the row (its own expanded keys, its own hits, the
@@ -2811,7 +2775,18 @@ struct ChatView: View {
             keys.formUnion(job.openFoldKeys(in: expanded))
         } else if case .item(.team(let team)) = row {
             keys.formUnion(team.openKeys(in: expanded))
+        } else if case .prompt(let prompt) = row {
+            let guestKey = "guest:\(prompt.id)"
+            if expanded.contains(guestKey) { keys.insert(guestKey) }
         }
+        let guestAppName: String? = {
+            guard viewer == .owner,
+                  case .prompt(let prompt) = row,
+                  case .guest(let rawName, .mcp)? = prompt.author else { return nil }
+            let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else { return nil }
+            return McpConnectRouter.shared.guestAppNames.clientNamesByLabel[trimmed]
+        }()
         let helperStates: [String: TranscriptSubagentStatus] = {
             guard case .item(.team(let team)) = row else { return [:] }
             return team.states(model.subagents)
@@ -2850,7 +2825,7 @@ struct ChatView: View {
             gitmootMessages: rowGitmootMessages,
             gitmootLoading: rowGitmootLoading,
             gitmootErrors: rowGitmootErrors,
-            expanded: keys, helperStates: helperStates, ownHelpers: model.subagent == nil, recorded: recorded,
+            expanded: keys, guestAppName: guestAppName, helperStates: helperStates, ownHelpers: model.subagent == nil, recorded: recorded,
             answering: askID != nil && model.answeringAskID == askID,
             problem: askID != nil && model.answerProblem?.askID == askID ? model.answerProblem : nil,
             answersRefused: model.answersRefused,
@@ -3458,27 +3433,43 @@ struct ChatView: View {
         showOlder(proxy, fetches: false)
     }
 
-    /// Widens the rendered window to `targetStart` and restores `anchor` to the top under a single
-    /// restore owner for `navigation`. The owner's initial follow-up (`.revealOnly` for a
-    /// loaded-window reveal, `.none` for a newly fetched page) may be upgraded while this restore
-    /// owns the anchor, and the released follow-up is dispatched once after the scroll settles.
+    /// Widens the rendered window to `targetStart` and puts the chat back in its place under a
+    /// single restore owner (`OlderRowsRestore`): `anchor` back at the top, or, when the reader
+    /// moves the chat meanwhile, down by the height of the new rows. The owner's follow-up
+    /// (`.revealOnly` for a loaded-window reveal, `.none` for a newly fetched page) may be upgraded
+    /// while it runs, and is dispatched once after the scroll settles.
     private func restoreOlderWindow(_ proxy: ScrollViewProxy, to anchor: String,
                                     targetStart: Int, navigation: Int,
-                                    initialFollowUp: ChatPromptTops.PendingOlderFollowUp) {
-        guard promptTops.claimOlderRestore(for: navigation, initialFollowUp: initialFollowUp) else { return }
+                                    initialFollowUp: OlderRowsRestore.FollowUp) {
+        guard let claim = promptTops.olderRestore.claim(for: navigation, navigation: promptTops.navigation,
+                                                        followUp: initialFollowUp) else { return }
+        let heightBefore = scrollPosition.contentHeight
         drawWindow = windowStarting(at: targetStart)
         Task {
             try? await Task.sleep(nanoseconds: 30_000_000)
-            guard promptTops.navigation == navigation else { return }
-            proxy.scrollTo(drawnID(of: anchor), anchor: .top)
+            // A busy phone may not have laid the new rows out yet: their height is what a shift needs.
+            for _ in 0..<10 where scrollPosition.contentHeight == heightBefore {
+                guard promptTops.olderRestore.placement(for: claim, navigation: promptTops.navigation) == .shift
+                else { break }
+                try? await Task.sleep(nanoseconds: 8_000_000)
+            }
+            switch promptTops.olderRestore.placement(for: claim, navigation: promptTops.navigation) {
+            case nil:
+                return
+            case .shift:
+                if let heightBefore, let height = scrollPosition.contentHeight {
+                    scrollPosition.adjustOffset(by: height - heightBefore)
+                }
+            case .anchor:
+                proxy.scrollTo(drawnID(of: anchor), anchor: .top)
+            }
             promptTops.jumpCoordinator.anchorRestoreSettled(generation: navigation)
-            if promptTops.hasPendingOlder(for: navigation) {
+            if promptTops.olderRestore.hasFollowUp {
                 // Give layout a beat to re-measure top-sentinel visibility after the scroll before
                 // honoring the follow-up once ownership is released.
                 try? await Task.sleep(nanoseconds: 150_000_000)
-                guard promptTops.navigation == navigation else { return }
             }
-            let pending = promptTops.releaseOlderRestore(for: navigation)
+            let pending = promptTops.olderRestore.release(claim, navigation: promptTops.navigation)
             guard landed else { return }
             switch pending {
             case .none:
@@ -3529,8 +3520,8 @@ struct ChatView: View {
     private func loadOlder(_ proxy: ScrollViewProxy, retry: Bool = false) {
         guard landed, !promptTops.finding,
               model.hasOlder, !model.loadingOlder, retry || !model.olderFailed else { return }
-        if promptTops.isRestoringOlder {
-            promptTops.deferOlderFetch(for: promptTops.navigation, retry: retry)
+        if promptTops.olderRestore.isActive(navigation: promptTops.navigation) {
+            promptTops.olderRestore.deferFetch(navigation: promptTops.navigation, retry: retry)
             return
         }
         let anchor = anchorRowID
@@ -3671,7 +3662,7 @@ struct ChatView: View {
                 if !finished.isEmpty {
                     Button { toggleCard("subagents-finished") } label: {
                         HStack(spacing: 6) {
-                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            ChatFoldChevron(open: showsFinished, color: Palette.textFaint)
                             Text("\(finished.count) finished")
                                 .font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
                         }
@@ -3689,9 +3680,6 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-subagents")
     }
@@ -3732,7 +3720,7 @@ struct ChatView: View {
                 if !finished.isEmpty {
                     Button { toggleCard("reviews-finished") } label: {
                         HStack(spacing: 6) {
-                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            ChatFoldChevron(open: showsFinished, color: Palette.textFaint)
                             Text("\(finished.count) finished")
                                 .font(Typography.app(12 * textScale, .semibold)).foregroundStyle(Palette.textFaint)
                         }
@@ -3750,9 +3738,6 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).strokeBorder(Palette.hairline, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-gitmoot-reviews")
     }
@@ -3786,7 +3771,7 @@ struct ChatView: View {
                 if !card.finished.isEmpty {
                     Button { toggleCard("ci-checks-finished") } label: {
                         HStack(spacing: DesignTokens.Space.stackSmall) {
-                            ChatRowView.chevron(open: showsFinished, color: Palette.textFaint)
+                            ChatFoldChevron(open: showsFinished, color: Palette.textFaint)
                             Text(card.counts.finishedDisclosureLabel)
                                 .font(Typography.app(DesignTokens.Text.MarkerPill.size * textScale,
                                                      DesignTokens.Text.MarkerPill.weight))
@@ -3806,10 +3791,6 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(DesignTokens.Space.stackLarge)
-        .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
-            .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-ci-checks")
     }
@@ -3828,6 +3809,12 @@ struct ChatView: View {
     }
 
     // MARK: - Status line and board panel (design S1)
+
+    private func setStatusCover(_ height: CGFloat) {
+        guard statusCover != height else { return }
+        statusCover = height
+        model.setStatusCover(Double(height))
+    }
 
     private func statusOverlay(_ status: ChatStatusLine) -> some View {
         VStack(spacing: DesignTokens.Space.stackSmall) {
@@ -3859,6 +3846,17 @@ struct ChatView: View {
         return max(180, min(460, half))
     }
 
+    /// The board is the card; what it holds are its sections, parted by a line.
+    private func boardSection(first: Bool, fromBottom: Int, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
+            if !first {
+                Rectangle().fill(Palette.hairline).frame(height: DesignTokens.Size.hairline)
+            }
+            content()
+        }
+        .modifier(ChatBoardCardEntrance(fromBottom: fromBottom))
+    }
+
     private var statusBoardPanel: some View {
         let hasPlan = !model.currentPlan.isEmpty
         let hasReviews = !model.reviews.isEmpty
@@ -3871,24 +3869,22 @@ struct ChatView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
                 if hasPlan {
-                    ChatPlanTopicsView(items: model.currentPlan, expanded: expanded) { key, open in
-                        withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
-                            PlanTopics.setOpen(open, key, in: &expanded)
+                    boardSection(first: true, fromBottom: planFromBottom) {
+                        ChatPlanTopicsView(items: model.currentPlan, expanded: expanded) { key, open in
+                            withAnimation(AppMotion.smooth(reduceMotion: reduceMotion)) {
+                                PlanTopics.setOpen(open, key, in: &expanded)
+                            }
                         }
                     }
-                        .modifier(ChatBoardCardEntrance(fromBottom: planFromBottom))
                 }
                 if hasReviews {
-                    reviewsCard(model.reviews)
-                        .modifier(ChatBoardCardEntrance(fromBottom: reviewsFromBottom))
+                    boardSection(first: !hasPlan, fromBottom: reviewsFromBottom) { reviewsCard(model.reviews) }
                 }
                 if hasChecks {
-                    ciChecksCard(model.ciChecks)
-                        .modifier(ChatBoardCardEntrance(fromBottom: checksFromBottom))
+                    boardSection(first: !hasPlan && !hasReviews, fromBottom: checksFromBottom) { ciChecksCard(model.ciChecks) }
                 }
                 if hasAgents {
-                    subagentsCard(model.subagents)
-                        .modifier(ChatBoardCardEntrance(fromBottom: agentsFromBottom))
+                    boardSection(first: !hasPlan && !hasReviews && !hasChecks, fromBottom: agentsFromBottom) { subagentsCard(model.subagents) }
                 }
             }
             .padding(DesignTokens.Space.stackLarge)
@@ -4919,6 +4915,8 @@ private struct ChatRowView: View, Equatable {
     let gitmootErrors: [String: String]
     /// This row's open thought, step list, step details, quiet fold and unfolded message keys.
     let expanded: Set<String>
+    /// Resolved AI app client name for an owner-viewed MCP guest prompt; nil on all other rows.
+    let guestAppName: String?
     /// On a helpers' card: how each helper is doing, by name, and whether they are this agent's own.
     let helperStates: [String: TranscriptSubagentStatus]
     let ownHelpers: Bool
@@ -4972,6 +4970,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.gitmootLoading == rhs.gitmootLoading
             && lhs.gitmootErrors == rhs.gitmootErrors
             && lhs.expanded == rhs.expanded
+            && lhs.guestAppName == rhs.guestAppName
             && lhs.helperStates == rhs.helperStates
             && lhs.ownHelpers == rhs.ownHelpers
             && lhs.recorded == rhs.recorded
@@ -5165,26 +5164,166 @@ private struct ChatRowView: View, Equatable {
 
     @ViewBuilder
     private func promptBubble(_ prompt: ChatPrompt) -> some View {
-        let byline = byline(for: prompt.author)
-        VStack(alignment: .trailing, spacing: 4) {
-            if let byline {
-                Text(byline).font(Typography.app(12 * textScale, .medium)).foregroundStyle(Palette.textFaint)
-                    .padding(.trailing, 6)
+        let mcpMap: [String: String] = {
+            guard let guestAppName,
+                  case .guest(let rawName, .mcp)? = prompt.author else { return [:] }
+            let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? [:] : [trimmed: guestAppName]
+        }()
+        if let header = GuestPromptPresentation.header(
+            for: prompt.author,
+            reader: viewer.guestPromptReader,
+            mcpClientNames: mcpMap
+        ) {
+            guestPromptBubble(prompt, header: header)
+        } else {
+            VStack(alignment: .trailing, spacing: 4) {
+                if let attachment = prompt.attachment {
+                    if !attachment.caption.isEmpty { promptText(attachment.caption) }
+                    ChatAttachmentBundle(files: attachment.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: prompt.id)
+                        .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
+                } else {
+                    promptText(prompt.text)
+                }
+                if recorded {
+                    Text("In transcript").font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
+                        .padding(.trailing, 6)
+                }
             }
-            if let attachment = prompt.attachment {
-                if !attachment.caption.isEmpty { promptText(attachment.caption) }
-                ChatAttachmentBundle(files: attachment.files, client: client, maxWidth: promptBubbleMaxWidth, bundleID: prompt.id)
-                    .frame(maxWidth: promptBubbleMaxWidth, alignment: .trailing)
-            } else {
-                promptText(prompt.text)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 40)
+        }
+    }
+
+    private func guestPromptBubble(_ prompt: ChatPrompt, header: GuestPromptHeader) -> some View {
+        let time = ChatNoteStyle.shortTime(prompt.tsMs)
+        let maxWidth: CGFloat = sizeClass == .regular ? 560 : .infinity
+        let isMcpForOwner: Bool = {
+            guard viewer == .owner, case .guest(_, .mcp)? = prompt.author else { return false }
+            return true
+        }()
+        return HStack(alignment: .bottom, spacing: DesignTokens.Space.stackMedium) {
+            Circle()
+                .fill(Palette.surfaceRaised)
+                .overlay(
+                    Text(verbatim: header.initial)
+                        .font(Typography.app((30 * 0.46).rounded() * textScale, .semibold))
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                )
+                .frame(width: 30, height: 30)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                guestSenderHeader(header, time: time)
+                if let attachment = prompt.attachment {
+                    if !attachment.caption.isEmpty {
+                        guestBubbleText(attachment.caption, promptID: prompt.id, maxWidth: maxWidth)
+                    }
+                    ChatAttachmentBundle(
+                        files: attachment.files,
+                        client: client,
+                        maxWidth: sizeClass == .regular ? 560 : promptBubbleMaxWidth,
+                        bundleID: prompt.id
+                    )
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                } else {
+                    guestBubbleText(prompt.text, promptID: prompt.id, maxWidth: maxWidth)
+                }
+                if recorded {
+                    Text("In transcript")
+                        .font(Typography.app(11 * textScale))
+                        .foregroundStyle(Palette.textFaint)
+                        .padding(.leading, 6)
+                }
             }
-            if recorded {
-                Text("In transcript").font(Typography.app(11 * textScale)).foregroundStyle(Palette.textFaint)
-                    .padding(.trailing, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-guest-bubble")
+        .task(id: isMcpForOwner ? McpConnectRouter.shared.connectionsVersion : -1) {
+            guard isMcpForOwner else { return }
+            McpConnectRouter.shared.ensureGuestAppNamesLoaded()
+        }
+    }
+
+    private func guestSenderHeader(_ header: GuestPromptHeader, time: String?) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: header.name)
+                .font(Typography.app(12 * textScale, .semibold))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+            if let how = header.how {
+                Text(verbatim: how)
+                    .font(Typography.app(12 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .lineLimit(1)
+            }
+            if let time {
+                Text(verbatim: time)
+                    .font(Typography.app(12 * textScale))
+                    .foregroundStyle(Palette.textDim)
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 40)
+        .padding(.horizontal, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(header.accessibilityPrefix(time: time))
+        .accessibilityIdentifier("chat-guest-sender")
+    }
+
+    private func guestBubbleText(_ text: String, promptID: String, maxWidth: CGFloat) -> some View {
+        let key = "guest:\(promptID)"
+        let isOpen = expanded.contains(key)
+        let short = AgentMessages.foldedText(text)
+        let shownFull = isOpen || !short.folded
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: DesignTokens.Radius.group,
+            bottomLeadingRadius: 5,
+            bottomTrailingRadius: DesignTokens.Radius.group,
+            topTrailingRadius: DesignTokens.Radius.group,
+            style: .continuous
+        )
+        return VStack(alignment: .leading, spacing: shownFull ? 4 : 0) {
+            if shownFull {
+                ChatInline.promptText(text, size: 16 * textScale, linkFiles: chatLinksFiles)
+                    .foregroundStyle(Palette.text)
+                    .lineSpacing(1)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(verbatim: short.text)
+                    .font(Typography.app(16 * textScale))
+                    .foregroundStyle(Palette.text)
+                    .lineSpacing(1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if short.folded {
+                Button {
+                    actions.toggleAgentMessage(key, !isOpen, nil)
+                } label: {
+                    Text(isOpen ? "Show less" : "Show more")
+                        .font(Typography.app(14 * textScale, .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(minHeight: shownFull ? 28 : 22, alignment: .leading)
+                        .contentShape(.interaction, TouchTarget(dx: 14, dy: shownFull ? 8 : 11))
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("chat-guest-more")
+            }
+        }
+        .modifier(ChatBubbleFadeModifier(shownFull: shownFull))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .environment(\.chatInsideCard, true)
+        .background(shape.fill(Palette.surface))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+        .stableContextMenu(previewCornerRadius: DesignTokens.Radius.group) { messageMenu(text, markdown: false) }
+        .frame(maxWidth: maxWidth, alignment: .leading)
     }
 
     private func promptText(_ text: String) -> some View {
@@ -5276,20 +5415,6 @@ private struct ChatRowView: View, Equatable {
         .accessibilityIdentifier("chat-outgoing-message")
     }
 
-    /// Whose prompt this was, when it was not the reader's own.
-    private func byline(for author: TranscriptAuthor?) -> String? {
-        switch (viewer, author) {
-        case (.owner, .guest(let name)?):
-            return "\(name ?? "Guest") · guest"
-        case (.guest(_, let owner), .owner?):
-            return owner
-        case (.guest(let me, _), .guest(let name)?):
-            return name == me ? nil : "\(name ?? "Guest") · guest"
-        default:
-            return nil
-        }
-    }
-
     @ViewBuilder
     private func workView(_ work: TranscriptWork) -> some View {
         if !showDetails {
@@ -5321,7 +5446,7 @@ private struct ChatRowView: View, Equatable {
                             .foregroundStyle(Palette.textDim)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
-                        Self.chevron(open: isOpen, color: Palette.textFaint)
+                        ChatFoldChevron(open: isOpen, color: Palette.textFaint)
                             .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -5344,7 +5469,7 @@ private struct ChatRowView: View, Equatable {
                             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                                 Button { toggle(thoughtKey) } label: {
                                     HStack(spacing: DesignTokens.Space.stackSmall) {
-                                        Self.chevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
+                                        ChatFoldChevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
                                         Text("Thought")
                                             .font(Typography.app(13.5 * textScale, .semibold))
                                             .foregroundStyle(Palette.textDim)
@@ -5395,7 +5520,7 @@ private struct ChatRowView: View, Equatable {
             if let thought = work.latestThought {
                 Button { toggle(thoughtKey) } label: {
                     HStack(spacing: 6) {
-                        Self.chevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
+                        ChatFoldChevron(open: expanded.contains(thoughtKey), color: Palette.textFaint)
                         Text("Thought").font(Typography.app(14 * textScale, .semibold)).foregroundStyle(Palette.textDim)
                             .fixedSize()
                         if !expanded.contains(thoughtKey) {
@@ -5424,7 +5549,7 @@ private struct ChatRowView: View, Equatable {
             if !work.steps.isEmpty {
                 Button { toggle(stepsKey) } label: {
                     HStack(spacing: 7) {
-                        Self.chevron(open: expanded.contains(stepsKey), color: Palette.textDim)
+                        ChatFoldChevron(open: expanded.contains(stepsKey), color: Palette.textDim)
                         stepsSummary(work)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -5559,7 +5684,7 @@ private struct ChatRowView: View, Equatable {
                         Text(ChatNoteStyle.kicker(note, tsMs: tsMs))
                             .font(Typography.machine(10.5 * textScale, .semibold)).tracking(1.2)
                             .foregroundStyle(Palette.textFaint).lineLimit(1)
-                        Text(ChatNoteStyle.title(note)).font(Typography.app(14.5 * textScale)).foregroundStyle(Palette.text).lineLimit(1)
+                        Text(note.heading).font(Typography.app(14.5 * textScale)).foregroundStyle(Palette.text).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
@@ -5581,7 +5706,7 @@ private struct ChatRowView: View, Equatable {
     /// opens its text.
     private func quietLine(_ note: TranscriptNote, tsMs: UInt64) -> some View {
         let job = note.source == .asyncResult ? AgentMessages.jobWords(for: note) : nil
-        let text = job?.text ?? HelperTeam.noticeWords(note)
+        let text = job?.text ?? note.heading
         let icon: String
         switch job?.state {
         case .finished: icon = "checkmark"
@@ -6082,6 +6207,7 @@ private struct ChatRowView: View, Equatable {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .frame(maxWidth: sizeClass == .regular ? 560 : .infinity, alignment: .topLeading)
+        .environment(\.chatInsideCard, true)
         .background(shape.fill(isOwn || isQuiet ? Color.clear : Palette.surface))
         .clipShape(shape)
         .overlay(shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
@@ -6098,25 +6224,6 @@ private struct ChatRowView: View, Equatable {
                 .accessibilityLabel(voiceOverSender)
         } else {
             bubbleContent
-        }
-    }
-
-    static func chevron(open: Bool, color: Color) -> some View {
-        RotatingChevron(open: open, color: color)
-    }
-
-    private struct RotatingChevron: View {
-        let open: Bool
-        let color: Color
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(color)
-                .frame(width: 12, height: 12)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: open)
         }
     }
 }
@@ -6430,12 +6537,6 @@ enum ChatNoteStyle {
         return "\(source) · \(time.uppercased())"
     }
 
-    /// "Review approved · herdr #305 · from herdr-kimi-review".
-    static func title(_ note: TranscriptNote) -> String {
-        guard let from = note.from, !from.isEmpty else { return note.title }
-        return "\(note.title) · from \(from)"
-    }
-
     static func shortTime(_ tsMs: UInt64) -> String? {
         guard tsMs > 0 else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)
@@ -6520,8 +6621,7 @@ private struct ChatNoteSheet: View {
                 GitmootNoteSheetBody(note: note, tsMs: tsMs, client: client, viewer: viewer)
             } else {
                 let isJob = note.source == .asyncResult || jobTitle != nil
-                let heading = jobTitle ?? (note.source == .asyncResult ? AgentMessages.jobWords(for: note).text
-                    : note.source == .other ? HelperTeam.noticeWords(note) : ChatNoteStyle.title(note))
+                let heading = jobTitle ?? note.heading
                 let kicker: String = {
                     guard jobTitle != nil, note.source != .asyncResult else {
                         return ChatNoteStyle.kicker(note, tsMs: tsMs)
