@@ -964,10 +964,22 @@ struct InteractivePageView: View {
     @Binding var controls: [ViewerControl]
     var assetLoader: InteractivePageAssetLoader? = nil
     var agentWorkingDirectory: String? = nil
-    var sandboxConfig: InteractivePageSandboxConfig = .production
+    var sandboxConfig: InteractivePageSandboxConfig = InteractivePageView.defaultSandboxConfig
     var reloadTrigger: Int = 0
     var keepKey: InteractivePageKeeper.Key? = nil
     var onSave: (() -> Void)? = nil
+
+    private static var defaultSandboxConfig: InteractivePageSandboxConfig {
+        #if DEBUG
+        if UITestConfig.environment["HERDR_ATTACK_FAST_WATCHDOG"] == "1" {
+            var fast = InteractivePageSandboxConfig.production
+            fast.heartbeatInterval = .milliseconds(300)
+            fast.heartbeatTimeout = .milliseconds(400)
+            return fast
+        }
+        #endif
+        return .production
+    }
 
     /// The page on screen, so that Reload and Stop end it for good.
     @MainActor private final class Shown { weak var coordinator: InteractivePageWebView.Coordinator? }
