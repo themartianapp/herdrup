@@ -514,6 +514,7 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         .composerSurface(focused: isFocused && !isRecording)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-card")
+        .background(alignment: .top) { edgeProbe("composer-card-top") }
         // The ring after the identifier: it draws 1 pt outside the card, and the card's frame
         // (what layout and the UI tests measure) stays the card's own.
         .composerFocusRing(focused: isFocused && !isRecording)

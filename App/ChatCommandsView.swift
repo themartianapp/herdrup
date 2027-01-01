@@ -223,6 +223,7 @@ struct ChatCommandsDrawer: View {
             .contentShape(shape)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-commands")
+            .background(alignment: .bottom) { edgeProbe("chat-commands-bottom") }
     }
 
     @ViewBuilder

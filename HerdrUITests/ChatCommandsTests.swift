@@ -44,6 +44,19 @@ final class ChatCommandsTests: XCTestCase {
         add(shot)
     }
 
+    /// The list's drawn bottom edge stands 8 pt above the box's drawn top edge. Measured on the
+    /// edges themselves: the box's own element reports the list's frame as part of its own.
+    private func assertTheListStandsAboveTheBox(_ app: XCUIApplication, file: StaticString = #filePath,
+                                                line: UInt = #line) {
+        let list = any(app, "chat-commands-bottom"), card = any(app, "composer-card-top")
+        XCTAssertTrue(list.exists(within: 5), "the list's bottom edge", file: file, line: line)
+        XCTAssertTrue(card.exists(within: 5), "the box's top edge", file: file, line: line)
+        // The keyboard may still be moving both.
+        card.waitForSettledFrame()
+        XCTAssertEqual(card.frame.minY - list.frame.maxY, 8, accuracy: 1, "the gap between list and box",
+                       file: file, line: line)
+    }
+
     private func openList(_ app: XCUIApplication) {
         let button = app.buttons["chat-commands-button"]
         XCTAssertTrue(button.exists(within: 12), "the / button, before an empty box")
@@ -57,9 +70,8 @@ final class ChatCommandsTests: XCTestCase {
         openList(app)
         XCTAssertTrue(app.buttons["chat-commands-button"].gone(within: 5), "text in the box hides the button")
         XCTAssertLessThan(row(app, "model").frame.minY, row(app, "compact").frame.minY, "the useful ones lead")
-        XCTAssertLessThanOrEqual(any(app, "chat-commands").frame.maxY, any(app, "composer-card").frame.minY,
-                                 "the list floats above the box")
         shot(app, "commands-list")
+        assertTheListStandsAboveTheBox(app)
 
         app.typeText("mod")
         XCTAssertTrue(row(app, "compact").gone(within: 5), "typing filters")
@@ -96,12 +108,12 @@ final class ChatCommandsTests: XCTestCase {
     func testTheListFitsAtTheLargestTextSize() {
         let app = launch(arguments: ["-chat.fontSize", "24", "-ui.fontScale", "1.4"])
         openList(app)
+        assertTheListStandsAboveTheBox(app)
+        shot(app, "commands-list-largest-text")
         let list = any(app, "chat-commands").frame
-        XCTAssertLessThanOrEqual(list.maxY, any(app, "composer-card").frame.minY, "above the box")
         XCTAssertGreaterThanOrEqual(list.minY, app.frame.minY, "not past the top")
         let model = row(app, "model").frame
         XCTAssertTrue(list.insetBy(dx: -1, dy: -1).contains(model), "\(model) in \(list)")
-        shot(app, "commands-list-largest-text")
         row(app, "model").tap()
         XCTAssertTrue(row(app, "anthropic/claude-opus-5-6").exists(within: 5), "the models")
         shot(app, "commands-models-largest-text")
@@ -151,16 +163,17 @@ final class ChatCommandsTests: XCTestCase {
     func testHardwareKeys() {
         let app = launch()
         openList(app)
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        app.pressHardwareKey(.escape)
         XCTAssertTrue(any(app, "chat-commands").gone(within: 5), "Escape closes the list")
+        XCTAssertTrue(holds(app, "/"), "and leaves the text")
 
         app.typeText("eff")
         XCTAssertTrue(row(app, "effort").exists(within: 5))
-        app.typeKey(XCUIKeyboardKey.tab.rawValue, modifierFlags: [])
+        app.pressHardwareKey(.tab)
         XCTAssertTrue(holds(app, "/effort "), "Tab completes the name")
         // From High, the level in use, up to Medium.
-        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
-        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        app.pressHardwareKey(.upArrow)
+        app.pressHardwareKey(.returnKey)
         let note = any(app, "chat-command-switched")
         XCTAssertTrue(note.exists(within: 8), "Return picks")
         XCTAssertTrue(note.label.contains("Medium"), note.label)
