@@ -27,10 +27,38 @@ final class OfficeFileViewerStepChecksTests: XCTestCase {
                 app.descendants(matching: .any)["chat-file-viewer-error-message"].exists,
                 "\(fixture) must not fall back to an error message"
             )
-            quickLook.waitForSettledFrame()
+            let drawn = drawsSomething(quickLook, within: 20)
             attach(app, "step2-1551-\(fixture)-\(device)")
+            XCTAssertTrue(drawn, "\(fixture) must be drawn, not left as one empty colour: \(app.debugDescription)")
             app.terminate()
         }
+    }
+
+    /// Another process draws the document, so the viewer itself is there long before its page is.
+    private func drawsSomething(_ viewer: XCUIElement, within timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let image = viewer.screenshot().image.cgImage, !isOneColour(image) { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < deadline
+        return false
+    }
+
+    /// Looks at the middle of the picture, where neither bars nor rounded corners are.
+    private func isOneColour(_ image: CGImage) -> Bool {
+        let middle = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+            .insetBy(dx: CGFloat(image.width) * 0.1, dy: CGFloat(image.height) * 0.15)
+        let side = 64
+        guard let part = image.cropping(to: middle),
+              let context = CGContext(
+                  data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+              )
+        else { return true }
+        context.draw(part, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let pixels = context.data else { return true }
+        let grey = UnsafeRawBufferPointer(start: pixels, count: side * side)
+        return Int(grey.max() ?? 0) - Int(grey.min() ?? 0) < 24
     }
 
     /// Tapping Save brings up the system document exporter, and tapping Share brings up
