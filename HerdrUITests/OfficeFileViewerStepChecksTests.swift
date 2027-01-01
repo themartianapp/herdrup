@@ -27,25 +27,25 @@ final class OfficeFileViewerStepChecksTests: XCTestCase {
                 app.descendants(matching: .any)["chat-file-viewer-error-message"].exists,
                 "\(fixture) must not fall back to an error message"
             )
-            let drawn = drawsSomething(quickLook, within: 20)
+            let drawn = showsItsPage(quickLook, within: 45)
             attach(app, "step2-1551-\(fixture)-\(device)")
-            XCTAssertTrue(drawn, "\(fixture) must be drawn, not left as one empty colour: \(app.debugDescription)")
+            XCTAssertTrue(drawn, "\(fixture) must show its white page, not stay black or at Loading: \(app.debugDescription)")
             app.terminate()
         }
     }
 
     /// Another process draws the document, so the viewer itself is there long before its page is.
-    private func drawsSomething(_ viewer: XCUIElement, within timeout: TimeInterval) -> Bool {
+    private func showsItsPage(_ viewer: XCUIElement, within timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
-            if let image = viewer.screenshot().image.cgImage, !isOneColour(image) { return true }
+            if let image = viewer.screenshot().image.cgImage, isMostlyPaper(image) { return true }
             Thread.sleep(forTimeInterval: 0.5)
         } while Date() < deadline
         return false
     }
 
-    /// Looks at the middle of the picture, where neither bars nor rounded corners are.
-    private func isOneColour(_ image: CGImage) -> Bool {
+    /// The samples are black on white. An empty viewer is black, also while it says "Loading…".
+    private func isMostlyPaper(_ image: CGImage) -> Bool {
         let middle = CGRect(x: 0, y: 0, width: image.width, height: image.height)
             .insetBy(dx: CGFloat(image.width) * 0.1, dy: CGFloat(image.height) * 0.15)
         let side = 64
@@ -54,11 +54,11 @@ final class OfficeFileViewerStepChecksTests: XCTestCase {
                   data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
               )
-        else { return true }
+        else { return false }
         context.draw(part, in: CGRect(x: 0, y: 0, width: side, height: side))
-        guard let pixels = context.data else { return true }
+        guard let pixels = context.data else { return false }
         let grey = UnsafeRawBufferPointer(start: pixels, count: side * side)
-        return Int(grey.max() ?? 0) - Int(grey.min() ?? 0) < 24
+        return grey.filter { $0 > 230 }.count * 4 > grey.count
     }
 
     /// Tapping Save brings up the system document exporter, and tapping Share brings up
