@@ -230,6 +230,30 @@ final class AgentSignInTests: XCTestCase {
         XCTAssertEqual(flow.phase, .failed(.ended, provider: "anthropic"))
     }
 
+    func testWhyAnAnswerFailedStaysUntilTheStepChanges() throws {
+        for (error, problem) in [(try refusal("invalid_request") as Error, AgentSignInProblem.badAnswer),
+                                 (URLError(.timedOut), .unreachable)] {
+            var flow = AgentSignInFlow()
+            let attempt = flow.start("anthropic")
+            let asked = try signIn("waiting", #","input":{"kind":"code"}"#)
+            flow.received(asked, attempt: attempt)
+            flow.submitFailed(error, attempt: attempt)
+            flow.received(asked, attempt: attempt)
+            XCTAssertEqual(flow.note, problem, "a status that says nothing new keeps it")
+            // A gap in the connection is told meanwhile, and takes only its own words away.
+            flow.statusFailed(URLError(.timedOut), attempt: attempt)
+            flow.statusFailed(URLError(.timedOut), attempt: attempt)
+            XCTAssertEqual(flow.note, .unreachable)
+            flow.received(asked, attempt: attempt)
+            XCTAssertEqual(flow.note, problem)
+            var again = flow
+            again.answering()
+            XCTAssertNil(again.note, "the next answer starts clean")
+            flow.received(try signIn("working"), attempt: attempt)
+            XCTAssertNil(flow.note)
+        }
+    }
+
     func testAPollThatWasUnderWayDoesNotReopenAFinishedSignIn() throws {
         var flow = AgentSignInFlow()
         let attempt = flow.start("anthropic")
