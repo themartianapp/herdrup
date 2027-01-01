@@ -3191,6 +3191,19 @@ public actor HerdrClient {
         }
     }
 
+    /// omp's "/" commands, models and current choice (`agent.commands.list`). The first answer
+    /// for a directory can take 10 s. Owner only, where the server advertises `agent_commands`.
+    public func agentCommandsList(target: String) async throws -> AgentCommandList {
+        try await call("agent.commands.list", AgentGetParams(target: target), as: AgentCommandList.self)
+    }
+
+    /// Runs one command line ("/rename Bakery website") in omp (`agent.commands.run`). It is no
+    /// message: nothing is added to the prompt log. `agent_not_ready`: nothing was written.
+    public func agentCommandsRun(target: String, command: String) async throws -> AgentCommandRun {
+        try await call("agent.commands.run", AgentCommandRunParams(target: target, command: command),
+                       as: AgentCommandRun.self)
+    }
+
     /// Answer omp's pending `ask` question by picking `option` (`agent.answer`). Server
     /// refusals arrive as the plain `APIError` (`ask_not_pending`, `ask_unsupported`,
     /// `ask_ui_not_found`, `selection_mismatch`, `forbidden`).

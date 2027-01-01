@@ -1417,6 +1417,9 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
     /// `agent.topics.*` and the `agent.topics.changed` event: an omp agent's topics
     /// (jerryfane/herdr#475). False: no Topics view.
     public let agentTopics: Bool
+    /// `agent.commands.list/run`: an omp agent's "/" commands and models, for the owner
+    /// (jerryfane/herdr#1321).
+    public let agentCommands: Bool
     /// `agent.transcript` honours `topic` (herdr's `agent_transcript_topic`). A server without
     /// it ignores the param and would answer with the agent's own conversation, so no request
     /// sends `topic` unless this is true (herdrup#757).
@@ -1517,6 +1520,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         case turnOrigin = "turn_origin"
         case askForm = "ask_form"
         case agentTopics = "agent_topics"
+        case agentCommands = "agent_commands"
         case agentTranscriptTopic = "agent_transcript_topic"
         case agentTopicsSwitch = "agent_topics_switch"
         case agentTopicsSwitchWhenIdle = "agent_topics_switch_when_idle"
@@ -1567,6 +1571,7 @@ public struct ServerCapabilities: Decodable, Equatable, Sendable {
         turnOrigin = try c.decodeIfPresent(Bool.self, forKey: .turnOrigin) ?? false
         askForm = try c.decodeIfPresent(Bool.self, forKey: .askForm) ?? false
         agentTopics = try c.decodeIfPresent(Bool.self, forKey: .agentTopics) ?? false
+        agentCommands = try c.decodeIfPresent(Bool.self, forKey: .agentCommands) ?? false
         agentTranscriptTopic = try c.decodeIfPresent(Bool.self, forKey: .agentTranscriptTopic) ?? false
         agentTopicsSwitch = try c.decodeIfPresent(Bool.self, forKey: .agentTopicsSwitch) ?? false
         agentTopicsSwitchWhenIdle = try c.decodeIfPresent(Bool.self, forKey: .agentTopicsSwitchWhenIdle) ?? false

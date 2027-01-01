@@ -6940,6 +6940,8 @@ struct ComposerTextField: UIViewRepresentable {
         var canPick: () -> Bool
         var pick: () -> Void
         var close: () -> Void
+        /// Tab; nil leaves the key to the system.
+        var complete: (() -> Void)?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -7164,6 +7166,7 @@ struct ComposerTextField: UIViewRepresentable {
         ]
         private lazy var listPickCommand = Self.priorityCommand("\r", #selector(listPick))
         private lazy var listCloseCommand = Self.priorityCommand(UIKeyCommand.inputEscape, #selector(listClose))
+        private lazy var listCompleteCommand = Self.priorityCommand("\t", #selector(listComplete))
 
         private static func priorityCommand(_ input: String, _ action: Selector) -> UIKeyCommand {
             let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
@@ -7183,6 +7186,7 @@ struct ComposerTextField: UIViewRepresentable {
                 if listKeys.up != nil { commands += listMoveCommands }
                 if listKeys.canPick() { commands.append(listPickCommand) }
                 commands.append(listCloseCommand)
+                if listKeys.complete != nil { commands.append(listCompleteCommand) }
             }
             return commands
         }
@@ -7193,6 +7197,7 @@ struct ComposerTextField: UIViewRepresentable {
         @objc private func listDown() { listKeys?.down?() }
         @objc private func listPick() { listKeys?.pick() }
         @objc private func listClose() { listKeys?.close() }
+        @objc private func listComplete() { listKeys?.complete?() }
         private let placeholder = UILabel()
         private(set) var lineHeight: CGFloat = 24
         var fixedHeight: CGFloat?
@@ -7467,6 +7472,8 @@ struct TerminalPaneContent: View {
     @State private var transcriptCodexCapable = false
     /// The machine serves omp agents' topics (ping `agent_topics`), from the same capabilities.
     @State private var topicsCapable = false
+    /// The machine runs omp's "/" commands from Chat (`agent_commands`).
+    @State private var commandsCapable = false
     /// `transcriptCapable` has its answer (or the capability check failed).
     @State private var capabilitiesResolved = false
     /// Per-agent push mute, toggled from the header's ⋯ menu (keyed by this pane's
@@ -8284,6 +8291,9 @@ struct TerminalPaneContent: View {
                         // A composer keystroke redraws this page; the chat skips it
                         // (`ChatView ==`), so typing never re-evaluates the transcript.
                         .equatable()
+                        .overlay {
+                            ChatCommandsOutsideTap(model: chatModel.commands, draft: replyDraft, offered: offersCommands)
+                        }
                         // The rows the composer grew over are not on screen (prompt history's
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
@@ -8560,6 +8570,7 @@ struct TerminalPaneContent: View {
                 transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
                 transcriptCodexCapable = capabilities?.transcriptCodex ?? false
                 topicsCapable = capabilities?.agentTopics ?? false
+                commandsCapable = capabilities?.agentCommands ?? false
             } catch {}
             capabilitiesResolved = true
         }
@@ -9452,7 +9463,8 @@ struct TerminalPaneContent: View {
             isFocused: replyFocused,
             hasAccessory: !replyAttachments.isEmpty || loadingReplyAttachment,
             showsLeading: composerKeyboard.isVisible && !findFocused && (replyFocused || terminalInputFocused),
-            isRecording: replyDictating
+            isRecording: replyDictating,
+            onCommands: offersCommands && reply.isEmpty ? { openCommands() } : nil
         ) { editorHeight in
             ComposerTextField(
                 text: Bindable(replyDraft).text,
@@ -9472,11 +9484,13 @@ struct TerminalPaneContent: View {
                           !replyAttachments.isEmpty
                             || !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     else { return }
+                    if takeCommand(currentText) { return }
                     ctrlArmed = false
                     sendTapped(currentText)
                 },
                 onPasteFile: pasteReplyAttachment,
-                fixedHeight: editorHeight
+                fixedHeight: editorHeight,
+                listKeys: commandKeys
             )
             .frame(minWidth: 0, maxWidth: .infinity)
         } accessory: {
@@ -9519,6 +9533,8 @@ struct TerminalPaneContent: View {
                             .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                     } else {
                         Button {
+                            // The box keeps the keyboard for a command.
+                            if takeCommand(reply) { return }
                             sendTapped()
                             terminalInputFocused = false
                             // A device behaviour, not layout: only the iPhone keyboard is always
@@ -9547,6 +9563,8 @@ struct TerminalPaneContent: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 12).padding(.top, Self.replyBarTopPadding).padding(.bottom, Self.replyBarBottomPadding)
+        // The "/" commands float over the chat, without moving it.
+        .overlay(alignment: .topLeading) { commandsDrawer }
         // DRAG AND DROP, the other half of "get a file in from a Mac or an iPad". The
         // whole bar is the target, not just the field: a dragged file is aimed at the
         // composer, and a 40-point text view is a cruel thing to hit with a trackpad.
@@ -10481,12 +10499,102 @@ struct TerminalPaneContent: View {
     /// The reply-bar send action. A pending pre-fill is delivered PROMPT-ONLY
     /// (never rawKeys, at any time); a normal reply uses the usual routing.
     private func sendTapped(_ text: String? = nil, restoresUnsentText: Bool = false) {
+        // A spoken or saved "/compact" is a command too.
+        if offersCommands, case .run(let command) = chatModel.commands.submission(of: text ?? reply) {
+            runOrAsk(command)
+            return
+        }
         // An explicit Send ALWAYS takes over from any pending auto-deliver and goes
         // through the normal prompt path (`send` → agent.prompt, server-gated). It must
         // never be gated on the pre-fill delivery succeeding — that is exactly what could
         // trap the reader on a stuck pre-fill with the reply bar locked.
         pendingPrefill = false
         send(.submitText(text ?? reply), restoresUnsentText: restoresUnsentText)
+    }
+
+    // MARK: omp's "/" commands in Chat
+
+    /// The message box takes omp's "/" commands: this page's own chat with an omp agent that is
+    /// awake, on a machine that runs them. Attachments and dictation make the text a message.
+    private var offersCommands: Bool {
+        commandsCapable && showingChat && isForeground && ChatPreference.isOmp(agent?.agent)
+            && wakePhase.isAwake && !replyDictating && replyAttachments.isEmpty
+    }
+
+    private var commandsDrawer: some View {
+        ChatCommandsDrawer(model: chatModel.commands, text: reply, offered: offersCommands,
+                           onOpen: { chatModel.commands.load(client: client, target: paneID) },
+                           onChoose: { chooseCommand($0) },
+                           onBack: { reply = "/" },
+                           onConfirm: { runCommand($0) })
+    }
+
+    /// A hardware keyboard's keys while the list is open.
+    private var commandKeys: ComposerTextField.ListKeys? {
+        let commands = chatModel.commands
+        guard offersCommands, commands.drawer(for: reply) != nil else { return nil }
+        let row = commands.highlighted(for: reply)
+        return ComposerTextField.ListKeys(
+            up: row == nil ? nil : { commands.move(-1, text: reply) },
+            down: row == nil ? nil : { commands.move(1, text: reply) },
+            canPick: { commands.asked != nil || commands.highlighted(for: reply) != nil },
+            pick: { _ = takeCommand(reply) },
+            close: { commands.close(over: reply) },
+            complete: row == nil ? nil : { reply = commands.highlighted(for: reply)?.completion ?? reply })
+    }
+
+    private func openCommands() {
+        reply = "/"
+        replyFocused = true
+        terminalInputFocused = false
+    }
+
+    /// Return and Send while the box may hold a command: confirms the open question, takes the
+    /// highlighted row, or runs the text. False when `text` is an ordinary message.
+    private func takeCommand(_ text: String) -> Bool {
+        guard offersCommands else { return false }
+        let commands = chatModel.commands
+        if let asked = commands.asked {
+            runCommand(asked)
+            return true
+        }
+        // Whether it is a command is not known yet.
+        if commands.drawer(for: text) == .loading { return true }
+        guard let choice = commands.highlighted(for: text)?.choice ?? commands.submission(of: text)
+        else { return false }
+        chooseCommand(choice)
+        return true
+    }
+
+    private func chooseCommand(_ choice: AgentCommandMenu.Choice) {
+        switch choice {
+        case .insert(let text): reply = text
+        case .run(let command): runOrAsk(command)
+        }
+    }
+
+    private func runOrAsk(_ command: String) {
+        let working = agent?.agentStatus == "working" || chatModel.working != nil
+        if working, chatModel.commands.interrupts(command) {
+            chatModel.commands.ask(command)
+        } else {
+            runCommand(command)
+        }
+    }
+
+    private func runCommand(_ command: String) {
+        let model = chatModel
+        let working = agent?.agentStatus == "working" || model.working != nil
+        // A spoken command leaves a typed message in the box.
+        if AgentCommandMenu.opens(for: reply) { reply = "" }
+        model.commands.close(over: reply)
+        setActionNote(nil)
+        Task {
+            guard let refusal = await model.commands.run(command, client: client, target: paneID,
+                                                         rows: model.rowIDs, working: working) else { return }
+            if refusal.restoresText, reply.isEmpty { reply = command }
+            setActionNote(refusal.note)
+        }
     }
 
     /// A Chat send staged its bubble: the light impact and the Send press (none under

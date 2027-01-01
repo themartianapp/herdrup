@@ -57,6 +57,8 @@ final class ChatModelOwner: ObservableObject {
 /// and back keeps what was loaded.
 @MainActor @Observable
 final class ChatModel {
+    /// omp's "/" commands and their answers (#1321).
+    let commands = ChatCommandsModel()
     private(set) var turns: [TranscriptTurn] = []
     private(set) var working: TranscriptWorking?
     private(set) var compacting: TranscriptCompacting?
@@ -208,6 +210,7 @@ final class ChatModel {
     /// The chat's lines, flattened from `turns` and `outgoing` once per change of either
     /// (not per draw), with each row's position by id.
     fileprivate private(set) var rows: [ChatRow] = []
+    var rowIDs: [String] { rows.map(\.id) }
     fileprivate private(set) var rowIndex: [String: Int] = [:]
     /// The final agent reply item ID in each turn, used to place the inline Listen affordance.
     fileprivate private(set) var finalReplyIDs: Set<String> = []
@@ -2344,8 +2347,12 @@ struct ChatView: View {
             }
             return slice
         }()
+        let commandCards = model.commands.cards.isEmpty ? [:] : model.commands.cards(below: model.rowIDs)
         return VStack(alignment: .leading, spacing: 10) {
             topSentinel(proxy)
+            if start == 0, let cards = commandCards[""] {
+                ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal)
+            }
             ForEach(drawnRows) { row in
                 chatRow(row, hits: hitsByRow[row.id] ?? [], actions: actions)
                     .equatable()
@@ -2363,6 +2370,9 @@ struct ChatView: View {
                     #endif
                     .id(row.id)
                     .transition(rowTransition(row))
+                if let cards = commandCards[row.id] {
+                    ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal)
+                }
             }
             sessionFooter
         }

@@ -1990,7 +1990,7 @@ struct ChatMockTransport: HerdrTransport {
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
             let transcriptClaude = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1" ? #","transcript_claude":true"# : ""
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)\#(ChatMockCommands.capability)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -2040,6 +2040,10 @@ struct ChatMockTransport: HerdrTransport {
         case "gram.get_file_chunk" where ChatMockAttachments.handles(params["id"] as? String):
             if ChatMockAttachments.connectionIsDown { throw TransportError.closedBeforeResponse }
             return ChatMockAttachments.getFileChunk(id: id, params: params)
+        case "agent.commands.list" where ChatMockCommands.enabled:
+            return ChatMockCommands.shared.list(id: id)
+        case "agent.commands.run" where ChatMockCommands.enabled:
+            return ChatMockCommands.shared.run(id: id, params: params)
         case "agent.answer":
             return ChatMockConversation.owner.answer(id: id, params: params)
         case "agent.answer_form":
@@ -2102,7 +2106,8 @@ struct ChatMockTransport: HerdrTransport {
         }
         // `HERDR_MOCK_TOPICS_SWITCH_BUSY` / `_IDLE`: herdr-app's status for the switch's wait-or-now
         // choice (idle once a held switch was applied).
-        let status = TopicsMock.owner.switchAgentStatus ?? (ChatMockConversation.owner.isAnswered ? working : "blocked")
+        let status = ChatMockCommands.agentStatus ?? TopicsMock.owner.switchAgentStatus
+            ?? (ChatMockConversation.owner.isAnswered ? working : "blocked")
         return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"\#(status)","cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)}"#
     }
 }
