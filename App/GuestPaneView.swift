@@ -360,6 +360,7 @@ struct GuestPaneView: View {
         .equatable()
         .environment(\.openChatFile, guestOpenChatFile)
         .environment(\.chatFileSourceProvider, guestChatFileSource)
+        .environment(\.chatFileWorkingDirectory, matchedAgent?.workingDirectory)
         .modifier(FileRefusalAlert(tools: tools))
         .onAppear {
             topicsModel.connect(inboxChat: chatModel)

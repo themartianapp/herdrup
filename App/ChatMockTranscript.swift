@@ -253,6 +253,10 @@ final class ChatMockConversation: @unchecked Sendable {
     /// the capability to exercise the fallback sheet.
     static var gitmootMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_GITMOOT"] }
     static var chatBoard: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_BOARD"] == "1" }
+    /// `HERDR_MOCK_CHAT_INLINE_PAGES=1`: serves a finished reply with two invented interactive
+    /// HTML pages (`site/shop.html` and `site/planner.html`) backed by `fs.stat_file` / `fs.read_range`.
+    static var inlinePages: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_INLINE_PAGES"] == "1" }
+    static var inlinePagesCapability: String { inlinePages ? #","fs_read_range":true"# : "" }
     /// `HERDR_MOCK_JOB_TIMELINE=1`: serves an invented conversation with an ended job timeline,
     /// a 14-report folded timeline, and a live 4-report running timeline.
     static var jobTimeline: Bool { UITestConfig.environment["HERDR_MOCK_JOB_TIMELINE"] == "1" }
@@ -1039,6 +1043,9 @@ final class ChatMockConversation: @unchecked Sendable {
         if Self.guestMessages {
             return Self.guestMessagesOwnerTurns()
         }
+        if Self.inlinePages {
+            return [first, Self.inlinePagesTurn(at: Self.today(16, 10))]
+        }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
@@ -1477,6 +1484,25 @@ final class ChatMockConversation: @unchecked Sendable {
                 """,
             ]),
             Self.entry("oc1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
+        ]
+    }
+
+    private static func inlinePagesTurn(at ts: UInt64) -> [[String: Any]] {
+        [
+            Self.entry("ip1u", ts, [
+                "kind": "user", "author": "owner",
+                "text": "Put together the shop preview and order planner pages.",
+            ]),
+            Self.entry("ip1r", ts + 15_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                Both pages are ready to try:
+
+                - [Order planner](site/planner.html)
+                - [Shop preview](site/shop.html)
+                """,
+            ]),
+            Self.entry("ip1e", ts + 16_000, ["kind": "turn_end", "status": "done"]),
         ]
     }
 
@@ -1990,7 +2016,7 @@ struct ChatMockTransport: HerdrTransport {
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
             let transcriptClaude = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1" ? #","transcript_claude":true"# : ""
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(ChatMockConversation.inlinePagesCapability)\#(hibernation)\#(transcriptClaude)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -2032,6 +2058,10 @@ struct ChatMockTransport: HerdrTransport {
             return ChatMockConversation.owner.transcript(id: id, params: params)
         case "agent.transcript.image":
             return ChatMockReplyImages.handle(id: id, params: params)
+        case "fs.stat_file" where ChatMockConversation.inlinePages:
+            return ChatMockInlinePages.statFile(id: id, params: params)
+        case "fs.read_range" where ChatMockConversation.inlinePages:
+            return ChatMockInlinePages.readRange(id: id, params: params)
         case "gitmoot.message.show":
             return ChatMockGitmootMessages.handle(id: id, params: params)
         case "gram.get_file" where ChatMockAttachments.handles(params["id"] as? String):
@@ -2104,6 +2134,80 @@ struct ChatMockTransport: HerdrTransport {
         // choice (idle once a held switch was applied).
         let status = TopicsMock.owner.switchAgentStatus ?? (ChatMockConversation.owner.isAnswered ? working : "blocked")
         return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"\#(status)","cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)}"#
+    }
+}
+
+/// Mock `fs.stat_file` / `fs.read_range` responder for invented interactive pages in
+/// `HERDR_MOCK_CHAT_INLINE_PAGES=1` UI tests.
+enum ChatMockInlinePages {
+    private static let pages: [String: (name: String, html: String)] = [
+        "site/shop.html": (
+            name: "shop.html",
+            html: """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Shop preview</title></head>
+            <body style="font-family:-apple-system,sans-serif;padding:20px;margin:0;background:#13162A;color:#F5F5FA;">
+            <h2 style="margin-top:0;">Shop preview</h2>
+            <p id="count">Not added yet</p>
+            <button id="add" style="font:inherit;padding:12px 20px;border-radius:999px;border:0;background:#7B61FF;color:#FFF;">Add gift box</button>
+            <script>let n = 0; document.getElementById("add").onclick = () => {
+              document.getElementById("count").textContent = "Added " + (++n);
+            };</script>
+            </body></html>
+            """
+        ),
+        "site/planner.html": (
+            name: "planner.html",
+            html: """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Order planner</title></head>
+            <body style="font-family:-apple-system,sans-serif;padding:20px;margin:0;background:#13162A;color:#F5F5FA;">
+            <h2 style="margin-top:0;">Order planner</h2>
+            <p id="status">0 tasks checked</p>
+            <button id="check" style="font:inherit;padding:12px 20px;border-radius:999px;border:0;background:#7B61FF;color:#FFF;">Check task</button>
+            <script>let n = 0; document.getElementById("check").onclick = () => {
+              document.getElementById("status").textContent = (++n) + " tasks checked";
+            };</script>
+            </body></html>
+            """
+        ),
+    ]
+
+    static func statFile(id: String, params: [String: Any]) -> String {
+        let path = params["path"] as? String ?? ""
+        guard let page = pages[path] else {
+            return ChatMockConversation.error(id: id, code: "not_found", message: "page not found")
+        }
+        let data = Data(page.html.utf8)
+        return ChatMockConversation.encode(id: id, result: [
+            "type": "file_stat",
+            "path": path,
+            "name": page.name,
+            "mime": "text/html",
+            "size": data.count,
+            "modified_unix_ms": 1_767_260_000_000,
+            "version": "mock-v1-\(page.name)",
+        ])
+    }
+
+    static func readRange(id: String, params: [String: Any]) -> String {
+        let path = params["path"] as? String ?? ""
+        guard let page = pages[path] else {
+            return ChatMockConversation.error(id: id, code: "not_found", message: "page not found")
+        }
+        let data = Data(page.html.utf8)
+        let offset = min(Int((params["offset"] as? NSNumber)?.int64Value ?? 0), data.count)
+        let length = max(0, Int((params["length"] as? NSNumber)?.int64Value ?? data.count))
+        let end = min(data.count, offset + length)
+        let slice = data.subdata(in: offset..<end)
+        return ChatMockConversation.encode(id: id, result: [
+            "type": "file_range",
+            "offset": offset,
+            "bytes_base64": slice.base64EncodedString(),
+            "eof": end >= data.count,
+            "size": data.count,
+            "version": "mock-v1-\(page.name)",
+        ])
     }
 }
 

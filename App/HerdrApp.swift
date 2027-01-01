@@ -8289,6 +8289,7 @@ struct TerminalPaneContent: View {
                         .environment(\.chatComposerCover, composerCover)
                         .environment(\.openChatFile, openChatFileItem)
                         .environment(\.chatFileSourceProvider, chatFileSourceProvider)
+                        .environment(\.chatFileWorkingDirectory, agent?.workingDirectory)
                         .modifier(FileRefusalAlert(tools: tools))
                         .padding(.leading, topicsColumnInset)
                         .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
