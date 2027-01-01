@@ -214,6 +214,11 @@ struct GuestPersonPage: View {
             if let error = model.linksError {
                 warning("Couldn't load who uses AI apps: \(error)")
             }
+            ForEach(model.failures.filter { failure in
+                !person.chats.contains { $0.stale && $0.machine == failure.machine }
+            }) { failure in
+                warning(failure.text)
+            }
             if !person.chats.isEmpty { chatSection(person) }
             if !person.apps.isEmpty { appSection(person) }
             if !person.unopened.isEmpty { linkSection(person) }
@@ -451,7 +456,8 @@ struct GuestPersonPage: View {
 
     private func appRow(_ app: SharedLink) -> some View {
         var lines = [app.detail]
-        lines.append(app.lastUsedMs > 0
+        lines.append(app.recorded ? "Sign in to the HerdrUp account you shared it with to see if it is used."
+                     : app.lastUsedMs > 0
                      ? GuestPresence(lastSeenMs: UInt64(app.lastUsedMs)).text : "not used yet")
         if !app.known { lines.append("May be your own app: it only has the name \(name).") }
         return HStack(alignment: .center, spacing: DesignTokens.Space.stackLarge) {

@@ -156,7 +156,7 @@ final class GuestAccessModel: ObservableObject {
 
     private func regroup() {
         sharers = Sharer.group(chats: people, invites: invites, links: links,
-                               nowMs: UInt64(Date().timeIntervalSince1970 * 1000))
+                               nowMs: UInt64(Date().timeIntervalSince1970 * 1000), complete: failures.isEmpty)
         revision &+= 1
     }
 

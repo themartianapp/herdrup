@@ -158,6 +158,8 @@ public struct ShareRecord: Codable, Equatable, Sendable {
     public internal(set) var grants: [Grant]
     /// Set when the share was given up but could not be taken back completely.
     public internal(set) var abandoned: Bool?
+    /// Given up, and its grants are gone: only the gateway still has to be told.
+    var isSpent: Bool { abandoned == true && grants.isEmpty }
 
     enum CodingKeys: String, CodingKey {
         case id, account, name, agents, grants, abandoned
@@ -198,10 +200,14 @@ public struct SharedLink: Identifiable, Equatable, Sendable {
     public let createdMs: Int64
     public let expiresMs: Int64?
     public let lastUsedMs: Int64
+    /// Its account is not signed in here, so only this device's record says it exists and
+    /// nobody knows whether it was opened. It can still be ended on its machines.
+    public let recorded: Bool
 
     public init(id: String, name: String, open: Bool, known: Bool, clientName: String = "", agents: [String] = [],
                 machines: [McpConnectionMachine] = [], guestInviteID: String? = nil, createdMs: Int64 = 0,
-                expiresMs: Int64? = nil, lastUsedMs: Int64 = 0) {
+                expiresMs: Int64? = nil, lastUsedMs: Int64 = 0, recorded: Bool = false) {
+        self.recorded = recorded
         self.id = id
         self.name = name
         self.open = open
@@ -442,15 +448,23 @@ public actor ShareLinks {
 
     // MARK: - List
 
-    /// The AI app part of every share of this account: links nobody opened yet and live
-    /// connections. Also starts taking away what links that are over left on the machines.
+    /// The AI app part of every share: links nobody opened yet, live connections, and what
+    /// this device shared under another account or before signing out (`recorded`). Also
+    /// starts taking away what links that are over left on the machines.
     public func list() async throws -> [SharedLink] {
-        guard try await session.isSignedIn() else { return [] }
-        let account = try await session.requireAccountID()
-        // Invites before connections: a link opened in between shows up as a connection,
-        // never as missing from both.
-        guard let invites = try await coordinator.gateway.listInvites(session: session) else { return [] }
-        let connections = try await coordinator.gateway.listConnections(session: session)
+        guard let account = try await account() else { return await recordedLinks(besides: nil) }
+        let invites: [McpInvite]?
+        let connections: [McpConnection]
+        do {
+            // Invites before connections: a link opened in between shows up as a connection,
+            // never as missing from both.
+            invites = try await coordinator.gateway.listInvites(session: session)
+            connections = invites == nil ? [] : try await coordinator.gateway.listConnections(session: session)
+        } catch McpGatewayError.signedOut { // ended elsewhere
+            return await recordedLinks(besides: nil)
+        }
+        let elsewhere = await recordedLinks(besides: account)
+        guard let invites else { return elsewhere }
         let records = try store.loadShareRecords().filter { $0.account == account }
         let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         await coordinator.rememberShareMachines(Dictionary(
@@ -463,6 +477,7 @@ public actor ShareLinks {
             listed.insert(connection.cid)
             if !connection.isEnded {
                 let record = byID[connection.cid]
+                if record?.isSpent == true { continue } // gives nothing any more
                 links.append(SharedLink(
                     id: connection.cid, name: record?.name ?? connection.label, // renamed under AI apps
                     open: false, known: record != nil, clientName: connection.clientName,
@@ -474,6 +489,7 @@ public actor ShareLinks {
         }
         for invite in invites where listed.insert(invite.inviteID).inserted {
             let record = byID[invite.inviteID]
+            if record?.isSpent == true { continue }
             links.append(SharedLink(
                 id: invite.inviteID, name: record?.name ?? invite.label, open: true, known: record != nil,
                 agents: record?.agents ?? [], machines: invite.machines, guestInviteID: record?.guestInviteID,
@@ -493,7 +509,29 @@ public actor ShareLinks {
                 cleaning = nil
             }
         }
-        return links
+        return links + elsewhere
+    }
+
+    /// The account signed in now.
+    private func account() async throws -> String? {
+        guard try await session.isSignedIn() else { return nil }
+        do { return try await session.requireAccountID() } catch AccountError.signedOut { return nil }
+    }
+
+    /// The shares made on this device under another account than `account`. The gateway does
+    /// not list them here, but their grants still give access.
+    private func recordedLinks(besides account: String?) async -> [SharedLink] {
+        let records = ((try? store.loadShareRecords()) ?? []).filter { $0.account != account && $0.abandoned != true }
+        guard !records.isEmpty else { return [] }
+        let labels = Dictionary(await machines().map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        return records.map { record in
+            SharedLink(id: record.id, name: record.name, open: false, known: true, agents: record.agents,
+                       machines: record.grants.map {
+                           McpConnectionMachine(hostID: $0.hostID, machineLabel: labels[$0.machineID] ?? "",
+                                                grantID: $0.grantID, agentCount: record.agents.count)
+                       },
+                       guestInviteID: record.guestInviteID, createdMs: record.createdMs, recorded: true)
+        }
     }
 
     /// The agents an AI app can use now, by name: the owner can change them under AI apps.
@@ -511,14 +549,31 @@ public actor ShareLinks {
     /// Ends the AI app part of one share, opened or not: the link is withdrawn first so that
     /// nobody opens it meanwhile, then its grants are revoked and the connection made from it
     /// is removed. It stays listed when a machine cannot be reached, so it can be tried again.
+    /// Without the share's account its grants alone are revoked: nobody can use an agent with
+    /// what is left, and the gateway is told when that account is signed in again.
     public func stop(id: String, machines listed: [McpConnectionMachine]) async throws {
-        try await coordinator.gateway.deleteInvite(id: id, session: session)
-        let grants = try store.loadShareRecords().first { $0.id == id }?.grants ?? []
+        let record = try store.loadShareRecords().first { $0.id == id }
+        var withAccount = true
+        if let record { withAccount = try await account() == record.account }
+        if withAccount {
+            do {
+                try await coordinator.gateway.deleteInvite(id: id, session: session)
+            } catch McpGatewayError.signedOut where record != nil {
+                withAccount = false
+            }
+        }
+        let grants = record?.grants ?? []
         let failed = await revoke(grants) { grant in
             listed.first { $0.grantID == grant.grantID }?.machineLabel ?? ""
         }
         guard failed.isEmpty else {
             throw McpGatewayError.message("Couldn't revoke access on \(failed.joined(separator: "; "))")
+        }
+        if !withAccount, var record {
+            record.grants = []
+            record.abandoned = true
+            try put(record)
+            return
         }
         try await coordinator.revokeConnection(
             cid: id, connectionMachines: listed.filter { machine in !grants.contains { $0.grantID == machine.grantID } },
@@ -581,12 +636,15 @@ public struct UnopenedLink: Identifiable, Sendable {
     public let app: SharedLink?
     /// The other half was opened already.
     public let halfUsed: Bool
+    /// The other half is a chat link on a machine that didn't answer.
+    public var chatUnchecked = false
 
     public var id: String { invite?.id ?? "app|\(app?.id ?? "")" }
     public var expiresMs: UInt64? { invite?.invite.expiresMs ?? app?.expiresMs.map { UInt64(clamping: $0) } }
     public var createdMs: UInt64 { invite?.invite.createdMs ?? UInt64(clamping: app?.createdMs ?? 0) }
     public var state: String {
         guard halfUsed else { return "Link not opened yet" }
+        if chatUnchecked { return "Link not opened in an AI app yet. Its chat part couldn't be checked" }
         return invite == nil ? "Link not opened in an AI app yet" : "Link not opened in the browser yet"
     }
 }
@@ -620,9 +678,10 @@ public struct Sharer: Identifiable, Sendable {
     }
 
     /// Groups chats, chat links and AI apps by person, last used first. An AI app this device
-    /// did not share is listed only with a person who has something else.
+    /// did not share is listed only with a person who has something else. `complete`: every
+    /// machine answered, so a chat link that isn't listed was opened.
     public static func group(chats: [SharedChat], invites: [SharedInvite], links: [SharedLink],
-                             nowMs: UInt64) -> [Sharer] {
+                             nowMs: UInt64, complete: Bool = true) -> [Sharer] {
         var order: [String] = []
         var byName: [String: Sharer] = [:]
         func add(_ name: String, _ change: (inout Sharer) -> Void) {
@@ -643,7 +702,8 @@ public struct Sharer: Identifiable, Sendable {
         }
         for link in waiting {
             add(link.name) {
-                $0.unopened.append(UnopenedLink(invite: nil, app: link, halfUsed: link.guestInviteID != nil))
+                $0.unopened.append(UnopenedLink(invite: nil, app: link, halfUsed: link.guestInviteID != nil,
+                                                chatUnchecked: link.guestInviteID != nil && !complete))
             }
         }
         for link in links where !link.open && link.known { add(link.name) { $0.apps.append(link) } }

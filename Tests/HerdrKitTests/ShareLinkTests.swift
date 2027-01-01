@@ -30,6 +30,7 @@ final class ShareLinkTests: XCTestCase {
                                        relayURL: "https://guest.herdrup.app")
         let store = InMemoryShareRecordStore()
         let links: ShareLinks
+        private let gateway: McpGatewayClient
         private let clock = LockedDate()
         private let lock = NSLock()
         private var _steps: [String] = []
@@ -53,6 +54,7 @@ final class ShareLinkTests: XCTestCase {
 
         init(signedIn: Bool = true, behind: [String: FakeMcpTransport] = [:]) {
             let (session, gateway, authority) = makeGatewaySession()
+            self.gateway = gateway
             let account = signedIn ? session : makeStubSession(store: InMemoryAccountTokenStore(refreshToken: nil))
             machine.behind = behind
             let tr = machine
@@ -67,6 +69,18 @@ final class ShareLinkTests: XCTestCase {
                 if req.path.hasPrefix("/v1/auth/") { return authority.handle(req) ?? .error(404, "not_found") }
                 return self?.answer(req) ?? .error(404, "not_found")
             }
+        }
+
+        /// The same device and machine after signing out.
+        func signedOutLinks() -> ShareLinks {
+            let tr = machine, clock = clock
+            return ShareLinks(
+                coordinator: McpConnectCoordinator(gateway: gateway, machineTimeout: 2),
+                session: makeStubSession(store: InMemoryAccountTokenStore(refreshToken: nil)), store: store,
+                machines: { [McpConnectMachine(id: "m1", label: "Work Mac") {
+                    McpMachineLink(client: HerdrClient(transport: tr), close: {})
+                }] },
+                now: { clock.value })
         }
 
         private func answer(_ req: AccountServiceStub.Request) -> AccountServiceStub.Reply {
@@ -314,6 +328,60 @@ final class ShareLinkTests: XCTestCase {
         XCTAssertEqual(opened.map(\.name), ["Nike"])
         XCTAssertEqual(opened.first?.appName, "AI app (Claude)")
         XCTAssertEqual(opened.first?.detail, "llm-opt on Work Mac")
+    }
+
+    /// A share outlives the sign-in it was made with: signed out, or under another account, it
+    /// is still listed and still ended on its machine, and the gateway is told later.
+    func testSharesOfAnAccountNotSignedInAreListedAndEnded() async throws {
+        for signedOut in [true, false] {
+            let world = World()
+            _ = try await world.create()
+            let made = try XCTUnwrap(try world.store.loadShareRecords().first)
+            var links = world.links
+            if signedOut {
+                links = world.signedOutLinks()
+            } else {
+                try world.store.saveShareRecords([ShareRecord(
+                    id: made.id, account: "another", name: made.name, agents: made.agents,
+                    guestInviteID: made.guestInviteID, createdMs: made.createdMs, grants: made.grants, abandoned: nil)])
+            }
+            let listed = try await links.list()
+            XCTAssertEqual(listed.map(\.name), ["Nike"])
+            XCTAssertEqual(listed.first?.recorded, true)
+            XCTAssertEqual(listed.first?.detail, "llm-opt on Work Mac")
+
+            world.machine.offline = true
+            do {
+                try await links.stop(id: made.id, machines: listed[0].machines)
+                XCTFail("a grant that still works must not read as stopped")
+            } catch {}
+            let kept = try await links.list()
+            XCTAssertEqual(kept.count, 1, "what is still shared stays listed")
+            world.machine.offline = false
+            try await links.stop(id: made.id, machines: listed[0].machines)
+            XCTAssertEqual(world.machine.activeGrantCount, 0)
+            XCTAssertFalse(world.steps.contains { $0.hasPrefix("DELETE") }, "\(world.steps)")
+            let after = try await links.list()
+            XCTAssertEqual(after, [])
+
+            guard signedOut else { continue }
+            // Its account is back: the link is withdrawn, and never listed meanwhile.
+            world.setInvites([["invite_id": "inv-ai-1", "label": "Nike", "machines": [], "created_ms": 1, "expires_ms": 2]])
+            let back = try await world.links.list()
+            XCTAssertEqual(back, [])
+            await world.links.cleaning?.value
+            XCTAssertTrue(world.steps.contains("DELETE invite, 0 grants"), "\(world.steps)")
+            try assertNothingLeft(world)
+        }
+    }
+
+    func testALinkWhoseMachineDidNotAnswerSaysItsChatPartWasNotChecked() {
+        let link = Self.link("l1", "Ada", open: true, chat: "i1", expires: 100)
+        func state(_ complete: Bool) -> String? {
+            Sharer.group(chats: [], invites: [], links: [link], nowMs: 10, complete: complete).first?.unopened.first?.state
+        }
+        XCTAssertEqual(state(true), "Link not opened in an AI app yet")
+        XCTAssertEqual(state(false), "Link not opened in an AI app yet. Its chat part couldn't be checked")
     }
 
     func testListIsEmptyWithoutAnAccountOrOnAnOlderGateway() async throws {

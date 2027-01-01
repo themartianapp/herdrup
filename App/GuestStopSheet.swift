@@ -35,6 +35,9 @@ struct GuestStopSheet: View {
                 if let error = model.linksError {
                     line("Couldn't check AI apps: \(error). Any that aren't listed here keep their access.")
                 }
+                ForEach(model.failures) { failure in
+                    line("Couldn't check \(failure.text). Anything shared there that isn't listed here stays shared.")
+                }
                 ForEach(failures, id: \.self) { failure in
                     FieldErrorLine(failure)
                         .padding(.horizontal, DesignTokens.Space.screenInset)

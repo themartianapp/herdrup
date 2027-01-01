@@ -660,7 +660,9 @@ final class ChatViewTests: XCTestCase {
         let senders = app.descendants(matching: .any).matching(identifier: "chat-guest-sender")
         XCTAssertTrue(senders.matching(NSPredicate(format: "label BEGINSWITH 'Noor, via AI app, '"))
             .firstMatch.exists(within: 8), app.debugDescription)
-        XCTAssertEqual(senders.count, 2, "the reader's own message has no name over it")
+        // Right after the page opens, the tree lists each name twice though one is on screen.
+        XCTAssertTrue(poll(6, every: 0.3) { senders.count == 2 },
+                      "the reader's own message has no name over it: \(senders.count)\n\(app.debugDescription)")
         XCTAssertEqual(senders.matching(NSPredicate(format: "label CONTAINS 'via'")).count, 1,
                        "the owner has a name and a time only")
         attach(app, "guest-messages-as-a-guest")
