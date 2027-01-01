@@ -10,10 +10,10 @@ final class ChatCommandsTests: XCTestCase {
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
-    private func launch(commands: String? = "1") -> XCUIApplication {
+    private func launch(commands: String? = "1", arguments: [String] = []) -> XCUIApplication {
         var environment = ["HERDR_STEADY_CARET": "1", "HERDR_MOCK_STILL": "1"]
         environment["HERDR_MOCK_COMMANDS"] = commands
-        let app = XCUIApplication.launched(mock: "chatview", environment: environment)
+        let app = XCUIApplication.launched(mock: "chatview", environment: environment, arguments: arguments)
         let row = app.staticTexts["herdr-app"].firstMatch
         XCTAssertTrue(row.exists(within: 12), "the home should list herdr-app")
         row.tap()
@@ -89,6 +89,22 @@ final class ChatCommandsTests: XCTestCase {
         app.buttons["terminal-send-button"].tap()
         XCTAssertTrue(app.staticTexts["Renamed to Bakery website"].firstMatch.exists(within: 8), "omp's answer")
         shot(app, "commands-answer")
+    }
+
+    /// At the app's largest text size the list still stands between the top bar and the box, and
+    /// its rows stay inside it.
+    func testTheListFitsAtTheLargestTextSize() {
+        let app = launch(arguments: ["-chat.fontSize", "24", "-ui.fontScale", "1.4"])
+        openList(app)
+        let list = any(app, "chat-commands").frame
+        XCTAssertLessThanOrEqual(list.maxY, any(app, "composer-card").frame.minY, "above the box")
+        XCTAssertGreaterThanOrEqual(list.minY, app.frame.minY, "not past the top")
+        let model = row(app, "model").frame
+        XCTAssertTrue(list.insetBy(dx: -1, dy: -1).contains(model), "\(model) in \(list)")
+        shot(app, "commands-list-largest-text")
+        row(app, "model").tap()
+        XCTAssertTrue(row(app, "anthropic/claude-opus-5-6").exists(within: 5), "the models")
+        shot(app, "commands-models-largest-text")
     }
 
     func testAWindowCommandOffersTheTerminalAndATapOutsideCloses() {

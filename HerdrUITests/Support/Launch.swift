@@ -26,8 +26,10 @@ extension XCUIApplication {
     /// without reuse, so reusing an app changes how long it lives, never which fixture it shows.
     /// On iPad, a window an earlier test or job left behind is returned to full screen
     /// first (FullScreen.swift): one frame read when it is already full screen.
-    static func launched(mock: String, environment: [String: String] = [:]) -> XCUIApplication {
+    static func launched(mock: String, environment: [String: String] = [:],
+                         arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication.forUITest()
+        app.launchArguments += arguments
         app.launchEnvironment.merge(environment) { _, new in new }
         app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = mock
         app.launch()
