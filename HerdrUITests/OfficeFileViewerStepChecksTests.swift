@@ -76,5 +76,6 @@ final class OfficeFileViewerStepChecksTests: XCTestCase {
         XCTAssertTrue(app.shareSheetIsShown(within: 12), "Share must present the system Share / Open-in sheet")
         attach(app, "step2-1551-share-sheet-\(device)")
         XCTAssertTrue(app.closeShareSheet(), "the Share sheet must close")
+        XCTAssertTrue(shareButton.waitForHittable(timeout: 5), "closing the Share sheet must uncover the viewer")
     }
 }

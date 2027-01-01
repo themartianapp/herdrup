@@ -80,6 +80,7 @@ final class LiveBrowserStepChecksTests: XCTestCase {
         XCTAssertTrue(app.shareSheetIsShown(within: 12), "Share button must present the system Share sheet")
         attach(app, "step4-1554-browser-share-\(device)")
         XCTAssertTrue(app.closeShareSheet(), "the Share sheet must close")
+        XCTAssertTrue(shareButton.waitForHittable(timeout: 5), "closing the Share sheet must uncover the browser panel")
 
         // Simulate connection cut (/drop) and verify honest stopped screen + recovery via Try again.
         submitAddress("localhost:5173/drop", in: addressField)
