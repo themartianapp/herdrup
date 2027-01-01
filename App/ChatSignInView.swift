@@ -193,7 +193,7 @@ final class ChatSignInModel {
         guard let callback = running.callback else { return show(url) }
         isOpening = true
         listener?.stop()
-        let listener = SignInLoopbackListener(callback: callback) { [weak self] address in
+        let listener = SignInLoopbackListener(callback: callback, page: url) { [weak self] address in
             Task { @MainActor in self?.returned(address, to: running.id) }
         }
         self.listener = listener

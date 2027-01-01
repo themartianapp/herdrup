@@ -21,9 +21,9 @@ final class SignInLoopbackListener: @unchecked Sendable {
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var finished = false
 
-    init(callback: AgentSignIn.Callback, onReturn: @escaping @Sendable (String) -> Void) {
+    init(callback: AgentSignIn.Callback, page: URL, onReturn: @escaping @Sendable (String) -> Void) {
         port = callback.port
-        rules = AgentSignInReturn(callback)
+        rules = AgentSignInReturn(callback, page: page)
         self.onReturn = onReturn
     }
 

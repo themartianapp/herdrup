@@ -545,8 +545,20 @@ public struct AgentSignInReturn: Sendable {
     public static let maxHeadBytes = 16 * 1024
 
     private let callback: AgentSignIn.Callback
+    /// What the opened page was given to hand back. Any page can ask for this address; only the
+    /// sign-in's own knows it.
+    private let state: String?
 
-    public init(_ callback: AgentSignIn.Callback) { self.callback = callback }
+    /// `page`: the address that was opened.
+    public init(_ callback: AgentSignIn.Callback, page: URL) {
+        self.callback = callback
+        state = Self.state(in: page.absoluteString)
+    }
+
+    private static func state(in address: String) -> String? {
+        let value = URLComponents(string: address)?.queryItems?.first { $0.name == "state" }?.value
+        return value?.isEmpty == false ? value : nil
+    }
 
     /// `head`: everything before the empty line, without it.
     public func answer(to head: String) -> Answer {
@@ -564,7 +576,9 @@ public struct AgentSignInReturn: Sendable {
         guard target[0] == callback.path else { return .refuse(status: 404) }
         guard request[0] == "GET" else { return .refuse(status: 405) }
         guard target.count == 2, !target[1].isEmpty else { return .refuse(status: 400) }
-        return .accept(address: "http://localhost:\(callback.port)\(request[1])")
+        let address = "http://localhost:\(callback.port)\(request[1])"
+        if let state, Self.state(in: address) != state { return .refuse(status: 404) }
+        return .accept(address: address)
     }
 
     /// The whole HTTP answer, page included.

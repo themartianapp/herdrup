@@ -245,7 +245,8 @@ final class AgentSignInTests: XCTestCase {
     // MARK: The way back from the page
 
     func testOnlyTheSignInPagesReturnIsTaken() throws {
-        let back = AgentSignInReturn(try XCTUnwrap(AgentSignIn.Callback(port: 54545, path: "/callback")))
+        let back = AgentSignInReturn(try XCTUnwrap(AgentSignIn.Callback(port: 54545, path: "/callback")),
+                                     page: try XCTUnwrap(URL(string: "https://signin.example/go?client=1")))
         func answer(_ line: String, host: String = "localhost:54545") -> AgentSignInReturn.Answer {
             back.answer(to: "\(line)\r\nHost: \(host)\r\nAccept: */*")
         }
@@ -260,6 +261,21 @@ final class AgentSignInTests: XCTestCase {
         XCTAssertEqual(answer("GET /callback?code=a HTTP/1.1", host: "evil.example"), .refuse(status: 400))
         XCTAssertEqual(back.answer(to: "GET /callback?code=a HTTP/1.1"), .refuse(status: 400))
         XCTAssertEqual(back.answer(to: ""), .refuse(status: 400))
+    }
+
+    func testAReturnWithoutTheOpenedPagesStateIsNotTaken() throws {
+        let back = AgentSignInReturn(try XCTUnwrap(AgentSignIn.Callback(port: 54545, path: "/callback")),
+                                     page: try XCTUnwrap(URL(string: "https://signin.example/go?state=a%2Db&client=1")))
+        func answer(_ query: String) -> AgentSignInReturn.Answer {
+            back.answer(to: "GET /callback?\(query) HTTP/1.1\r\nHost: localhost:54545")
+        }
+        for query in ["code=x", "code=x&state=", "code=x&state=other", "code=x&mystate=a-b"] {
+            XCTAssertEqual(answer(query), .refuse(status: 404), query)
+        }
+        XCTAssertEqual(answer("code=x&state=a-b"),
+                       .accept(address: "http://localhost:54545/callback?code=x&state=a-b"))
+        XCTAssertEqual(answer("error=access_denied&state=a-b"),
+                       .accept(address: "http://localhost:54545/callback?error=access_denied&state=a-b"))
     }
 
     // MARK: Messages that wait
