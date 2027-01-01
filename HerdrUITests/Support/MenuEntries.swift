@@ -24,17 +24,22 @@ extension XCUIApplication {
         menu.waitForSettledFrame()
         for _ in 0..<maxDrags where !entry.isHittableOnScreen {
             // The list's frame runs on below the menu's visible part (874 pt against 520 on an
-            // iPhone 18 Pro), so the drag stays in its upper half.
+            // iPhone 18 Pro, 1376 against 515 on a 13-inch iPad Pro), and a finger that lands
+            // below that part closes the menu. So the drag starts on the lowest entry a finger
+            // can reach. It ends near the list's top, which is less than the visible part away,
+            // so no entry is skipped.
+            guard menu.exists,
+                  let lowest = menu.buttons.allElementsBoundByIndex.last(where: \.isHittableOnScreen)
+            else { return false }
             let window = frame
-            let list = menu.frame.intersection(window)
-            guard !list.isEmpty else { return false }
+            let start = lowest.frame
             let origin = coordinate(withNormalizedOffset: .zero)
-            func point(_ part: CGFloat) -> XCUICoordinate {
-                origin.withOffset(CGVector(dx: list.midX - window.minX,
-                                           dy: list.minY + list.height * part - window.minY))
+            func point(_ y: CGFloat) -> XCUICoordinate {
+                origin.withOffset(CGVector(dx: start.midX - window.minX, dy: y - window.minY))
             }
-            point(0.45).press(forDuration: 0.05, thenDragTo: point(0.1),
-                              withVelocity: .default, thenHoldForDuration: 0.2)
+            // Just below the entry's top edge: the menu can cut off the rest of it.
+            point(start.minY + 4).press(forDuration: 0.05, thenDragTo: point(menu.frame.minY + 40),
+                                        withVelocity: .default, thenHoldForDuration: 0.2)
         }
         return entry.isHittableOnScreen
     }
