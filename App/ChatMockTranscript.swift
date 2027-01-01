@@ -457,6 +457,8 @@ final class ChatMockConversation: @unchecked Sendable {
         } else if Self.compactingSeconds != nil {
             // Compaction mock keeps `working` null so UI tests verify `chat-compacting`
             // renders even while the agent reports idle.
+        } else if audience == .owner, ChatMockSignIn.enabled {
+            // Nothing runs and nothing is asked before the first message.
         } else if lock.withLock({ settled }) {
             result["working"] = ["intent": audience == .owner ? "Merging #305" : "Posting to the bench sheet",
                                  "tool": "bash",
@@ -811,7 +813,9 @@ final class ChatMockConversation: @unchecked Sendable {
     /// Older filler turns first (so there is history to page in), then the mockup's turns,
     /// then what was appended since, in order. Also the indexes of the sent prompts' turns.
     private func buildTurns() -> (turns: [[[String: Any]]], sent: Set<Int>) {
-        var turns: [[[String: Any]]] = (0..<Self.fillerCount).map { index in
+        // `HERDR_MOCK_SIGNIN`: a chat that starts with the sign-in holds only what was sent.
+        let startsEmpty = audience == .owner && ChatMockSignIn.enabled
+        var turns: [[[String: Any]]] = (0..<(startsEmpty ? 0 : Self.fillerCount)).map { index in
             let n = index + 1
             let at = Self.fillerAt(n)
             return [
@@ -824,7 +828,7 @@ final class ChatMockConversation: @unchecked Sendable {
             ]
         }
         if audience == .owner, Self.longRun { turns += Self.longRunPieces() }
-        turns += audience == .owner ? ownerTurns() : guestTurns()
+        if !startsEmpty { turns += audience == .owner ? ownerTurns() : guestTurns() }
         // `HERDR_MOCK_TOPICS_SUGGEST`: the agent's topic suggestions close its newest turn, in
         // their newest state (an `after` page re-sends that turn).
         if var last = turns.last, let lastMs = last.last?["ts_ms"] as? UInt64 {
@@ -1990,7 +1994,7 @@ struct ChatMockTransport: HerdrTransport {
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
             let transcriptClaude = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1" ? #","transcript_claude":true"# : ""
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)\#(ChatMockCommands.capability)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)\#(ChatMockCommands.capability)\#(ChatMockSignIn.capability)}}}"#
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -2044,6 +2048,9 @@ struct ChatMockTransport: HerdrTransport {
             return ChatMockCommands.shared.list(id: id)
         case "agent.commands.run" where ChatMockCommands.enabled:
             return ChatMockCommands.shared.run(id: id, params: params)
+        case "agent.signin.options", "agent.signin.start", "agent.signin.submit", "agent.signin.status",
+             "agent.signin.cancel":
+            return ChatMockSignIn.shared.handle(method, id: id, params: params)
         case "agent.answer":
             return ChatMockConversation.owner.answer(id: id, params: params)
         case "agent.answer_form":
@@ -2051,6 +2058,9 @@ struct ChatMockTransport: HerdrTransport {
         case "agent.dismiss_ask":
             return ChatMockConversation.owner.dismissAsk(id: id, params: params)
         case "agent.prompt":
+            if ChatMockSignIn.shared.refusesPrompts {
+                return ChatMockConversation.error(id: id, code: "agent_blocked", message: "omp is not signed in")
+            }
             if Self.sleepingState.isHibernated { Self.sleepingState.wake() }
             return ChatMockConversation.owner.prompt(id: id, params: params)
         case "pane.wake":
@@ -2107,8 +2117,8 @@ struct ChatMockTransport: HerdrTransport {
         // `HERDR_MOCK_TOPICS_SWITCH_BUSY` / `_IDLE`: herdr-app's status for the switch's wait-or-now
         // choice (idle once a held switch was applied).
         let status = ChatMockCommands.agentStatus ?? TopicsMock.owner.switchAgentStatus
-            ?? (ChatMockConversation.owner.isAnswered ? working : "blocked")
-        return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"\#(status)","cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)}"#
+            ?? (ChatMockConversation.owner.isAnswered || ChatMockSignIn.enabled ? working : "blocked")
+        return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"\#(status)","cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)\#(ChatMockSignIn.shared.setupJSON)}"#
     }
 }
 
