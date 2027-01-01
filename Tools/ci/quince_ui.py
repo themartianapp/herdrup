@@ -9,6 +9,10 @@ a merge train every test of the full shards. A newer push cancels the older run.
 runs on the build server: go.sh, which reads head.tar and order.tsv and writes out/summary.tsv.
 It exits zero for a complete run (even with failing tests), nonzero for an incomplete one.
 
+--compare-since UTC enables private comparisons for new heads. When the push selector says
+"everything", wait for a full Mac UI shard to actually start, then run the train roster without
+posting a GitHub status. Never launch Mac jobs. Ordinary class lists and trains still post as usual.
+
 `quince/ui` is not required to merge. A run that did not happen is never shown as passed.
 """
 import argparse
@@ -22,6 +26,7 @@ import zipfile
 from pathlib import Path
 
 from changed_tests import IPHONE_SHARDS
+from quince_compare import Comparisons, utc
 from train import PREFIX
 
 REPO = "themartianapp/herdrup"
@@ -32,7 +37,7 @@ OPEN_PULLS = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
-      nodes { headRefOid headRefName baseRefName isCrossRepository }
+      nodes { number isDraft headRefOid headRefName baseRefName isCrossRepository }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -92,12 +97,16 @@ def full_run(shards, tests):
 
 
 def picked_run(raw, head, tests):
-    """[(test, device)] for the classes CI picked for `head`; [] when no class is picked."""
+    """Picked rows, [] for no UI impact, or None when only the full run can answer."""
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get("head_sha") != head:
         raise ValueError("the picked tests are not for this head")
-    if data.get("result") in ("none", "everything"):
+    if data.get("result") == "none":
         return []
+    if data.get("result") == "everything":
+        if data.get("classes") != []:
+            raise ValueError("unexpected classes in full selection")
+        return None
     classes = data.get("classes")
     if data.get("result") != "list" or not isinstance(classes, list) or not classes:
         raise ValueError("the picked tests are not a list")
@@ -189,8 +198,10 @@ def picked_file(artifact):
 
 
 class Runner:
-    def __init__(self, state, job, live):
+    def __init__(self, state, job, live, compare_since=None):
         self.dir, self.job, self.live = state, job, live
+        self.compare = Comparisons(state, compare_since, REPO, FULL, run) if live and compare_since else None
+        self.pulls = {}
         self.file = state / "state.json"
         self.heads = json.loads(self.file.read_text()) if self.file.exists() else {}
 
@@ -202,18 +213,24 @@ class Runner:
 
     def post(self, head, state, text):
         print(f"{head[:8]} {state}: {text}", flush=True)
-        if self.live:
+        if self.live and not self.heads.get(head, {}).get("shadow"):
             run("gh", "api", f"repos/{REPO}/statuses/{head}", "-f", f"state={state}", "-f", f"context={CONTEXT}",
                 "-f", f"description={text}")
 
+    @staticmethod
+    def tests_for(head):
+        names = run("git", "ls-tree", "-r", "--full-tree", "--name-only", head, "HerdrUITests/", text=True).splitlines()
+        return all_tests(run("git", "show", f"{head}:{n}", text=True) for n in names if n.endswith(".swift"))
+
+    def manifest(self, head):
+        shards = json.loads(run("git", "show", f"{head}:.macserve.json"))["ui_test"]["shards"]
+        return full_run(shards, self.tests_for(head))
+
     def rows_for(self, head, train, artifact):
         run("git", "fetch", "-q", "origin", head)
-        names = run("git", "ls-tree", "-r", "--name-only", head, "HerdrUITests/", text=True).splitlines()
-        tests = all_tests(run("git", "show", f"{head}:{n}", text=True) for n in names if n.endswith(".swift"))
         if train:
-            shards = json.loads(run("git", "show", f"{head}:.macserve.json"))["ui_test"]["shards"]
-            return full_run(shards, tests)
-        return picked_run(picked_file(artifact), head, tests)
+            return self.manifest(head)
+        return picked_run(picked_file(artifact), head, self.tests_for(head))
 
     def submit(self, head, rows):
         work = Path(tempfile.mkdtemp(prefix=head[:12] + "-", dir=self.dir))
@@ -270,18 +287,31 @@ class Runner:
             raise RuntimeError(f"unexpected owner for {receipt}")
         return job
 
-    def start(self, head, train, artifact):
+    def start(self, head, train, artifact, *, shadow=False):
         try:
-            rows = self.rows_for(head, train, artifact)
+            rows = self.rows_for(head, train or shadow, artifact)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             # A failed fetch must not block other heads or be remembered as a completed run.
             print(f"{head[:8]} selection unavailable ({e.cmd[0]}): {e}; retry next pass", flush=True)
             return
         except (ValueError, KeyError, zipfile.BadZipFile) as e:
+            self.heads[head] = {"train": train, "job": None, "shadow": shadow}
             self.post(head, "error", f"not run: {e}"[:140])
-            self.heads[head] = {"train": train, "job": None}
             return
+        if rows is None:
+            self.heads[head] = {"train": False, "job": None, "waiting": bool(self.compare), "rows": []}
+            return
+        if shadow:
+            # Fetching the sources can take long enough for a push or a train to supersede us.
+            current = [p for p in open_pulls() if not p["isCrossRepository"] and p["headRefOid"] == head]
+            if any(is_train(p) for p in current) or not any(
+                    p["number"] == self.pulls[head]["number"] and eligible(p) for p in current):
+                return
         self.heads[head] = item = {"train": train, "job": None, "rows": rows}
+        if self.compare and head in self.pulls:
+            item["pr"] = self.pulls[head]["number"]
+        if shadow:
+            item["shadow"] = True
         if not rows:
             print(f"{head[:8]} nothing to run", flush=True)
         elif self.live:
@@ -295,7 +325,11 @@ class Runner:
         summary = Path(item["work"]) / "out" / "summary.tsv"
         if job["state"] == "exited" and job.get("exit") == 0 and summary.is_file():
             rows = [tuple(r) for r in item["rows"]]
-            self.post(head, *verdict(rows, summary.read_text(errors="replace")))
+            text = summary.read_text(errors="replace")
+            result = verdict(rows, text)
+            if self.live and self.compare and "pr" in item and result[0] != "error":
+                self.compare.record(head, item, text)
+            self.post(head, *result)
         else:
             self.post(head, "error", f"incomplete run, {job['state']}, exit {job.get('exit')}")
         item["job"] = None
@@ -311,11 +345,15 @@ class Runner:
     def pass_once(self):
         # Statuses belong to commits, not PRs. A train sharing a head takes precedence.
         active = {}
+        self.pulls = {}
         for pr in open_pulls():
             if not pr["isCrossRepository"]:
                 head = pr["headRefOid"]
-                train = pr["baseRefName"] == "main" and pr["headRefName"].startswith(PREFIX)
+                train = is_train(pr)
                 active[head] = active.get(head, False) or train
+                if self.compare and pr["baseRefName"] == "main" and (
+                        head not in self.pulls or train or (not active[head] and self.pulls[head]["isDraft"])):
+                    self.pulls[head] = pr
         for head, item in list(self.heads.items()):
             job = None
             if "submitting" in item:
@@ -337,7 +375,11 @@ class Runner:
                 # The fleet-wide list omits old or unreadable records. Lookup errors
                 # for our one outstanding id must leave the archive intact.
                 job = json.loads(run("fleet-job", "status", "--json", item["job"]))
-            superseded = head not in active or (active[head] and not item["train"])
+            superseded = head not in active or (active[head] and not item["train"] and not item.get("shadow"))
+            if item.get("shadow") and self.compare and head not in self.pulls and job:
+                # A private run does not delay a merge. Let it finish for that exact merged
+                # head, but cancel a pushed-away or abandoned head just like an ordinary run.
+                superseded = self.compare.disposition({"head": head, "pr": item["pr"]}) != "merged"
             state = job["state"] if job else None
             if job and state not in ("exited", "lost"):
                 # Only a running worker can be cancelled. A starting worker or a
@@ -347,6 +389,8 @@ class Runner:
                 self.cancel(item["job"])
                 state = "exited"
             if superseded:
+                if self.live and self.compare and item.get("shadow"):
+                    self.compare.retire(head)
                 if job and self.live:
                     self.post(head, "error", "cancelled: superseded or closed")
                 del self.heads[head]
@@ -371,7 +415,25 @@ class Runner:
             self.start(head, active[head], None if active[head] else artifacts[head])
             self.save()
             if self.heads.get(head, {}).get("job"):
-                break
+                return
+
+        # Never take the only slot ahead of a train or an ordinary selected job.
+        if self.compare:
+            for head, pr in self.pulls.items():
+                if not self.heads.get(head, {}).get("waiting") or not eligible(pr):
+                    continue
+                if self.compare.ready(head):
+                    self.start(head, False, None, shadow=True)
+                    self.save()
+                    return
+
+
+def is_train(pr):
+    return pr["baseRefName"] == "main" and pr["headRefName"].startswith(PREFIX)
+
+
+def eligible(pr):
+    return pr["baseRefName"] == "main" and not pr["isDraft"] and not is_train(pr)
 
 
 if __name__ == "__main__":
@@ -379,5 +441,9 @@ if __name__ == "__main__":
     p.add_argument("--state", type=Path, required=True)
     p.add_argument("--job", type=Path, required=True)
     p.add_argument("--live", action="store_true")
+    p.add_argument("--compare-since", type=utc, help="first eligible Mac start, UTC YYYY-MM-DDTHH:MM:SSZ")
     a = p.parse_args()
-    Runner(a.state, a.job, a.live).pass_once()
+    runner = Runner(a.state, a.job, a.live, a.compare_since)
+    runner.pass_once()
+    if runner.compare:
+        runner.compare.collect(runner.manifest)
