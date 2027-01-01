@@ -1174,6 +1174,7 @@ struct InteractivePageView: View {
             RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
                 .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("interactive-page-unresponsive-banner")
     }
 
@@ -1441,6 +1442,7 @@ struct InteractivePageInlineCard: View {
             RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
                 .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("interactive-page-unresponsive-banner")
     }
 

@@ -1213,9 +1213,8 @@ final class ChatMockConversation: @unchecked Sendable {
         let body = """
         Here are the December sales by week:
 
-        :::chart line
-        title: Weekly sales
-        unit: EUR
+        :::chart Weekly sales
+        type: line; unit: EUR
         | Week | Sales |
         | --- | --- |
         | W1 | 2400 |

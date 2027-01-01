@@ -49,31 +49,32 @@ final class OfficeFileViewerStepChecksTests: XCTestCase {
         XCTAssertTrue(saveButton.exists(within: 5))
         saveButton.tap()
 
-        let cancelExport = app.buttons["Cancel"].firstMatch
-        let moveOrSave = app.buttons.matching(
-            NSPredicate(format: "label IN %@", ["Save", "Move", "Done"])
-        ).firstMatch
-        let exporterAppeared = poll(8, every: 0.2) { cancelExport.exists || moveOrSave.exists }
-        XCTAssertTrue(exporterAppeared, "Save must present the system document exporter sheet")
+        // The exporter's own button: the gallery's button is labelled "Save" too.
+        let exporterSave = app.buttons["DOCPicker.actionButton"].firstMatch
+        XCTAssertTrue(
+            exporterSave.waitForHittable(timeout: 12),
+            "Save must present the system document exporter sheet"
+        )
         attach(app, "step2-1551-save-sheet-\(device)")
-        if cancelExport.exists {
-            cancelExport.tap()
-            _ = cancelExport.gone(within: 5)
+
+        // iPhone opens the exporter inside a folder; Cancel is one level up, behind Browse.
+        let cancelExport = app.buttons["Cancel"].firstMatch
+        if !cancelExport.waitForHittable(timeout: 2) {
+            let browse = app.buttons["BackButton"].firstMatch
+            XCTAssertTrue(browse.waitForHittable(timeout: 5), "the exporter must offer Cancel or a way back to it")
+            browse.tap()
         }
+        XCTAssertTrue(cancelExport.waitForHittable(timeout: 6), "the exporter must offer Cancel")
+        cancelExport.tap()
+        XCTAssertTrue(cancelExport.gone(within: 6), "Cancel must close the exporter")
 
         // 2. Share brings up the system UIActivityViewController (Share / Open in).
         let shareButton = app.buttons["chat-file-gallery-share"].firstMatch
-        XCTAssertTrue(shareButton.exists(within: 5))
+        XCTAssertTrue(shareButton.waitForHittable(timeout: 5))
         shareButton.tap()
 
-        let activityList = app.otherElements["ActivityListView"].firstMatch
-        let copyAction = app.buttons["Copy"].firstMatch
-        let closeShare = app.buttons["Close"].firstMatch
-        let shareAppeared = poll(8, every: 0.2) { activityList.exists || copyAction.exists || closeShare.exists }
-        XCTAssertTrue(shareAppeared, "Share must present the system Share / Open-in sheet")
+        XCTAssertTrue(app.shareSheetIsShown(within: 12), "Share must present the system Share / Open-in sheet")
         attach(app, "step2-1551-share-sheet-\(device)")
-        if closeShare.exists {
-            closeShare.tap()
-        }
+        XCTAssertTrue(app.closeShareSheet(), "the Share sheet must close")
     }
 }

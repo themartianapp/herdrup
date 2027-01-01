@@ -9,6 +9,17 @@ import XCTest
 final class LiveBrowserStepChecksTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
+    /// Replaces the whole address and submits it. The tap lands at the right end of the field, so
+    /// the caret is behind the old address: in the middle, deleting leaves the rest of it.
+    private func submitAddress(_ address: String, in field: XCUIElement) {
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        let old = field.value as? String ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        field.typeText(address)
+        XCTAssertEqual(field.value as? String, address, "the address line must hold only the new address")
+        field.typeText("\n")
+    }
+
     func testLiveBrowserNavigationBackAddressShareSafariAndRecovery() {
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
         let app = XCUIApplication.launched(
@@ -59,39 +70,19 @@ final class LiveBrowserStepChecksTests: XCTestCase {
         // Edit the address line to /about and submit.
         let addressField = app.textFields["live-browser-address-field"].firstMatch
         XCTAssertTrue(addressField.exists(within: 5))
-        addressField.tap()
-        addressField.typeText("\u{8}")
-        // Select-all + replace using keyboard shortcut or clear button if present.
-        addressField.press(forDuration: 1.0)
-        if app.menuItems["Select All"].exists(within: 2) {
-            app.menuItems["Select All"].tap()
-        }
-        addressField.typeText("localhost:5173/about\n")
+        submitAddress("localhost:5173/about", in: addressField)
         XCTAssertTrue(webView.staticTexts["About Lume & Clay"].exists(within: 10), "address line submission must load /about")
 
         // Share button brings up the system Share sheet.
         let shareButton = app.buttons["side-panel-share"].firstMatch
         XCTAssertTrue(shareButton.exists(within: 5), "Share button must be visible for active browser page")
         shareButton.tap()
-        let activityList = app.otherElements["ActivityListView"].firstMatch
-        let closeShare = app.buttons["Close"].firstMatch
-        XCTAssertTrue(
-            poll(8, every: 0.2) { activityList.exists || closeShare.exists },
-            "Share button must present the system Share sheet"
-        )
+        XCTAssertTrue(app.shareSheetIsShown(within: 12), "Share button must present the system Share sheet")
         attach(app, "step4-1554-browser-share-\(device)")
-        if closeShare.exists {
-            closeShare.tap()
-            _ = closeShare.gone(within: 4)
-        }
+        XCTAssertTrue(app.closeShareSheet(), "the Share sheet must close")
 
         // Simulate connection cut (/drop) and verify honest stopped screen + recovery via Try again.
-        addressField.tap()
-        addressField.press(forDuration: 1.0)
-        if app.menuItems["Select All"].exists(within: 2) {
-            app.menuItems["Select All"].tap()
-        }
-        addressField.typeText("localhost:5173/drop\n")
+        submitAddress("localhost:5173/drop", in: addressField)
 
         let stopped = app.descendants(matching: .any)["live-browser-site-stopped"].firstMatch
         XCTAssertTrue(stopped.exists(within: 10), "connection cut must show the stopped-site recovery view")

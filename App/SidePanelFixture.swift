@@ -126,8 +126,23 @@ enum SidePanelFixture: Equatable {
     func pageAssetLoader(for file: ChatFile) -> InteractivePageAssetLoader? {
         guard case .attack = self, file.id == "fixture-attack-page" else { return nil }
         guard let dir = Self.stagedAttackDirectory() else { return nil }
-        return .localDirectory(dir)
+        // Only the folder name is swapped: a path outside the page's folder stays as it is, and
+        // the local loader refuses it.
+        let local = InteractivePageAssetLoader.localDirectory(dir)
+        let machineRoot = Self.attackMachineRoot + "/"
+        let localRoot = dir.standardizedFileURL.path + "/"
+        return InteractivePageAssetLoader { resolvedPath, maxBytes in
+            let localPath = resolvedPath.hasPrefix(machineRoot)
+                ? localRoot + resolvedPath.dropFirst(machineRoot.count)
+                : resolvedPath
+            return try await local.readAsset(localPath, maxBytes)
+        }
     }
+
+    /// The staged pages' folder as the agent's machine would name it. Their real folder is in the
+    /// simulator's temporary directory, and on the Mac runners that is under `/Library`, which the
+    /// page policy refuses as a system folder.
+    private static let attackMachineRoot = "/srv/herdr-ui-attack/page"
 
     private static var cachedAttackDir: URL?
 
@@ -304,7 +319,7 @@ enum SidePanelFixture: Equatable {
             let attackFile = ChatFile(
                 id: "fixture-attack-page",
                 title: entryName,
-                path: entryName,
+                path: "\(Self.attackMachineRoot)/\(entryName)",
                 kind: .page,
                 mime: "text/html",
                 size: 1_024,

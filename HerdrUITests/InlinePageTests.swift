@@ -80,7 +80,12 @@ final class InlinePageTests: XCTestCase {
             poll(8, every: 0.2) { firstButton.label == "Show here" && secondButton.label == "Hide" },
             "starting the second page should switch the first back to Show here"
         )
-        XCTAssertEqual(app.webViews.count, 1, "at most one inline page should run per chat")
+        // Counted by the page's own container: XCUITest lists one WKWebView as two nested web views.
+        XCTAssertEqual(
+            app.otherElements.matching(identifier: "interactive-page-inline-card").count,
+            1,
+            "at most one inline page should run per chat"
+        )
         XCTAssertTrue(
             webView.staticTexts["0 tasks checked"].exists(within: 30),
             "second inline page should render inside the reply"
@@ -101,6 +106,10 @@ final class InlinePageTests: XCTestCase {
         XCTAssertTrue(
             webView.gone(within: 8),
             "tapping Hide should remove the inline web view"
+        )
+        XCTAssertFalse(
+            app.otherElements["interactive-page-inline-card"].exists,
+            "tapping Hide should remove the inline page container"
         )
         attach(app, "inline-page-after-hide")
     }

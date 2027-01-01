@@ -104,7 +104,8 @@ final class SidePanelStepChecksTests: XCTestCase {
         XCTAssertTrue(panel.exists(within: 10), "side panel sheet must open on iPhone")
         panel.waitForSettledFrame()
 
-        let halfHeight = panel.frame.height
+        let halfFrame = panel.frame
+        let halfHeight = halfFrame.height
         let screenHeight = app.frame.height
         XCTAssertLessThan(
             halfHeight,
@@ -127,17 +128,27 @@ final class SidePanelStepChecksTests: XCTestCase {
         )
         attach(app, "step2-1550-iphone-sheet-full")
 
-        // Drag back down toward the middle to return to half height.
+        // Drag back down and let go at rest just above the half-height position. Released below
+        // it, or still moving down, the system closes the sheet instead.
+        let fullTop = panel.frame.minY
         let expandedTop = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03))
-        let midScreen = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-        expandedTop.press(forDuration: 0.1, thenDragTo: midScreen)
+        let nearHalf = expandedTop.withOffset(CGVector(dx: 0, dy: halfFrame.minY - fullTop - 30))
+        expandedTop.press(
+            forDuration: 0.1,
+            thenDragTo: nearHalf,
+            withVelocity: .slow,
+            thenHoldForDuration: 0.5
+        )
+        XCTAssertTrue(panel.exists(within: 3), "dragging down to the middle must not close the sheet")
         panel.waitForSettledFrame()
 
-        XCTAssertLessThan(
+        XCTAssertEqual(
             panel.frame.height,
-            fullHeight - 100,
-            "dragging the sheet down must return to half height"
+            halfHeight,
+            accuracy: 24,
+            "dragging the sheet down must return to half height (full: \(fullHeight))"
         )
+        attach(app, "step2-1550-iphone-sheet-half-again")
     }
 
     /// Side panel start page and report fit cleanly at the largest text size on iPhone and iPad.
@@ -151,10 +162,15 @@ final class SidePanelStepChecksTests: XCTestCase {
         let startApp = launchPanel(fixture: "start", arguments: largeArgs)
         let startPage = startApp.descendants(matching: .any)["side-panel-start-page"].firstMatch
         XCTAssertTrue(startPage.exists(within: 10), "start page must render at largest text size")
-        let heading = startApp.descendants(matching: .any)["side-panel-start-heading"].firstMatch
-        XCTAssertTrue(heading.exists(within: 5))
-        XCTAssertLessThanOrEqual(heading.frame.maxX, startPage.frame.maxX + 2.0)
         startPage.waitForSettledFrame()
+        // With no tabs open the heading is in the panel's top bar, beside the close button.
+        let heading = startApp.staticTexts["chat-tools-title"].firstMatch
+        let close = startApp.buttons["chat-tools-close"].firstMatch
+        XCTAssertTrue(heading.exists(within: 5))
+        XCTAssertTrue(close.exists(within: 5))
+        XCTAssertGreaterThanOrEqual(heading.frame.minX, startPage.frame.minX - 2.0)
+        XCTAssertLessThanOrEqual(heading.frame.maxX, close.frame.minX + 2.0, "heading must not run into Close")
+        XCTAssertLessThanOrEqual(close.frame.maxX, startPage.frame.maxX + 2.0)
         attach(startApp, "step2-1550-start-largest-\(device)")
 
         startApp.terminate()
@@ -179,7 +195,7 @@ final class SidePanelStepChecksTests: XCTestCase {
 
         // Cmd+Shift+] switches to the next tab (Website interactive page).
         app.typeKey("]", modifierFlags: [.command, .shift])
-        let page = app.descendants(matching: .any)["interactive-page-viewer"].firstMatch
+        let page = app.descendants(matching: .any)["interactive-page-webview"].firstMatch
         XCTAssertTrue(page.exists(within: 6), "Cmd+Shift+] must switch to the next tab")
 
         // Cmd+Shift+[ switches back to the previous tab (Shop report PDF).
