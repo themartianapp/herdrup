@@ -31,11 +31,11 @@ final class ChatMockCommands: @unchecked Sendable {
     ]
 
     private static let models: [[String: Any]] = [
-        ["id": "claude-opus-5-6", "name": "Claude Opus 5.6", "provider": "anthropic",
+        ["id": "anthropic/claude-opus-5-6", "name": "Claude Opus 5.6", "provider": "anthropic",
          "provider_name": "Anthropic", "thinking": ["off", "low", "medium", "high", "xhigh"]],
-        ["id": "claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "provider": "anthropic",
+        ["id": "anthropic/claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "provider": "anthropic",
          "provider_name": "Anthropic", "thinking": ["off", "low", "medium", "high"]],
-        ["id": "gpt-6", "name": "GPT-6", "provider": "openai",
+        ["id": "openai/gpt-6", "name": "GPT-6", "provider": "openai",
          "provider_name": "OpenAI", "thinking": ["low", "medium", "high"]],
     ]
 

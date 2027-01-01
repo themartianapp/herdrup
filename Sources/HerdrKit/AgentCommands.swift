@@ -59,6 +59,7 @@ public struct AgentCommand: Decodable, Equatable, Sendable {
 
 /// A model omp can use, in the server's order.
 public struct AgentCommandModel: Decodable, Equatable, Sendable {
+    /// With its provider ("anthropic/claude-opus-5-6"), as `/model` and `current.model` name it.
     public let id: String
     public let name: String
     public let provider: String
@@ -70,9 +71,6 @@ public struct AgentCommandModel: Decodable, Equatable, Sendable {
         case id, name, provider, thinking
         case providerName = "provider_name"
     }
-
-    /// How `/model` and `current.model` name it.
-    public var reference: String { provider + "/" + id }
 }
 
 /// The model and thinking level omp uses now; either may be unknown.
@@ -115,13 +113,13 @@ public struct AgentCommandList: Decodable, Equatable, Sendable {
         commands.first { $0.name == name }
     }
 
-    public func model(_ reference: String?) -> AgentCommandModel? {
-        models.first { $0.reference == reference }
+    public func model(_ id: String?) -> AgentCommandModel? {
+        models.first { $0.id == id }
     }
 
     /// The model's name, or its id when the list does not hold it.
-    public func modelName(_ reference: String?) -> String? {
-        model(reference)?.name ?? reference?.split(separator: "/").last.map(String.init)
+    public func modelName(_ id: String?) -> String? {
+        model(id)?.name ?? id?.split(separator: "/").last.map(String.init)
     }
 
     public static func levelName(_ level: String) -> String {
@@ -296,12 +294,12 @@ public struct AgentCommandMenu: Equatable, Sendable {
         let named = list.models.filter { $0.name.lowercased().hasPrefix(query) }
         let holding = list.models.filter { model in
             !model.name.lowercased().hasPrefix(query)
-                && [model.name, model.reference, model.providerName].contains { $0.lowercased().contains(query) }
+                && [model.name, model.id, model.providerName].contains { $0.lowercased().contains(query) }
         }
         return (named + holding).map { model in
-            let typed = "/" + command.name + " " + model.reference
-            return Row(id: model.reference, title: model.name, detail: model.providerName,
-                       isCurrent: model.reference == list.current.model,
+            let typed = "/" + command.name + " " + model.id
+            return Row(id: model.id, title: model.name, detail: model.providerName,
+                       isCurrent: model.id == list.current.model,
                        completion: typed, choice: .run(typed))
         }
     }

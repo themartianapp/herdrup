@@ -190,16 +190,19 @@ struct ChatCommandsDrawer: View {
 
     var body: some View {
         let drawer = offered ? model.drawer(for: text) : nil
-        ZStack(alignment: .topLeading) {
+        ZStack(alignment: .bottom) {
             if let drawer {
                 card(drawer)
                     .padding(.horizontal, 12)
                     .frame(height: max(0, maxHeight), alignment: .bottom)
                     // 8 pt above the box, whose own 4 pt top padding is part of the gap.
-                    .alignmentGuide(.top) { $0[.bottom] + 4 }
+                    .padding(.bottom, 4)
                     .transition(AppMotion.popoverTransition(reduceMotion: reduceMotion))
             }
         }
+        // No height of its own: the card stands on the top edge of the bar it overlays.
+        .frame(maxWidth: .infinity)
+        .frame(height: 0, alignment: .bottom)
         .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: drawer != nil)
         .onChange(of: text) { _, _ in model.textChanged() }
         .onChange(of: offered && AgentCommandMenu.opens(for: text), initial: true) { _, opens in

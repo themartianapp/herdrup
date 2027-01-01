@@ -15,9 +15,9 @@ final class AgentCommandsTests: XCTestCase {
       {"name":"effort","description":"Effort","kind":"thinking"},
       {"name":"model","description":"Model","kind":"models"}],
      "models":[
-      {"id":"claude-opus-5-6","name":"Opus 5.6","provider":"anthropic","provider_name":"Claude","thinking":["low","high","xhigh"]},
-      {"id":"claude-sonnet-5-5","name":"Sonnet 5.5","provider":"anthropic","provider_name":"Claude","thinking":["low"]},
-      {"id":"gpt-6.2-sol","name":"GPT-6.2 Sol","provider":"openai","provider_name":"ChatGPT","thinking":[]}],
+      {"id":"anthropic/claude-opus-5-6","name":"Opus 5.6","provider":"anthropic","provider_name":"Claude","thinking":["low","high","xhigh"]},
+      {"id":"anthropic/claude-sonnet-5-5","name":"Sonnet 5.5","provider":"anthropic","provider_name":"Claude","thinking":["low"]},
+      {"id":"openai/gpt-6.2-sol","name":"GPT-6.2 Sol","provider":"openai","provider_name":"ChatGPT","thinking":[]}],
      "current":{"model":"anthropic/claude-opus-5-6","thinking":"high"},"signed_in":true}
     """#
 

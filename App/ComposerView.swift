@@ -464,7 +464,7 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         AdaptiveComposerLayout(expanded: expanded, recordingReplacesField: replacesField) {
             if let onCommands {
                 Button(action: onCommands) {
-                    ComposerActionIcon(image: Image(systemName: "line.diagonal"))
+                    ComposerActionIcon(image: Image("ComposerSlash"))
                 }
                 .buttonStyle(ComposerIconButtonStyle())
                 .accessibilityLabel("Commands")

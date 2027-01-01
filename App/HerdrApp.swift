@@ -7191,6 +7191,21 @@ struct ComposerTextField: UIViewRepresentable {
             return commands
         }
 
+        /// Esc for an open list again: the system can hand it to the view as a press without
+        /// asking for `listCloseCommand`. When the command does match, no press arrives.
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if let listKeys, presses.contains(where: Self.isPlainEscape) {
+                listKeys.close()
+            } else {
+                super.pressesBegan(presses, with: event)
+            }
+        }
+
+        private static func isPlainEscape(_ press: UIPress) -> Bool {
+            guard let key = press.key, key.keyCode == .keyboardEscape else { return false }
+            return key.modifierFlags.isDisjoint(with: [.command, .alternate, .control, .shift])
+        }
+
         @objc private func commandReturn() { onCommandReturn?() }
         @objc private func voiceShortcut() { VoiceKeyboardShortcutStore.shared.toggleCapture() }
         @objc private func listUp() { listKeys?.up?() }
