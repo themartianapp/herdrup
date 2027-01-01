@@ -496,7 +496,8 @@ where Item.ID == String {
                 // jump again until the row has really landed at the top: checking before
                 // the first jump read the row's placement from BEFORE the insert, which
                 // could end the restore without moving the feed. A page that lands while
-                // the feed still glides or bounces from the reader's flick has its jumps
+                // the reader still drags the feed, or while it glides or bounces from their
+                // flick, has its jumps
                 // carried away by that motion, so the restore waits that motion out before
                 // jumping (up to 3 s of it in all): a jump made while it moves is not a try,
                 // and the row has landed only once the feed is still.
@@ -652,8 +653,8 @@ final class FeedVisibility {
     func rearmIfIdle() {
         if !sentinelOnScreen, pagingIdle { pageArmed = true }
     }
-    /// The feed glides or bounces on its own after the reader's flick, or scrolls with an
-    /// animation (iOS 18+; always false before): a jump made meanwhile is carried away.
+    /// The reader's finger moves the feed, or it glides, bounces or scrolls with an animation
+    /// (iOS 18+; always false before): a jump made meanwhile is carried away.
     var scrollMoving = false
     /// The initial scroll to the bottom has been asked for on this appearance.
     var initialScrollIssued = false
@@ -853,7 +854,7 @@ private extension View {
     @ViewBuilder func reportsScrollMotion(to visibility: FeedVisibility) -> some View {
         if #available(iOS 18.0, *) {
             onScrollPhaseChange { _, phase in
-                visibility.scrollMoving = phase == .decelerating || phase == .animating
+                visibility.scrollMoving = phase != .idle
             }
         } else {
             self

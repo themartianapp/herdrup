@@ -2549,6 +2549,7 @@ struct TerminalHomeView: View {
         let folder: AgentFolder
         /// Who a guest would see in it now.
         let agents: [AgentInfo]
+        let asleep: Int
         var id: String { folder.id }
     }
     private enum FolderNaming: Equatable {
@@ -4415,7 +4416,7 @@ struct TerminalHomeView: View {
             }
             .coversChat(groups.error != nil)
             .sheet(item: $shareFolderCandidate) { target in
-                GuestShareSheet(client: client, folder: target.folder, agents: target.agents)
+                GuestShareSheet(client: client, folder: target.folder, agents: target.agents, asleep: target.asleep)
                     .presentationDetents([.fraction(0.8), .large])
                     .presentationDragIndicator(.visible)
                     .presentationBackground(Palette.ground)
@@ -5735,7 +5736,8 @@ struct TerminalHomeView: View {
                 if guestFolderShareSupported {
                     StableMenuItem("Share folder…", systemImage: "person.badge.plus") {
                         shareFolderCandidate = ShareFolderTarget(
-                            folder: folder, agents: folder.guestVisibleAgents(in: summary.members))
+                            folder: folder, agents: folder.guestVisibleAgents(in: summary.members),
+                            asleep: folder.asleepCount(in: summary.members))
                     }
                 }
                 StableMenuItem("Rename", systemImage: "pencil") {

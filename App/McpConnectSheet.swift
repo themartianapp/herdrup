@@ -540,19 +540,12 @@ struct McpConnectSheet: View {
                 .padding(.horizontal, DesignTokens.Space.stackLarge)
                 .padding(.vertical, DesignTokens.Space.stackMedium)
 
-                if machine.agents.isEmpty {
+                ForEach(machine.agents) { agent in
                     Divider().overlay(Palette.hairlineQuiet)
-                    Text(machine.unavailableNote ?? "No active agents on this machine.")
-                        .font(Typography.app(13))
-                        .foregroundStyle(Palette.textFaint)
-                        .frame(maxWidth: .infinity)
-                        .padding(DesignTokens.Space.stackLarge)
-                } else {
-                    ForEach(machine.agents) { agent in
-                        Divider().overlay(Palette.hairlineQuiet)
-                        agentRow(machineID: machine.machineID, agent: agent)
-                    }
+                    agentRow(machineID: machine.machineID, agent: agent)
                 }
+                McpMachineNote(unavailable: machine.unavailableNote, hasAgents: !machine.agents.isEmpty,
+                               asleep: machine.asleepNote)
             }
         }
     }
@@ -632,5 +625,25 @@ struct McpConnectSheet: View {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
                     .stroke(Palette.hairline, lineWidth: 1)
             )
+    }
+}
+
+/// The line that ends a machine's card: why it cannot share, how many of its agents sleep, or
+/// that it runs none.
+struct McpMachineNote: View {
+    let unavailable: String?
+    let hasAgents: Bool
+    let asleep: String?
+
+    var body: some View {
+        if let text = unavailable ?? asleep ?? (hasAgents ? nil : "No active agents on this machine.") {
+            Divider().overlay(Palette.hairlineQuiet)
+            Text(text)
+                .font(Typography.app(13))
+                .foregroundStyle(Palette.textFaint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, DesignTokens.Space.stackLarge)
+                .padding(.vertical, DesignTokens.Space.stackMedium)
+        }
     }
 }

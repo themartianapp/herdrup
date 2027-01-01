@@ -87,8 +87,8 @@ export function proofMismatch(authorization: { client_id: string; redirect_uri: 
   return null;
 }
 
-/** Approved machines as a connection lists them. */
-export const connectionMachines = (machines: ApprovedMachine[]): ConnectionMachine[] =>
+/** Machines as a connection lists them, without their route. */
+export const connectionMachines = (machines: ConnectionMachine[]): ConnectionMachine[] =>
   machines.map(({ host_id, machine_label, grant_id, agent_count }) => ({ host_id, machine_label, grant_id, agent_count }));
 
 /** The connection an approval makes, as the account records it. */

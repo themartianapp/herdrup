@@ -263,5 +263,6 @@ final class GuestFolderReviewTests: XCTestCase {
                        "only api is live access")
         XCTAssertEqual(folder.guestVisibleAgents(in: [AgentRow(info: bench, isLive: true)]), [],
                        "archived is excluded even when a row reports it live")
+        XCTAssertEqual(folder.asleepCount(in: summaryMembers), 1, "only bench sleeps")
     }
 }

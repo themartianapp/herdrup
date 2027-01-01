@@ -220,4 +220,11 @@ extension AgentFolder {
         }
         return members.compactMap { eligible.removeValue(forKey: $0) }
     }
+
+    /// How many of its agents sleep (archived) in `rows`: a guest sees them only once awake.
+    public func asleepCount(in rows: [AgentRow]) -> Int {
+        let asleep = rows.filter { $0.info.machineID == nil && $0.info.isArchived }.compactMap(\.info.name)
+        return Set(asleep).intersection(members)
+            .subtracting(guestVisibleAgents(in: rows).compactMap(\.name)).count
+    }
 }
