@@ -62,16 +62,23 @@ struct ChatFileCard: View {
         }
     }
 
-    private var openActionButton: some View {
+    private func openButton(_ label: some View) -> some View {
         Button(action: openFile) {
-            openButtonContent
-                .contentShape(Rectangle())
+            label.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(file.title), \(subtitle)")
         .accessibilityHint("Opens in side panel")
         .accessibilityIdentifier("chat-file-card-\(file.id)")
+    }
+
+    private func cardSurface(_ content: some View) -> some View {
+        content
+            .padding(.horizontal, DesignTokens.Space.stackLarge)
+            .padding(.vertical, DesignTokens.Space.stackMedium)
+            .background(Palette.surface, in: cardShape)
+            .overlay(cardShape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
     }
 
     private func inlineToggleButton(action: @escaping () -> Void) -> some View {
@@ -84,42 +91,26 @@ struct ChatFileCard: View {
 
     var body: some View {
         if let onToggleInline {
-            Group {
+            cardSurface(Group {
                 if stacksInlineAction {
                     VStack(alignment: .leading, spacing: DesignTokens.Space.stackMedium) {
-                        openActionButton
+                        openButton(openButtonContent)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         inlineToggleButton(action: onToggleInline)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
                     HStack(spacing: DesignTokens.Space.stackMedium) {
-                        openActionButton
+                        openButton(openButtonContent)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         inlineToggleButton(action: onToggleInline)
                             .fixedSize()
                             .layoutPriority(1)
                     }
                 }
-            }
-            .padding(.horizontal, DesignTokens.Space.stackLarge)
-            .padding(.vertical, DesignTokens.Space.stackMedium)
-            .background(Palette.surface, in: cardShape)
-            .overlay(cardShape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
+            })
         } else {
-            Button(action: openFile) {
-                openButtonContent
-                    .padding(.horizontal, DesignTokens.Space.stackLarge)
-                    .padding(.vertical, DesignTokens.Space.stackMedium)
-                    .background(Palette.surface, in: cardShape)
-                    .overlay(cardShape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
-                    .contentShape(cardShape)
-            }
-            .buttonStyle(.plain)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(file.title), \(subtitle)")
-            .accessibilityHint("Opens in side panel")
-            .accessibilityIdentifier("chat-file-card-\(file.id)")
+            openButton(cardSurface(openButtonContent))
         }
     }
 }
@@ -145,7 +136,6 @@ struct ChatFileCardsList: View {
                         && source != nil
                         && InlinePagePolicy.canShowInline(
                             file: file,
-                            canOpenFiles: true,
                             agentWorkingDirectory: agentWorkingDirectory
                         )
                     let isShowing = canShowInline && activeInlineFileID == file.id

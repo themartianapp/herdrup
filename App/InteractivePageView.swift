@@ -573,7 +573,7 @@ struct InteractivePageWebView: UIViewRepresentable {
     var isInline: Bool = false
     var allowsScrolling: Bool = true
     var onStateChange: ((InteractivePageState) -> Void)? = nil
-    var onContentHeightChange: ((CGFloat) -> Void)? = nil
+    var onContentHeightChange: ((InlinePageFit) -> Void)? = nil
     /// The kept page's file is another one now.
     var onOutdated: (() -> Void)? = nil
     var onWebViewCreated: ((WKWebView, Coordinator) -> Void)? = nil
@@ -698,7 +698,7 @@ struct InteractivePageWebView: UIViewRepresentable {
         let schemeHandler: InteractivePageSchemeHandler
         let ruleListIdentifier: String
         var onStateChange: ((InteractivePageState) -> Void)?
-        var onContentHeightChange: ((CGFloat) -> Void)?
+        var onContentHeightChange: ((InlinePageFit) -> Void)?
 
         var keepKey: InteractivePageKeeper.Key?
         /// The page to show again, between `InteractivePageKeeper.take` and `makeUIView`.
@@ -713,6 +713,10 @@ struct InteractivePageWebView: UIViewRepresentable {
         private(set) var blockedNavigationURLs: [URL] = []
         private var heartbeatTask: Task<Void, Never>?
         private var heightFollowUpTask: Task<Void, Never>?
+        private var heightFit = InlinePageFit()
+        private static let heightFollowUpDelay: Duration = .milliseconds(250)
+        /// Doubles while the page's height keeps changing, up to the heartbeat's interval.
+        private var nextHeightFollowUpDelay = heightFollowUpDelay
 
         init(
             token: String,
@@ -722,7 +726,7 @@ struct InteractivePageWebView: UIViewRepresentable {
             agentWorkingDirectory: String? = nil,
             sandboxConfig: InteractivePageSandboxConfig,
             onStateChange: ((InteractivePageState) -> Void)?,
-            onContentHeightChange: ((CGFloat) -> Void)?
+            onContentHeightChange: ((InlinePageFit) -> Void)?
         ) {
             self.token = token
             self.entryURL = entryURL
@@ -900,27 +904,27 @@ struct InteractivePageWebView: UIViewRepresentable {
 
         private func measureHeight(in webView: WKWebView) {
             guard onContentHeightChange != nil else { return }
-            let script = """
-            (() => {
-              const b = document.body;
-              if (b) {
-                const rect = b.getBoundingClientRect ? b.getBoundingClientRect().height : 0;
-                return Math.ceil(Math.max(b.scrollHeight || 0, rect || 0));
-              }
-              return Math.ceil(document.documentElement ? document.documentElement.scrollHeight : 0);
-            })()
-            """
             webView.evaluateJavaScript(
-                script,
+                InlinePageFit.measureScript,
                 in: nil,
                 in: .defaultClient
-            ) { [weak self] result in
+            ) { [weak self, weak webView] result in
                 Task { @MainActor in
-                    guard let self, !self.isTornDown else { return }
-                    if case .success(let value) = result, let number = value as? NSNumber {
-                        let clamped = min(max(0, number.doubleValue), PageHostMessage.maxHeight)
-                        self.onContentHeightChange?(CGFloat(clamped))
+                    guard let self, let webView, !self.isTornDown,
+                          case .success(let value) = result,
+                          let numbers = value as? [NSNumber],
+                          let sample = InlinePageFit.Sample(
+                              reading: numbers.map(\.doubleValue),
+                              viewWidth: Double(webView.bounds.width)
+                          )
+                    else { return }
+                    guard self.heightFit.take(sample) else {
+                        self.nextHeightFollowUpDelay = Self.heightFollowUpDelay
+                        return
                     }
+                    self.onContentHeightChange?(self.heightFit)
+                    // The page may answer its new frame with another height.
+                    self.scheduleFollowUpHeightMeasure(on: webView)
                 }
             }
         }
@@ -928,8 +932,10 @@ struct InteractivePageWebView: UIViewRepresentable {
         private func scheduleFollowUpHeightMeasure(on webView: WKWebView) {
             guard onContentHeightChange != nil else { return }
             heightFollowUpTask?.cancel()
+            let delay = nextHeightFollowUpDelay
+            nextHeightFollowUpDelay = min(delay * 2, sandboxConfig.heartbeatInterval)
             heightFollowUpTask = Task { @MainActor [weak self, weak webView] in
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: delay)
                 guard let self, let webView, !self.isTornDown, !Task.isCancelled else { return }
                 self.measureHeight(in: webView)
             }
@@ -1313,15 +1319,12 @@ struct InteractivePageInlineCard: View {
 
     @State private var token = InteractivePageToken.generate()
     @State private var state: InteractivePageState = .loading
-    @State private var measuredHeight: Double? = nil
+    @State private var fit = InlinePageFit()
     @State private var stopped = false
     @State private var reloadNonce = UUID()
 
     private var sizing: InlinePageLayout.Sizing {
-        InlinePageLayout.clampedHeight(
-            contentHeight: measuredHeight,
-            chatHeight: Double(chatHeight)
-        )
+        InlinePageLayout.sizing(for: fit, chatHeight: Double(chatHeight))
     }
 
     private var resolvedEntry: (rootDirectory: String, entryName: String, entryURL: URL, asset: InteractivePageAssetRequest)? {
@@ -1364,19 +1367,12 @@ struct InteractivePageInlineCard: View {
                         isInline: true,
                         allowsScrolling: layout.scrollsInternally,
                         onStateChange: { state = $0 },
-                        onContentHeightChange: { measured in
-                            let next = InlinePageLayout.clampedHeight(
-                                contentHeight: Double(measured),
-                                chatHeight: Double(chatHeight)
-                            )
-                            if measuredHeight == nil
-                                || layout.scrollsInternally != next.scrollsInternally
-                                || InlinePageLayout.heightChangedSignificantly(from: layout.height, to: next.height) {
-                                if InlinePageLayout.heightChangedSignificantly(from: layout.height, to: next.height) {
-                                    onHeightChange?()
-                                }
-                                measuredHeight = Double(measured)
+                        onContentHeightChange: { next in
+                            let height = InlinePageLayout.sizing(for: next, chatHeight: Double(chatHeight)).height
+                            if InlinePageLayout.heightChangedSignificantly(from: sizing.height, to: height) {
+                                onHeightChange?()
                             }
+                            fit = next
                         }
                     )
                     .id(reloadNonce)
@@ -1414,6 +1410,7 @@ struct InteractivePageInlineCard: View {
     private func reload() {
         stopped = false
         state = .loading
+        fit = InlinePageFit()
         token = InteractivePageToken.generate()
         reloadNonce = UUID()
     }
@@ -1463,6 +1460,6 @@ struct InteractivePageInlineCard: View {
             }
         }
         .padding(DesignTokens.Space.screenInset)
-        .frame(maxWidth: .infinity, minHeight: CGFloat(InlinePageLayout.minHeight))
+        .frame(maxWidth: .infinity, minHeight: CGFloat(InlinePageLayout.leastMaxHeight))
     }
 }

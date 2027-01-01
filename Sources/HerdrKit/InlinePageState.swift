@@ -61,10 +61,9 @@ public struct InlinePageController: Equatable, Sendable {
 public enum InlinePagePolicy {
     public static func canShowInline(
         file: ChatFile,
-        canOpenFiles: Bool,
         agentWorkingDirectory: String? = nil
     ) -> Bool {
-        guard canOpenFiles, file.kind == .page else { return false }
+        guard file.kind == .page else { return false }
         guard !ChatFile.isBlockedSecretOrHiddenPath(file.path, cwd: agentWorkingDirectory) else {
             return false
         }
@@ -75,9 +74,137 @@ public enum InlinePagePolicy {
     }
 }
 
+/// The height an inline page asks for, from what the page measures in its frame.
+///
+/// A page can be as tall as its frame plus something (`100vh` and a margin), so asking for its
+/// content's height each time would never end: every step is checked against the page's answer.
+public struct InlinePageFit: Equatable, Sendable {
+    /// One measurement of the page, in points.
+    public struct Sample: Equatable, Sendable {
+        public let content: Double
+        public let width: Double
+        public let frame: Double
+
+        public init(content: Double, width: Double, frame: Double) {
+            self.content = content
+            self.width = width
+            self.frame = frame
+        }
+
+        /// What `measureScript` returned in a web view `viewWidth` points wide. A page without a
+        /// viewport tag is laid out 980 pixels wide and shown smaller, so its pixels are no points.
+        public init?(reading: [Double], viewWidth: Double) {
+            guard reading.count == 3, reading[1] > 0, viewWidth > 0 else { return nil }
+            let scale = abs(viewWidth - reading[1]) <= 1 ? 1 : viewWidth / reading[1]
+            self.init(content: reading[0] * scale, width: viewWidth, frame: reading[2] * scale)
+        }
+    }
+
+    /// The height to ask for; `nil` until the page was measured.
+    public private(set) var height: Double?
+    /// The content's height in the last reading. More than `height` in a page that follows its frame.
+    public var content: Double? { last?.content }
+
+    private var last: Sample?
+    /// The page grows and shrinks with its frame, pixel for pixel.
+    private var following = false
+
+    public init() {}
+
+    /// Takes one reading. Returns whether `height` or `content` changed.
+    public mutating func take(_ sample: Sample) -> Bool {
+        guard sample.content.isFinite, sample.content > 0, sample.frame.isFinite, sample.frame > 0 else { return false }
+        let before = (height, content)
+        let previous = last
+        last = sample
+        guard let previous, let asked = height, previous.width == sample.width else {
+            height = sample.content
+            following = false
+            return before != (height, content)
+        }
+
+        let moved = sample.content - previous.content
+        let step = sample.frame - previous.frame
+        if step == 0 {
+            // The page changed by itself: a fold opened, a picture came in.
+            if abs(moved) >= 1 { height = following ? asked + moved : sample.content }
+            return before != (height, content)
+        }
+
+        // The frame has another height: what did the page make of it?
+        let share = moved / step
+        following = false
+        if abs(moved) < 1 || abs(share) <= 0.05 {
+            height = sample.content
+        } else if abs(moved - step) <= max(2, abs(step) / 20) {
+            // It moved along, as with 100vh plus a margin: no height shows all of it.
+            following = true
+        } else if share < 0 {
+            // Taller in a smaller frame: it gets the room back, or it would go to and fro.
+            if step < 0 { height = max(sample.content, previous.frame) }
+        } else if share > 1 {
+            height = sample.content
+        } else {
+            // A part follows the frame (50vh): the height at which the page just fits. When the
+            // page only changed in the same moment, the next reading corrects it.
+            height = ((sample.content - share * sample.frame) / (1 - share)).rounded(.up)
+        }
+        return before != (height, content)
+    }
+
+    /// Reads `[content, frame width, frame height]` of a page. As long as the content is lower than
+    /// the frame, `scrollHeight` is the frame's height, so the content's own edges count then.
+    /// Same rule as `contentHeight` in the desktop app's `sandbox/guard.js`.
+    public static let measureScript = """
+    (() => {
+      // The lowest edge inside el, without what a closed fold holds. A fixed part
+      // needs room for itself only, wherever it stands.
+      const lowest = (el, low) => {
+        for (const c of el.children) {
+          const style = getComputedStyle(c);
+          if (style.display === "none" || (style.display !== "contents" && c.checkVisibility && !c.checkVisibility())) continue;
+          const box = c.getBoundingClientRect();
+          const fixed = style.position === "fixed";
+          low = Math.max(low, fixed ? box.height : box.bottom);
+          if (!fixed && style.overflowY === "visible") low = lowest(c, low);
+        }
+        return low;
+      };
+      // What the body adds on one side; the margin of its first or last child may fold into its own.
+      const edge = (body, side, child) => {
+        const style = getComputedStyle(body);
+        return parseFloat(style["padding" + side]) + parseFloat(style["border" + side + "Width"]) +
+          Math.max(parseFloat(style["margin" + side]), child ? parseFloat(getComputedStyle(child)["margin" + side]) : 0);
+      };
+      const root = document.documentElement, body = document.body;
+      const view = document.scrollingElement || root;
+      const frame = view.clientHeight;
+      const full = Math.max(root.scrollHeight, body ? body.scrollHeight : 0);
+      const sample = (content) => [content, view.clientWidth, frame];
+      // One pixel more is rounding, in a page that is shown smaller.
+      if (full > frame + 1 || !body) return sample(full);
+      let low = root.getBoundingClientRect().height, above = 0;
+      if (low >= frame) {
+        // The body fills the frame (min-height: 100vh, or no doctype): what is in it counts,
+        // without the room left above it where it is centred.
+        const range = document.createRange();
+        range.selectNodeContents(body);
+        const inside = range.getBoundingClientRect();
+        const top = edge(body, "Top", body.firstElementChild);
+        low = top + inside.height + edge(body, "Bottom", body.lastElementChild);
+        above = Math.max(0, inside.top - top);
+      }
+      if (low < frame) low = Math.max(low, lowest(body, 0) - above);
+      return sample(Math.min(frame, Math.ceil(low)));
+    })()
+    """
+}
+
 /// Pure height clamping for inline interactive pages inside a chat reply.
 public enum InlinePageLayout {
-    public static let minHeight: Double = 180
+    public static let minHeight: Double = 40
+    /// The least a page may grow to in a low chat; also the height of a notice in its place.
+    public static let leastMaxHeight: Double = 180
     public static let defaultHeight: Double = 240
     public static let fallbackMaxHeight: Double = 420
     public static let maxChatHeightFraction: Double = 0.6
@@ -93,23 +220,22 @@ public enum InlinePageLayout {
     }
 
     /// Maximum inline height for a chat viewport height (about 60% of the chat height,
-    /// floored at `minHeight`, or `fallbackMaxHeight` when chat height is not yet known).
+    /// at least `leastMaxHeight`, or `fallbackMaxHeight` when chat height is not yet known).
     public static func maxHeight(forChatHeight chatHeight: Double) -> Double {
         guard chatHeight.isFinite, chatHeight > 0 else { return fallbackMaxHeight }
         let scaled = (chatHeight * maxChatHeightFraction).rounded(.down)
-        return max(minHeight, scaled)
+        return max(leastMaxHeight, scaled)
     }
 
-    /// Clamps a measured page content height between `minHeight` and `maxHeight(forChatHeight:)`.
-    /// When the page's content exceeds the cap, `scrollsInternally` is `true`.
-    public static func clampedHeight(contentHeight: Double?, chatHeight: Double) -> Sizing {
+    /// Clamps the height a page asks for between `minHeight` and `maxHeight(forChatHeight:)`.
+    /// When the page's content is taller than that, `scrollsInternally` is `true`.
+    public static func sizing(for fit: InlinePageFit, chatHeight: Double) -> Sizing {
         let cap = maxHeight(forChatHeight: chatHeight)
-        guard let raw = contentHeight, raw.isFinite, raw > 0 else {
+        guard let asked = fit.height, let content = fit.content else {
             return Sizing(height: min(defaultHeight, cap), scrollsInternally: false)
         }
-        let rounded = raw.rounded(.up)
-        let height = min(max(rounded, minHeight), cap)
-        return Sizing(height: height, scrollsInternally: raw > cap)
+        let height = min(max(asked.rounded(.up), minHeight), cap)
+        return Sizing(height: height, scrollsInternally: content > height)
     }
 
     /// Filters out sub-point measurement jitter so the chat layout stays stable.
