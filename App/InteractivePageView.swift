@@ -621,7 +621,7 @@ struct InteractivePageWebView: UIViewRepresentable {
             config.userContentController.addUserScript(script)
         }
 
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = PanelWebView(frame: .zero, configuration: config)
         web.navigationDelegate = coordinator
         web.uiDelegate = coordinator
         web.allowsLinkPreview = false
@@ -677,12 +677,14 @@ struct InteractivePageWebView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {
         context.coordinator.onStateChange = onStateChange
         context.coordinator.onContentHeightChange = onContentHeightChange
+        (web as? PanelWebView)?.onEscape = context.environment.panelEscape
         if isInline, web.scrollView.isScrollEnabled != allowsScrolling {
             web.scrollView.isScrollEnabled = allowsScrolling
         }
     }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        (web as? PanelWebView)?.onEscape = nil
         if !InteractivePageKeeper.shared.keep(web, coordinator) {
             coordinator.teardown(webView: web)
         }

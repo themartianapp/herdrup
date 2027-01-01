@@ -231,5 +231,16 @@ final class SidePanelStepChecksTests: XCTestCase {
 
         app.pressHardwareKey(.escape)
         XCTAssertTrue(divider.exists(within: 6), "Escape must exit full size back to docked panel")
+
+        // The same after a tap in the page, which can take the keyboard focus.
+        fullSize.tap()
+        XCTAssertTrue(divider.gone(within: 5), "full size hides the docked divider")
+        let webView = app.webViews.firstMatch
+        XCTAssertTrue(webView.buttons["Add gift box"].exists(within: 10))
+        webView.buttons["Add gift box"].tap()
+        XCTAssertTrue(webView.staticTexts["Added 1"].exists(within: 8), "the page must answer the tap")
+
+        app.pressHardwareKey(.escape)
+        XCTAssertTrue(divider.exists(within: 6), "Escape must exit full size after a tap in the page")
     }
 }
