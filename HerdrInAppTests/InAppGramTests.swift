@@ -11,6 +11,7 @@ final class InAppGramTests: InAppTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
     }
 
+    /// No UI original: it needs the app's insides.
     func testMockGramUnreadPagesAfterRepeatedMark() async throws {
         try await launch(mock: "list")
         let fixture = try XCTUnwrap(try resultObject(MockWireFixtures.gramList)["result"] as? [String: Any])
@@ -43,6 +44,7 @@ final class InAppGramTests: InAppTestCase {
         }
     }
 
+    /// No UI original: it needs the app's insides.
     func testMockGramHeadAndForkProbeClassification() {
         let cases: [([String: Any], Bool, Bool)] = [
             ([:], true, false),
@@ -62,6 +64,7 @@ final class InAppGramTests: InAppTestCase {
         }
     }
 
+    /// No UI original: it needs the app's insides.
     func testMockGramLimitCapAndUnboundedDefault() async throws {
         let messages: [[String: Any]] = (0..<501).map {
             ["id": String($0), "direction": "agent_to_owner", "read_by_owner": false]
