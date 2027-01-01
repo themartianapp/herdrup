@@ -2196,8 +2196,8 @@ enum ChatMockInlinePages {
             return ChatMockConversation.error(id: id, code: "not_found", message: "page not found")
         }
         let data = Data(page.html.utf8)
-        let offset = min(Int((params["offset"] as? NSNumber)?.int64Value ?? 0), data.count)
-        let length = max(0, Int((params["length"] as? NSNumber)?.int64Value ?? data.count))
+        let offset = min((params["offset"] as? NSNumber)?.intValue ?? 0, data.count)
+        let length = max(0, (params["length"] as? NSNumber)?.intValue ?? data.count)
         let end = min(data.count, offset + length)
         let slice = data.subdata(in: offset..<end)
         return ChatMockConversation.encode(id: id, result: [
