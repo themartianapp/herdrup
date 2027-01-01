@@ -929,7 +929,8 @@ final class AccountLocalSyncTests: XCTestCase {
     func testMachineEditedAfterRefusedRestoreUsesLatestDeletionOnRelaunch() async throws {
         let id = localID.uuidString.lowercased()
         let key = SyncKey(.hosts, id)
-        for pruned in [false, true] {
+        enum Pruning { case never, beforeRetry, afterLostPush }
+        for pruning in [Pruning.never, .beforeRetry, .afterLostPush] {
             for recreated in [false, true] {
                 useNewAccount()
                 let service = self.service!
@@ -957,12 +958,28 @@ final class AccountLocalSyncTests: XCTestCase {
                 let refused = try XCTUnwrap(states.loadSyncState())
                 XCTAssertEqual(refused.refusedMachines?[id], sent)
                 store.putMachine(machine("later"))
-                if pruned { service.pruneTombstones() }
-                let saved = try JSONEncoder().encode(refused)
-                let disk = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: saved))
-                let retry = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: disk), store: store)
+                if pruning == .beforeRetry { service.pruneTombstones() }
+                func relaunched(_ state: SyncState) throws -> (AccountLocalSync, InMemorySyncStateStore) {
+                    let saved = try JSONEncoder().encode(state)
+                    let disk = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: saved))
+                    return try (AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: disk), store: store), disk)
+                }
+                let (initial, disk) = try relaunched(refused)
+                let retry: AccountLocalSync
+                if pruning == .afterLostPush {
+                    await syncWithFailedPush(initial, .networkConnectionLost, landing: false)
+                    let queued = try XCTUnwrap(disk.loadSyncState())
+                    XCTAssertEqual(queued.pending.first { $0.key == key }?.baseRev, deletion)
+                    service.pruneTombstones()
+                    retry = try relaunched(queued).0
+                } else {
+                    retry = initial
+                }
+                let expectedBase = pruning == .never ? deletion : 0
                 AccountServiceStub.handler = { request in
-                    if recreated, request.path == "/v1/sync", request.method == "POST" {
+                    if recreated, request.path == "/v1/sync", request.method == "POST",
+                       let changes = request.json["changes"] as? [[String: Any]],
+                       changes.contains(where: { $0["id"] as? String == id && $0["base_rev"] as? Int == expectedBase }) {
                         service.write("hosts", id, body: ["host": "pi.local", "username": "jerry",
                                                           "nickname": "web", "auth_kind": "key"])
                     }
@@ -970,10 +987,11 @@ final class AccountLocalSyncTests: XCTestCase {
                 }
                 let summary = try await retry.run()
                 let changes = try XCTUnwrap(lastPush().json["changes"] as? [[String: Any]])
-                XCTAssertEqual(changes.first { $0["id"] as? String == id }?["base_rev"] as? Int, pruned ? 0 : deletion)
+                XCTAssertEqual(changes.first { $0["id"] as? String == id }?["base_rev"] as? Int, expectedBase)
                 let expected = recreated ? "web" : "later"
                 XCTAssertEqual(accountNickname, expected)
                 XCTAssertEqual(store.machines, [machine(expected)])
+                XCTAssertTrue(store.hasSecret(localID, kind: .key))
                 XCTAssertEqual(summary.conflicts, recreated ? 1 : 0)
                 AccountServiceStub.handler = { service.handle($0) }
                 let settled = try await retry.run()
@@ -1409,7 +1427,8 @@ final class AccountLocalSyncTests: XCTestCase {
 
     func testPromptConflictSurvivesFailedPullAndRelaunch() async throws {
         for deleted in [false, true] {
-            for edited in [false, true] {
+            let scenarios = deleted ? [(false, false), (true, false), (true, true)] : [(false, false), (true, false)]
+            for (edited, loseRetry) in scenarios {
                 useNewAccount()
                 let service = self.service!
                 let states = InMemorySyncStateStore()
@@ -1430,8 +1449,9 @@ final class AccountLocalSyncTests: XCTestCase {
                     XCTFail("expected the pull after the conflict to fail")
                 } catch AccountError.refused(503, _, _, _, _) {}
                 AccountServiceStub.handler = { service.handle($0) }
-                if deleted { service.pruneTombstones() }
                 if edited { store.setPrompts([prompt("later")]) }
+                if loseRetry { await syncWithFailedPush(sync, .networkConnectionLost, landing: false) }
+                if deleted { service.pruneTombstones() }
                 let saved = try JSONEncoder().encode(XCTUnwrap(states.loadSyncState()))
                 let disk = InMemorySyncStateStore(state: try JSONDecoder().decode(SyncState.self, from: saved))
                 let retry = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: disk), store: store)
