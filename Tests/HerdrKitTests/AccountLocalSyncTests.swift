@@ -1114,6 +1114,46 @@ final class AccountLocalSyncTests: XCTestCase {
         }
     }
 
+    func testQuotaPullDoesNotLetQueuedRestoresOverwriteRecreatedItems() async throws {
+        let id = localID.uuidString.lowercased()
+        for edited in [false, true] {
+            useNewAccount()
+            accountHost(localID, authKind: "key")
+            service.write("prompts", id, body: ["text": "old"])
+            service.write("hosts", id, body: nil)
+            service.write("prompts", id, body: nil)
+            let states = InMemorySyncStateStore()
+            let store = FakeLocalStore(machines: [machine("restore")], keys: [localID])
+            store.setPrompts([prompt("restore")])
+            func relaunched() throws -> AccountLocalSync {
+                try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+            }
+
+            service.pushRefusal = { _ in .error(403, "quota") }
+            let first = try await relaunched().run()
+            XCTAssertTrue(first.overQuota)
+            accountHost(localID, host: "pi.local", nickname: "web", authKind: "key")
+            service.write("prompts", id, body: ["text": "web"])
+            let second = try await relaunched().run()
+            XCTAssertTrue(second.overQuota)
+            XCTAssertEqual(store.machines, [machine("restore")])
+            XCTAssertEqual(store.prompts, [prompt("restore")])
+
+            if edited {
+                store.putMachine(machine("mine"))
+                store.setPrompts([prompt("mine")])
+            }
+            service.pushRefusal = nil
+            let result = try await relaunched().run()
+            XCTAssertEqual(result.conflicts, 2)
+            XCTAssertEqual(accountNickname, "web")
+            XCTAssertEqual(accountPrompt?["text"] as? String, "web")
+            XCTAssertEqual(store.machines, [machine("web")])
+            XCTAssertEqual(store.prompts, [prompt("web")])
+            XCTAssertTrue(store.hasSecret(localID, kind: .key))
+        }
+    }
+
     func testLaterMachineAndPromptEditsSurviveDeletionOfAnUnansweredRestore() async throws {
         let id = localID.uuidString.lowercased()
         for restoring in [false, true] {

@@ -107,12 +107,9 @@ public struct AccountSyncSummary: Equatable, Sendable {
         return lines.isEmpty ? nil : lines.joined(separator: "\n\n")
     }
 
-    mutating func absorb(_ report: SyncReport, refusedAuthCorrections: Set<String>? = nil) {
+    mutating func absorb(_ report: SyncReport) {
         // Share metadata backfills and automatic auth-kind corrections are not user edits.
-        conflicts += report.conflicts.count {
-            let key = $0.local.key
-            return key.collection != .shares && !(key.collection == .hosts && refusedAuthCorrections?.contains(key.id) == true)
-        }
+        conflicts += report.conflicts.count { $0.local.key.collection != .shares && !$0.isAuthCorrection }
         overQuota = overQuota || report.overQuota
         for rejection in report.rejected {
             rejected.append(Self.describe(rejection.change.key, body: rejection.change.body,
@@ -382,9 +379,9 @@ public struct AccountLocalSync {
         for (key, body) in changes {
             // An auth-kind correction carries the other fields from the pull. Never
             // write them back over a newer account copy, even on a later retry.
-            let base = key.collection == .hosts && body != nil
-                ? (afterState.items.first { $0.key == key }?.rev ?? 0) : nil
-            if try await stage(key, body, baseRev: base, into: &summary) { staged = true }
+            let correction = key.collection == .hosts && body != nil
+            let base = correction ? (afterState.items.first { $0.key == key }?.rev ?? 0) : nil
+            if try await stage(key, body, baseRev: base, authCorrection: correction, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
 
@@ -411,8 +408,7 @@ public struct AccountLocalSync {
             try? await adoptAgreedSettings()
             throw error
         }
-        let corrections = report.conflicts.isEmpty ? nil : await engine.currentState.refusedAuthCorrections
-        summary.absorb(report, refusedAuthCorrections: corrections)
+        summary.absorb(report)
         return (report, try await adoptAgreedSettings())
     }
 
@@ -459,9 +455,7 @@ public struct AccountLocalSync {
             guard !edits.machines.contains(machine.id), case .host(let remote)? = mirror[id]?.body,
                   !Self.sameFields(machine, remote), let body = Self.syncBody(machine, label: remote.label) else { continue }
             let key = SyncKey(.hosts, id)
-            // A queued correction must not turn a later user edit into a conditional write.
-            let state = await engine.currentState
-            let base = state.hasLiveItem(key) ? nil : state.pending.first { $0.key == key }?.baseRev
+            let base = await engine.pendingEditBase(key)
             if try await stage(key, .host(body), baseRev: base, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
@@ -578,8 +572,9 @@ public struct AccountLocalSync {
             }
             guard !edits.prompts.contains(prompt.id), let item = mirror[id], case .prompt(let remote)? = item.body,
                   !Self.sameFields(prompt, remote) else { continue }
+            let base = await engine.pendingEditBase(item.key) ?? item.rev
             if try await stage(item.key, .prompt(Self.syncBody(prompt, order: remote.order)),
-                               baseRev: item.rev, into: &summary) {
+                               baseRev: base, into: &summary) {
                 staged = true
             } else {
                 edits.refuse(item.key)
@@ -736,11 +731,11 @@ public struct AccountLocalSync {
     /// Stages one change (`body` nil: a delete). A change the account would refuse, or one that
     /// looks like it holds a secret, is left out and named in the summary; the rest goes on.
     @discardableResult
-    private func stage(_ key: SyncKey, _ body: SyncBody?, baseRev: Int? = nil,
+    private func stage(_ key: SyncKey, _ body: SyncBody?, baseRev: Int? = nil, authCorrection: Bool = false,
                        into summary: inout AccountSyncSummary) async throws -> Bool {
         do {
             let change = try body.map { try SyncChange.upsert(key, $0, baseRev: baseRev) } ?? (try SyncChange.delete(key))
-            try await engine.stage(change)
+            try await engine.stage(change, authCorrection: authCorrection)
             return true
         } catch let error as SyncError {
             summary.rejected.append(AccountSyncSummary.describe(key, body: body, error: error))
