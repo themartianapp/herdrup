@@ -2569,8 +2569,11 @@ public actor McpConnectCoordinator {
         for entry in listed {
             let offer = McpMachineGrantEditState(offering: entry, devicePub: devicePub)
             if let index = states.firstIndex(where: { isSameMachine($0, entry) }) {
-                // Its grant is gone, so it can be shared again like a new one.
-                if states[index].isRevokedThere, offer.isEditable { states[index] = offer }
+                // Its grant is gone, so it can be shared again like a new one. A machine behind a
+                // hub is only listed without a note once its own grants could be read.
+                let isGone = states[index].isRevokedThere
+                    || (states[index].error != nil && McpMachineID.parse(entry.machineID) != nil)
+                if isGone, offer.isEditable { states[index] = offer }
             } else {
                 states.append(offer)
             }
@@ -2578,9 +2581,12 @@ public actor McpConnectCoordinator {
         return states
     }
 
+    /// A machine that was not found is compared by its label: where it is behind a hub, only
+    /// its grant could tell which one it is.
     private func isSameMachine(_ state: McpMachineGrantEditState, _ entry: McpConnectMachineAgents) -> Bool {
         guard let id = state.machineID ?? hostMachineCache[state.hostID] else {
-            return entry.unavailable != nil && entry.machineLabel == state.machineLabel
+            return entry.machineLabel == state.machineLabel
+                && (entry.unavailable != nil || McpMachineID.parse(entry.machineID) != nil)
         }
         if id == entry.machineID { return true }
         guard let origin = knownOrigins[id] else { return false }
