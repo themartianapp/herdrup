@@ -323,7 +323,7 @@ struct LiveBrowserWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         // Zero WKScriptMessageHandlers: window.webkit.messageHandlers stays empty.
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = PanelWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -347,6 +347,7 @@ struct LiveBrowserWebView: UIViewRepresentable {
         context.coordinator.pinnedLoopbackPort = pinnedLoopbackPort
         context.coordinator.onExternalNavigationAttempt = onExternalNavigationAttempt
         context.coordinator.onFormResubmissionAttempt = onFormResubmissionAttempt
+        (uiView as? PanelWebView)?.onEscape = context.environment.panelEscape
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {

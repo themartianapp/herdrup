@@ -652,6 +652,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                 .frame(height: Size.hairline)
             contentArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.panelEscape, escapeAction)
         }
         .foregroundStyle(Palette.text)
         .background(Palette.ground)
@@ -681,6 +682,11 @@ struct ChatToolsPanel<Terminal: View>: View {
             }
         }
         .background { keyboardShortcuts }
+        .background {
+            PanelEscapeKey(activeTab: tools.panel.activeTab?.id, action: escapeAction)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
         .onAppear {
             if tools.takeSearchFocus() { searchFocused = true }
         }
@@ -1012,8 +1018,10 @@ struct ChatToolsPanel<Terminal: View>: View {
         } else {
             #if DEBUG
             let fixtureData = SidePanelFixture.current?.preloadedData(for: file)
+            let fixtureLoader = SidePanelFixture.current?.pageAssetLoader(for: file)
             #else
             let fixtureData: Data? = nil
+            let fixtureLoader: InteractivePageAssetLoader? = nil
             #endif
             DocumentCommentStage(
                 file: file,
@@ -1024,6 +1032,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     file: file,
                     controls: $tools.viewerControls,
                     preloadedData: fixtureData,
+                    pageAssetLoader: fixtureLoader,
                     agentWorkingDirectory: agent?.workingDirectory,
                     keptFor: ChatToolsAgentKey(machine: hostID, paneID: paneID),
                     reloadTrigger: tools.panel.openGeneration(for: file.id),
@@ -1036,6 +1045,14 @@ struct ChatToolsPanel<Terminal: View>: View {
     }
 
     // MARK: - Keyboard shortcuts (iPad hardware keyboard)
+
+    /// Escape leaves full size, or closes a panel that is not docked; nil when it has nothing to do.
+    private var escapeAction: (@MainActor () -> Void)? {
+        if isFullSize, let onToggleFullSize { return { onToggleFullSize() } }
+        guard !isDocked else { return nil }
+        let select = self.select
+        return { select(nil) }
+    }
 
     @ViewBuilder
     private var keyboardShortcuts: some View {
@@ -1066,14 +1083,10 @@ struct ChatToolsPanel<Terminal: View>: View {
             }
             .keyboardShortcut("]", modifiers: [.command, .shift])
 
-            Button("") {
-                if isFullSize, let onToggleFullSize {
-                    onToggleFullSize()
-                } else if !isDocked {
-                    select(nil)
-                }
+            if let escapeAction {
+                Button("") { escapeAction() }
+                    .keyboardShortcut(.escape, modifiers: [])
             }
-            .keyboardShortcut(.escape, modifiers: [])
         }
         .frame(width: 0, height: 0)
         .opacity(0)

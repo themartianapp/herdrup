@@ -129,6 +129,8 @@ final class McpConnectUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["2 asleep. Wake them to share."].exists)
         sprinkler.tap()
         XCTAssertEqual(sprinkler.value as? String, "selected")
+        // The picture is for the check mark itself, which fades in with the button's release.
+        Thread.sleep(forTimeInterval: 1)
         attach(app, "mcp-edit-before-save")
 
         let save = app.buttons["mcp-edit-save"]

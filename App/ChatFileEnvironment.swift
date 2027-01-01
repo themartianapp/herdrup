@@ -14,6 +14,10 @@ private struct ChatFileSourceProviderKey: EnvironmentKey {
     static let defaultValue: (@Sendable (ChatFile) -> (any ChatFileRangeSource)?)? = nil
 }
 
+private struct ChatFileWorkingDirectoryKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
 extension EnvironmentValues {
     /// Opens a `ChatFile` in the side panel (wired by the panel host).
     var openChatFile: (@MainActor (ChatFile) -> Void)? {
@@ -25,6 +29,12 @@ extension EnvironmentValues {
     var chatFileSourceProvider: (@Sendable (ChatFile) -> (any ChatFileRangeSource)?)? {
         get { self[ChatFileSourceProviderKey.self] }
         set { self[ChatFileSourceProviderKey.self] = newValue }
+    }
+
+    /// The active agent's working directory, used to apply the same path policy inline as in the side panel.
+    var chatFileWorkingDirectory: String? {
+        get { self[ChatFileWorkingDirectoryKey.self] }
+        set { self[ChatFileWorkingDirectoryKey.self] = newValue }
     }
 }
 

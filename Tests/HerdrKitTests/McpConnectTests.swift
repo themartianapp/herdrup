@@ -715,6 +715,66 @@ final class McpConnectTests: XCTestCase {
         XCTAssertEqual(f.gateway.posted.first?["replaces_grant_id"] as? String, "grant-gone")
     }
 
+    private func gardenPi(host: String, grant: String) -> McpConnectionMachine {
+        McpConnectionMachine(hostID: host, machineLabel: "Garden Pi", grantID: grant, agentCount: 1)
+    }
+
+    func testAMachineBehindAHubKeepsItsRowWhenOnlyItsGrantLookupFails() async {
+        let f = editFixture()
+        f.garden.seedActiveGrant("grant-3", agents: ["t7"])
+        let hub = McpConnectMachine(id: "m1", label: "Work Mac") {
+            McpMachineLink(client: HerdrClient(transport: FailingLookupBehindHub(hub: f.hub)), close: {})
+        }
+        let states = await f.coordinator.loadEditState(
+            of: editedConnection(extra: [gardenPi(host: "host-garden", grant: "grant-3")]),
+            savedMachines: [hub, f.machines[1]])
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", "grant-3"])
+        XCTAssertNotNil(states[2].error)
+    }
+
+    func testASavedMachineIsShownOnceWhenOnlyItsGrantLookupFails() async {
+        let f = editFixture()
+        f.linux.failGrantList = APIError(code: "busy", message: "")
+        let states = await f.states(editedConnection())
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", ""])
+        XCTAssertNotNil(states[1].error)
+
+        // Another saved machine of that name, which answered that it is a different one, is offered.
+        let other = saved("m3", "Linux Box", fake("host-other"))
+        let both = await f.coordinator.loadEditState(of: editedConnection(), savedMachines: f.machines + [other])
+        XCTAssertEqual(both.map(\.machineID), ["m1", nil, "m1/garden", "m3"])
+        XCTAssertEqual(both.map(\.grantID), ["grant-1", "grant-2", "", ""])
+    }
+
+    func testAnOfflineMachineKeepsItsRowBesideAnotherWithItsLabel() async {
+        let f = editFixture()
+        let shed = fake("host-shed")
+        shed.offline = true
+        let states = await f.coordinator.loadEditState(
+            of: editedConnection(extra: [gardenPi(host: "host-shed", grant: "grant-3")]),
+            savedMachines: f.machines + [saved("m3", "Garden Pi", shed)])
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi", "Garden Pi"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", "grant-3", ""])
+        XCTAssertNotNil(states[2].error)
+        XCTAssertEqual(states[3].machineID, "m1/garden")
+        XCTAssertNil(states[3].error)
+    }
+
+    func testAMachineThatMayBeBehindAnOfflineHubIsNotReplacedByAnotherWithItsLabel() async {
+        let f = editFixture()
+        let otherHub = fake("host-other-hub")
+        otherHub.offline = true
+        let states = await f.coordinator.loadEditState(
+            of: editedConnection(extra: [gardenPi(host: "host-shed", grant: "grant-3")]),
+            savedMachines: f.machines + [saved("m3", "Studio", otherHub)])
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi", "Garden Pi", "Studio"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", "grant-3", "", ""])
+        XCTAssertNotNil(states[2].error)
+        XCTAssertNil(states[3].error)
+    }
+
     func testAMachineCanOnlyBeEmptiedWhereTheGatewayCanRemoveIt() async {
         let f = editFixture()
         let states = await f.states(editedConnection())
@@ -1547,6 +1607,31 @@ final class FakeMcpGateway: @unchecked Sendable {
             return .error(404, "not_found")
         }
     }
+}
+
+/// One connection to `hub` on which the grant lookup cannot read the machines behind it. Only
+/// the lookup asks the hub for its own grants; the connection that lists agents never does.
+private final class FailingLookupBehindHub: HerdrTransport, @unchecked Sendable {
+    private let hub: FakeMcpTransport
+    private let lock = NSLock()
+    private var isLookup = false
+
+    init(hub: FakeMcpTransport) { self.hub = hub }
+
+    func roundTrip(_ requestLine: String) async throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(requestLine.utf8)) as? [String: Any]
+        if request?["method"] as? String == "mcp.grant.list" {
+            let isRouted = (request?["params"] as? [String: Any])?["machine"] != nil
+            let fails = lock.withLock {
+                if !isRouted { isLookup = true }
+                return isRouted && isLookup
+            }
+            if fails { throw URLError(.networkConnectionLost) }
+        }
+        return try await hub.roundTrip(requestLine)
+    }
+
+    func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> { hub.stream(requestLine) }
 }
 
 final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {

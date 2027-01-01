@@ -6942,6 +6942,8 @@ struct ComposerTextField: UIViewRepresentable {
         var canPick: () -> Bool
         var pick: () -> Void
         var close: () -> Void
+        /// Tab; nil leaves the key to the system.
+        var complete: (() -> Void)?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -7003,9 +7005,7 @@ struct ComposerTextField: UIViewRepresentable {
         view.isEditable = isEnabled
         if isFocused && isPresented {
             context.coordinator.nativeFocusPendingStateSync = false
-            if !view.isFirstResponder {
-                view.becomeFirstResponder()
-            }
+            if !view.isFirstResponder { context.coordinator.scheduleFocus(in: view) }
         } else if view.isFirstResponder, !context.coordinator.nativeFocusPendingStateSync {
             view.resignFirstResponder()
         }
@@ -7027,8 +7027,26 @@ struct ComposerTextField: UIViewRepresentable {
         var nativeFocusPendingStateSync = false
 
         private var textUpdateScheduled = false
+        private var focusScheduled = false
         init(_ parent: ComposerTextField) {
             self.parent = parent
+        }
+
+        /// A new first responder makes SwiftUI read the page's view graph. Inside `updateUIView`
+        /// that graph is still updating, and the read can spin forever: take the focus after the pass.
+        func scheduleFocus(in view: ReplyTextView) {
+            guard !focusScheduled else { return }
+            focusScheduled = true
+            Task { @MainActor [weak self, weak view] in
+                guard let self else { return }
+                self.focusScheduled = false
+                guard let view, self.parent.isFocused, self.parent.isPresented, !view.isFirstResponder else { return }
+                view.isApplyingUpdate = true
+                defer { view.isApplyingUpdate = false }
+                view.becomeFirstResponder()
+                // The state asked for this focus; no native tap waits for it.
+                self.nativeFocusPendingStateSync = false
+            }
         }
 
         /// A layout pass can carry a binding snapshot from before the latest native edit.
@@ -7166,6 +7184,7 @@ struct ComposerTextField: UIViewRepresentable {
         ]
         private lazy var listPickCommand = Self.priorityCommand("\r", #selector(listPick))
         private lazy var listCloseCommand = Self.priorityCommand(UIKeyCommand.inputEscape, #selector(listClose))
+        private lazy var listCompleteCommand = Self.priorityCommand("\t", #selector(listComplete))
 
         private static func priorityCommand(_ input: String, _ action: Selector) -> UIKeyCommand {
             let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
@@ -7185,6 +7204,7 @@ struct ComposerTextField: UIViewRepresentable {
                 if listKeys.up != nil { commands += listMoveCommands }
                 if listKeys.canPick() { commands.append(listPickCommand) }
                 commands.append(listCloseCommand)
+                if listKeys.complete != nil { commands.append(listCompleteCommand) }
             }
             return commands
         }
@@ -7195,6 +7215,7 @@ struct ComposerTextField: UIViewRepresentable {
         @objc private func listDown() { listKeys?.down?() }
         @objc private func listPick() { listKeys?.pick() }
         @objc private func listClose() { listKeys?.close() }
+        @objc private func listComplete() { listKeys?.complete?() }
         private let placeholder = UILabel()
         private(set) var lineHeight: CGFloat = 24
         var fixedHeight: CGFloat?
@@ -7469,6 +7490,10 @@ struct TerminalPaneContent: View {
     @State private var transcriptCodexCapable = false
     /// The machine serves omp agents' topics (ping `agent_topics`), from the same capabilities.
     @State private var topicsCapable = false
+    /// The machine runs omp's "/" commands from Chat (`agent_commands`).
+    @State private var commandsCapable = false
+    /// The machine can sign omp in from here (`agent_signin`); asked when omp has no login.
+    @State private var signInCapable: Bool?
     /// `transcriptCapable` has its answer (or the capability check failed).
     @State private var capabilitiesResolved = false
     /// Per-agent push mute, toggled from the header's ⋯ menu (keyed by this pane's
@@ -7612,8 +7637,13 @@ struct TerminalPaneContent: View {
     @State private var bottomChromeHeight: CGFloat = 0
     /// Height of the quiet centered Notice N3 caption below the composer in Chat mode.
     @State private var chatNoteHeight: CGFloat = 0
+    /// The sign-in card above the composer, 0 without one. It takes its room from the chat, so
+    /// the newest messages stay above it.
+    @State private var setupCardHeight: CGFloat = 0
+    /// The chat or terminal and the bottom block together, whatever the card takes of it.
+    @State private var pageHeight: CGFloat = 0
     private var totalBottomChromeHeight: CGFloat {
-        bottomChromeHeight + (showingChat ? chatNoteHeight : 0)
+        bottomChromeHeight + (showingChat ? chatNoteHeight + setupCardHeight : 0)
     }
     private static let replyBarTopPadding: CGFloat = 4
     private static let replyBarBottomPadding: CGFloat = 8
@@ -7925,7 +7955,11 @@ struct TerminalPaneContent: View {
                                     agyCapable: transcriptAgyCapable,
                                     claudeCapable: transcriptClaudeCapable,
                                     codexCapable: transcriptCodexCapable)
-            && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
+            && (!chatModel.unsupported || (keepsRefusedChat && chatModel.unsupportedRecoverable))
+    }
+    /// omp without a login may have no conversation yet; its chat is where the sign-in is.
+    private var keepsRefusedChat: Bool {
+        !wakePhase.isAwake || ompSetup != nil || chatModel.signIn.wasNeeded
     }
     /// The one prompt-history availability input (#1242): the history button, its popover or
     /// sheet, and the selection handler below all read this value, resolved once from Chat
@@ -8282,15 +8316,19 @@ struct TerminalPaneContent: View {
                                      }
                                  },
                                  reportsSeenReplies: promptLog != nil,
-                                 topInset: topInset, onOpenFile: openChatFile)
+                                 topInset: topInset, onOpenFile: openChatFile, onSignIn: handleSignIn)
                         // A composer keystroke redraws this page; the chat skips it
                         // (`ChatView ==`), so typing never re-evaluates the transcript.
                         .equatable()
+                        .overlay {
+                            ChatCommandsOutsideTap(model: chatModel.commands, draft: replyDraft, offered: offersCommands)
+                        }
                         // The rows the composer grew over are not on screen (prompt history's
                         // read once seen). Through the environment: the chat itself does not redraw.
                         .environment(\.chatComposerCover, composerCover)
                         .environment(\.openChatFile, openChatFileItem)
                         .environment(\.chatFileSourceProvider, chatFileSourceProvider)
+                        .environment(\.chatFileWorkingDirectory, agent?.workingDirectory)
                         .modifier(FileRefusalAlert(tools: tools))
                         .padding(.leading, topicsColumnInset)
                         .movesAtOnce(value: topicsColumnInset, reduceMotion: reduceMotion)
@@ -8363,6 +8401,9 @@ struct TerminalPaneContent: View {
                             }
                             .animation(AppMotion.fade(reduceMotion: reduceMotion), value: actionNote)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
+                            VStack(spacing: 0) { setupCardView }
+                                .conversationColumn(showingChat)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setupCardHeight = $0 }
                             // The terminal's height no longer depends on the composer, so it
                             // is a stable measure of the room the composer grows over.
                             ComposerDraftScope {
@@ -8404,6 +8445,7 @@ struct TerminalPaneContent: View {
                         }
                     }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
             .padding(.trailing, dockedToolsTrailingInset)
             // Keep the chat mounted, but show only the pane ground through the full-size
             // panel's margins. A phone sheet still needs the chat behind it.
@@ -8562,6 +8604,7 @@ struct TerminalPaneContent: View {
                 transcriptClaudeCapable = capabilities?.transcriptClaude ?? false
                 transcriptCodexCapable = capabilities?.transcriptCodex ?? false
                 topicsCapable = capabilities?.agentTopics ?? false
+                commandsCapable = capabilities?.agentCommands ?? false
             } catch {}
             capabilitiesResolved = true
         }
@@ -8614,6 +8657,7 @@ struct TerminalPaneContent: View {
         // keyboard owner when it backgrounds so a hidden keep-mounted pane cannot
         // retain the software keyboard. Leaving the pane stops its attachments' uploads
         // (a send already waiting on one keeps it); coming back picks them up again.
+        .modifier(signInTasks)
         .onChange(of: chatModel.matchedOutgoingIDs) { _, matched in
             if let id = actionNoteOutgoingID, matched.contains(id) {
                 setActionNote(nil)
@@ -9060,95 +9104,10 @@ struct TerminalPaneContent: View {
     /// per-agent actions. When muted, the button shows a struck bell so the state reads
     /// at a glance without opening the menu.
     private var agentActionsMenu: some View {
-        Menu {
-            TerminalCopyMenuSection(client: client, paneID: paneID)
-            TerminalTextSizeMenuSection(
-                increaseID: "terminal-font-increase", decreaseID: "terminal-font-decrease",
-                onIncrease: {
-                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: 1) }
-                    else { terminalFontSize = min(terminalFontSize + 1, 24) }
-                },
-                onDecrease: {
-                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: -1) }
-                    else { terminalFontSize = max(terminalFontSize - 1, 9) }
-                },
-                onReset: {
-                    if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
-                    else { terminalFontSize = 12.5 }
-                })
-            if coversTerminal {
-                Button {
-                    showDetails.toggle()
-                } label: {
-                    Label(showDetails ? "Hide details" : "Show details",
-                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
-                }
-                .accessibilityIdentifier("chat-toggle-details")
-                Button {
-                    foldAgentMessages.toggle()
-                } label: {
-                    Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
-                          systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
-                }
-                .accessibilityIdentifier("chat-toggle-fold-agent-messages")
-            }
-            if promptHistoryAvailability.offersMenuFallback(
-                rightToolbarReachable: shownMode == .chat,
-                showingTopicChat: showingTopicChat
-            ) {
-                Button {
-                    showingPromptHistory = true
-                } label: { Label("Agent prompt history", systemImage: "clock.arrow.circlepath") }
-                .accessibilityIdentifier("terminal-agent-prompts")
-            }
-            if canCreateMenuTerminal {
-                Button {
-                    guard !creatingMenuTerminal, let sessionTerminals else { return }
-                    creatingMenuTerminal = true
-                    Task {
-                        defer { creatingMenuTerminal = false }
-                        do {
-                            let terminal = try await sessionTerminals.createTerminal(
-                                client: client, cwd: agent?.cwd, focus: true
-                            )
-                            onOpenTerminal?(terminal)
-                        } catch {
-                            setActionNote("couldn't open a terminal: \(error)")
-                        }
-                    }
-                } label: { Label("New terminal", systemImage: "terminal") }
-                .disabled(creatingMenuTerminal)
-                .accessibilityIdentifier("terminal-new-shell")
-            }
-            if agent != nil, !ordinaryHerdr {
-                Button {
-                    guestShare.isSharing = true
-                } label: { Label("Share with someone", systemImage: "person.badge.plus") }
-                .accessibilityIdentifier("terminal-share")
-            }
-            if agent != nil, avatars?.canEdit == true {
-                AgentAvatarMenuButton { editingAvatar = true }
-            }
-            if !ordinaryHerdr {
-                Button {
-                    mute.toggle(paneID)
-                } label: {
-                    Label(mute.isMuted(paneID) ? "Unmute notifications" : "Mute notifications",
-                          systemImage: mute.isMuted(paneID) ? "bell" : "bell.slash")
-                }
-            }
-            Button(role: .destructive) {
-                Task {
-                    try? await client.closePane(paneID: paneID)
-                    onClose()   // the pane is gone → back to the agents list
-                }
-            } label: {
-                Label("Close agent", systemImage: "xmark.circle")
-            }
-        } label: {
-            PaneActionsMenuLabel(notificationsOff: mute.isMuted(paneID))
+        StableActionsMenu(title: "More actions", identifier: "terminal-actions",
+                          items: { agentActionsMenuItems() }) { pressed in
+            PaneActionsMenuLabel(notificationsOff: mute.isMuted(paneID), pressed: pressed)
         }
-        .accessibilityIdentifier("terminal-actions")
         .sheet(isPresented: $editingAvatar) {
             if let agent {
                 AgentAvatarSheet(agent: agent, name: title,
@@ -9175,6 +9134,76 @@ struct TerminalPaneContent: View {
             .presentationDetents([.medium, .large])
         }
         .coversChat(editingAvatar)
+    }
+
+    /// The ⋯ menu's entries, asked for each time it opens.
+    private func agentActionsMenuItems() -> [UIMenuElement] {
+        var items: [UIMenuElement] = [
+            PaneActionsMenuItems.copySection(client: client, paneID: paneID),
+            PaneActionsMenuItems.textSizeSection(
+                increaseID: "terminal-font-increase", decreaseID: "terminal-font-decrease",
+                onIncrease: {
+                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: 1) }
+                    else { terminalFontSize = min(terminalFontSize + 1, 24) }
+                },
+                onDecrease: {
+                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: -1) }
+                    else { terminalFontSize = max(terminalFontSize - 1, 9) }
+                },
+                onReset: {
+                    if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
+                    else { terminalFontSize = 12.5 }
+                }),
+        ]
+        if coversTerminal {
+            items += PaneActionsMenuItems.chatEntries(showDetails: $showDetails,
+                                                      foldAgentMessages: $foldAgentMessages)
+        }
+        if promptHistoryAvailability.offersMenuFallback(
+            rightToolbarReachable: shownMode == .chat,
+            showingTopicChat: showingTopicChat
+        ) {
+            items.append(UIAction.entry("Agent prompt history", systemImage: "clock.arrow.circlepath",
+                                        identifier: "terminal-agent-prompts") { showingPromptHistory = true })
+        }
+        if canCreateMenuTerminal {
+            items.append(UIAction.entry("New terminal", systemImage: "terminal", identifier: "terminal-new-shell",
+                                        attributes: creatingMenuTerminal ? .disabled : []) {
+                guard !creatingMenuTerminal, let sessionTerminals else { return }
+                creatingMenuTerminal = true
+                Task {
+                    defer { creatingMenuTerminal = false }
+                    do {
+                        let terminal = try await sessionTerminals.createTerminal(
+                            client: client, cwd: agent?.cwd, focus: true
+                        )
+                        onOpenTerminal?(terminal)
+                    } catch {
+                        setActionNote("couldn't open a terminal: \(error)")
+                    }
+                }
+            })
+        }
+        if agent != nil, !ordinaryHerdr {
+            items.append(UIAction.entry("Share with someone", systemImage: "person.badge.plus",
+                                        identifier: "terminal-share") { guestShare.isSharing = true })
+        }
+        if agent != nil, avatars?.canEdit == true {
+            items.append(UIAction.entry("Avatar…", systemImage: "person.crop.circle",
+                                        identifier: "agent-avatar-edit") { editingAvatar = true })
+        }
+        if !ordinaryHerdr {
+            let muted = mute.isMuted(paneID)
+            items.append(UIAction.entry(muted ? "Unmute notifications" : "Mute notifications",
+                                        systemImage: muted ? "bell" : "bell.slash") { mute.toggle(paneID) })
+        }
+        items.append(UIAction.entry("Close agent", systemImage: "xmark.circle", attributes: .destructive) {
+            Task {
+                try? await client.closePane(paneID: paneID)
+                onClose()   // the pane is gone → back to the agents list
+            }
+        })
+        return items
     }
 
     /// Tells prompt history whether the owner sees this pane's chat (`chatSeen`).
@@ -9454,7 +9483,8 @@ struct TerminalPaneContent: View {
             isFocused: replyFocused,
             hasAccessory: !replyAttachments.isEmpty || loadingReplyAttachment,
             showsLeading: composerKeyboard.isVisible && !findFocused && (replyFocused || terminalInputFocused),
-            isRecording: replyDictating
+            isRecording: replyDictating,
+            onCommands: offersCommands && reply.isEmpty ? { openCommands() } : nil
         ) { editorHeight in
             ComposerTextField(
                 text: Bindable(replyDraft).text,
@@ -9474,11 +9504,13 @@ struct TerminalPaneContent: View {
                           !replyAttachments.isEmpty
                             || !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     else { return }
+                    if takeCommand(currentText) { return }
                     ctrlArmed = false
                     sendTapped(currentText)
                 },
                 onPasteFile: pasteReplyAttachment,
-                fixedHeight: editorHeight
+                fixedHeight: editorHeight,
+                listKeys: commandKeys
             )
             .frame(minWidth: 0, maxWidth: .infinity)
         } accessory: {
@@ -9521,6 +9553,8 @@ struct TerminalPaneContent: View {
                             .transition(AppMotion.iconSwapTransition(reduceMotion: reduceMotion))
                     } else {
                         Button {
+                            // The box keeps the keyboard for a command.
+                            if takeCommand(reply) { return }
                             sendTapped()
                             terminalInputFocused = false
                             // A device behaviour, not layout: only the iPhone keyboard is always
@@ -9549,6 +9583,8 @@ struct TerminalPaneContent: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 12).padding(.top, Self.replyBarTopPadding).padding(.bottom, Self.replyBarBottomPadding)
+        // The "/" commands float over the chat, without moving it.
+        .overlay(alignment: .topLeading) { commandsDrawer }
         // DRAG AND DROP, the other half of "get a file in from a Mac or an iPad". The
         // whole bar is the target, not just the field: a dragged file is aimed at the
         // composer, and a 40-point text view is a cruel thing to hit with a trackpad.
@@ -9817,6 +9853,11 @@ struct TerminalPaneContent: View {
     /// message), so a send that definitely did not land puts it there instead of losing it.
     private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false,
                       forSideTerminal: Bool = false, onKeyOutcome: ((String?) -> Void)? = nil) {
+        if case .submitText(let text) = action, !text.isEmpty, replyAttachments.isEmpty,
+           showingChat, !forSideTerminal, holdsMessages {
+            holdMessage(text)
+            return
+        }
         if case .submitText(let text) = action, !text.isEmpty, wakePhase.isSleepingOrFailed {
             let since = wakePhase.sinceUnixMs ?? agent?.hibernatedSinceUnixMs
             localWakePhase = localWakePhase.beginningWake(sinceUnixMs: since)
@@ -10041,6 +10082,11 @@ struct TerminalPaneContent: View {
                     } else if rejection.mayHaveReachedAgent {
                         setPromptDeliveryNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
                                                 outgoingModel: outgoingModel, outgoingID: outgoingID)
+                    } else if let outgoingModel, case .submitText(let text) = action,
+                              apiError.code == "agent_blocked", await freshSetup() != nil {
+                        // omp lost its login before this page heard of it.
+                        if let outgoingID { outgoingModel.withdrawOutgoing(outgoingID) }
+                        holdMessage(text)
                     } else {
                         setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat))
                         restoreClearedReply()
@@ -10088,7 +10134,9 @@ struct TerminalPaneContent: View {
         }
 
         let outgoingModel = showingChat ? chatModel : nil
-        let canStageBubble = outgoingModel.map { !$0.initialLoadFailed } ?? false
+        // The files go up now; the message that names them waits for the sign-in.
+        let holds = outgoingModel != nil && holdsMessages
+        let canStageBubble = !holds && (outgoingModel.map { !$0.initialLoadFailed } ?? false)
         let outgoingID = canStageBubble ? withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
             outgoingModel?.stageOutgoing(text: text, author: .owner, files: attachments)
         } : nil
@@ -10130,6 +10178,15 @@ struct TerminalPaneContent: View {
             replySendingAttachmentID = nil
 
             let prompt = GramAttachmentPrompt.text(text, delivered: delivered)
+            if holds {
+                let names = attachments.map(\.name).joined(separator: ", ")
+                holdMessage(text.isEmpty ? names : text + "\n" + names, prompt: prompt)
+                if reply == text { reply = "" }
+                let heldIDs = Set(attachments.map(\.id))
+                replyAttachments.removeAll { heldIDs.contains($0.id) }
+                replyUploader.forget(heldIDs)
+                return
+            }
             // A rejection that may still have reached the agent (`PromptRejection`)
             // counts as DELIVERED here, exactly like a confirmed submit: the prompt is
             // in the agent's PTY, so keeping the chips and the caption would make the
@@ -10440,6 +10497,11 @@ struct TerminalPaneContent: View {
         var ticks = 0
         while pendingPrefill && !Task.isCancelled {
             if reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { pendingPrefill = false; return }
+            if showingChat, ompSetup != nil {
+                pendingPrefill = false
+                holdMessage(reply)
+                return
+            }
             if await deliverPrefillOnce() { return }
             setActionNote("starting \(title)…")
             ticks += 1
@@ -10483,12 +10545,255 @@ struct TerminalPaneContent: View {
     /// The reply-bar send action. A pending pre-fill is delivered PROMPT-ONLY
     /// (never rawKeys, at any time); a normal reply uses the usual routing.
     private func sendTapped(_ text: String? = nil, restoresUnsentText: Bool = false) {
+        // A spoken or saved "/compact" is a command too.
+        if offersCommands, case .run(let command) = chatModel.commands.submission(of: text ?? reply) {
+            runOrAsk(command)
+            return
+        }
         // An explicit Send ALWAYS takes over from any pending auto-deliver and goes
         // through the normal prompt path (`send` → agent.prompt, server-gated). It must
         // never be gated on the pre-fill delivery succeeding — that is exactly what could
         // trap the reader on a stuck pre-fill with the reply bar locked.
         pendingPrefill = false
         send(.submitText(text ?? reply), restoresUnsentText: restoresUnsentText)
+    }
+
+    // MARK: Signing omp in from Chat
+
+    /// Why this page's omp cannot answer; nil when it can, and for every other program.
+    private var ompSetup: AgentSetupRequired? {
+        guard ChatPreference.isOmp(agent?.agent), !client.actsAsGuest else { return nil }
+        return agent?.setupRequired
+    }
+
+    /// Messages wait while omp has no login, and behind those that still wait.
+    private var holdsMessages: Bool {
+        ompSetup != nil || chatModel.signIn.nextID != nil
+    }
+
+    /// The most the card may take: all between the header and the composer.
+    private var setupCardRoom: CGFloat {
+        pageHeight - topInset - (bottomSlotHeight - setupCardHeight) - DesignTokens.Space.stackMedium
+    }
+
+    @ViewBuilder
+    private var setupCardView: some View {
+        if showingChat, isForeground, let setup = ompSetup, let signInCapable,
+           let card = agent?.setupCard(canSignIn: signInCapable) {
+            ChatSetupCard(card: card, needsSignIn: setup.needsSignIn, model: chatModel.signIn,
+                          client: client, target: paneID, maxHeight: setupCardRoom,
+                          refresh: { _ = await freshSetup() },
+                          onOpenTerminal: { setMode(.terminal) })
+                .padding(.horizontal, 12)
+                .padding(.vertical, Self.replyBarTopPadding)
+                .transition(AppMotion.opacityTransition)
+        }
+    }
+
+    private var signInTasks: ChatSignInPageTasks {
+        ChatSignInPageTasks(model: chatModel.signIn, client: client, agentKey: agent?.terminalID ?? paneID,
+                            setup: ompSetup, canSend: ChatPreference.isOmp(agent?.agent) && ompSetup == nil,
+                            matched: chatModel.matchedOutgoingIDs, capable: $signInCapable,
+                            onReady: noteSignedIn, release: releaseWaitingMessage)
+    }
+
+    /// Asks the machine itself, past the kept agent list.
+    private func freshSetup() async -> AgentSetupRequired? {
+        guard let live = try? await client.agentGet(target: paneID) else { return ompSetup }
+        adoptLiveAgent(live)
+        paneAgentStore?.sync(agent: live)
+        return live.setupRequired
+    }
+
+    private func noteSignedIn() {
+        let model = chatModel
+        Task {
+            guard let service = await model.signIn.finish() else { return }
+            AppHaptics.notification(.success)
+            await model.commands.noteSignedIn(to: service, rows: model.rowIDs,
+                                              client: commandsCapable ? client : nil, target: paneID)
+        }
+    }
+
+    private func handleSignIn(_ action: ChatSignInAction) {
+        switch action {
+        case .changeModel:
+            guard reply.isEmpty else { return setActionNote("Send or clear your message first.") }
+            reply = "/model "
+            replyFocused = true
+            terminalInputFocused = false
+        case .send(let id):
+            guard !sending, let message = chatModel.signIn.claim(id) else { return }
+            sendWaiting(message)
+        case .takeBack(let id):
+            guard let message = chatModel.signIn.takeBack(id) else { return }
+            reply = reply.isEmpty ? message.prompt : reply + "\n" + message.prompt
+            replyFocused = true
+        }
+    }
+
+    /// Keeps a message until omp can answer. `prompt` is what omp gets, when it is not the text.
+    private func holdMessage(_ text: String, prompt: String? = nil) {
+        withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
+            chatModel.signIn.hold(WaitingMessage(text: text, prompt: prompt ?? text))
+        }
+        acceptChatSend()
+        if reply == text { ChatSendMotion.clearComposer(inChat: true) { reply = "" } }
+        setActionNote(nil)
+    }
+
+    /// Sends the next waiting message once omp itself says it can answer. Its going changes
+    /// `nextID`, which runs this again for the one after it.
+    private func releaseWaitingMessage() async {
+        let signIn = chatModel.signIn
+        while signIn.nextID != nil {
+            try? await Task.sleep(for: .seconds(signIn.retryPause))
+            while sending || autoDelivering, !Task.isCancelled { try? await Task.sleep(for: .seconds(0.3)) }
+            guard !Task.isCancelled else { return }
+            if let live = try? await client.agentGet(target: paneID), live.setupRequired == nil,
+               ChatPreference.isOmp(live.agent), !Task.isCancelled, !sending, let message = signIn.claim() {
+                return sendWaiting(message)
+            }
+            signIn.slowDown()
+        }
+    }
+
+    /// `message` is claimed: it goes out this once, and comes back only when the machine says
+    /// that omp did not get it.
+    private func sendWaiting(_ message: WaitingMessage) {
+        let model = chatModel, signIn = model.signIn
+        let outgoingID = model.initialLoadFailed ? nil : model.stageOutgoing(text: message.text, author: .owner)
+        signIn.drew(message, as: outgoingID)
+        sending = true
+        promptSendEpoch += 1
+        let waitForEarlierKeys = capturePendingKeysWait()
+        func comesBack() {
+            if let outgoingID { model.withdrawOutgoing(outgoingID) }
+            signIn.refused(message)
+        }
+        Task {
+            defer { sending = false }
+            await waitForEarlierKeys()
+            if let outgoingID, !(await model.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
+                return comesBack()
+            }
+            do {
+                try await submitPrompt(pane: paneID, text: message.prompt, outgoingModel: model, outgoingID: outgoingID)
+                signIn.sent(message)
+            } catch let error as APIError {
+                let rejection = PromptRejection(error)
+                guard rejection.mayHaveReachedAgent else {
+                    comesBack()
+                    await refresh()
+                    return
+                }
+                model.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: error))
+                let note = Self.promptRejectionNote(for: error, inChat: true)
+                switch rejection {
+                case .leftInComposer:
+                    signIn.sent(message)
+                    setUnsubmittedPromptNotice(note, outgoingModel: model, outgoingID: outgoingID)
+                case .unconfirmed:
+                    signIn.unconfirmed(message)
+                    setPromptDeliveryNotice(note, outgoingModel: model, outgoingID: outgoingID)
+                default:
+                    signIn.sent(message)
+                    setPromptDeliveryNotice(note, outgoingModel: model, outgoingID: outgoingID)
+                }
+            } catch {
+                model.updateOutgoing(outgoingID, state: .unconfirmed)
+                signIn.unconfirmed(message)
+                setPromptDeliveryNotice("couldn't confirm delivery — check the terminal before sending again",
+                                        outgoingModel: model, outgoingID: outgoingID)
+            }
+            await refresh()
+            await model.refresh(client: client)
+        }
+    }
+
+    // MARK: omp's "/" commands in Chat
+
+    /// The message box takes omp's "/" commands: this page's own chat with an omp agent that is
+    /// awake, on a machine that runs them. Attachments and dictation make the text a message.
+    private var offersCommands: Bool {
+        commandsCapable && showingChat && isForeground && ChatPreference.isOmp(agent?.agent)
+            && wakePhase.isAwake && !replyDictating && replyAttachments.isEmpty
+    }
+
+    private var commandsDrawer: some View {
+        ChatCommandsDrawer(model: chatModel.commands, text: reply, offered: offersCommands,
+                           onOpen: { chatModel.commands.load(client: client, target: paneID) },
+                           onChoose: { chooseCommand($0) },
+                           onBack: { reply = "/" },
+                           onConfirm: { runCommand($0) })
+    }
+
+    /// A hardware keyboard's keys while the list is open.
+    private var commandKeys: ComposerTextField.ListKeys? {
+        let commands = chatModel.commands
+        guard offersCommands, commands.drawer(for: reply) != nil else { return nil }
+        let row = commands.highlighted(for: reply)
+        return ComposerTextField.ListKeys(
+            up: row == nil ? nil : { commands.move(-1, text: reply) },
+            down: row == nil ? nil : { commands.move(1, text: reply) },
+            canPick: { commands.asked != nil || commands.highlighted(for: reply) != nil },
+            pick: { _ = takeCommand(reply) },
+            close: { commands.close(over: reply) },
+            complete: row == nil ? nil : { reply = commands.highlighted(for: reply)?.completion ?? reply })
+    }
+
+    private func openCommands() {
+        reply = "/"
+        replyFocused = true
+        terminalInputFocused = false
+    }
+
+    /// Return and Send while the box may hold a command: confirms the open question, takes the
+    /// highlighted row, or runs the text. False when `text` is an ordinary message.
+    private func takeCommand(_ text: String) -> Bool {
+        guard offersCommands else { return false }
+        let commands = chatModel.commands
+        if let asked = commands.asked {
+            runCommand(asked)
+            return true
+        }
+        // Whether it is a command is not known yet.
+        if commands.drawer(for: text) == .loading { return true }
+        guard let choice = commands.highlighted(for: text)?.choice ?? commands.submission(of: text)
+        else { return false }
+        chooseCommand(choice)
+        return true
+    }
+
+    private func chooseCommand(_ choice: AgentCommandMenu.Choice) {
+        switch choice {
+        case .insert(let text): reply = text
+        case .run(let command): runOrAsk(command)
+        }
+    }
+
+    private func runOrAsk(_ command: String) {
+        let working = agent?.agentStatus == "working" || chatModel.working != nil
+        if working, chatModel.commands.interrupts(command) {
+            chatModel.commands.ask(command)
+        } else {
+            runCommand(command)
+        }
+    }
+
+    private func runCommand(_ command: String) {
+        let model = chatModel
+        let working = agent?.agentStatus == "working" || model.working != nil
+        // A spoken command leaves a typed message in the box.
+        if AgentCommandMenu.opens(for: reply) { reply = "" }
+        model.commands.close(over: reply)
+        setActionNote(nil)
+        Task {
+            guard let refusal = await model.commands.run(command, client: client, target: paneID,
+                                                         rows: model.rowIDs, working: working) else { return }
+            if refusal.restoresText, reply.isEmpty { reply = command }
+            setActionNote(refusal.note)
+        }
     }
 
     /// A Chat send staged its bubble: the light impact and the Send press (none under

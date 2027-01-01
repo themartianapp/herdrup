@@ -80,12 +80,68 @@ struct StablePickerMenu<Value: Hashable, Label: View>: View {
     }
 }
 
-/// What a `StablePickerMenu` offers. Its view stores this on every SwiftUI update, and the
-/// menu reads it when it opens.
+/// A ⋯ menu of actions drawn by `label`, built from `items` each time it opens and never
+/// rebuilt while open. Besides the dropped taps described above, a rebuild replaces the menu's
+/// whole list and so puts it back at its top: at the largest text sizes the agent page's menu is
+/// longer than the screen, and its lower entries could not be reached by scrolling.
+/// The button carries the accessibility element: `title`, `value` and `identifier`.
+struct StableActionsMenu<Label: View>: View {
+    let title: String
+    let identifier: String
+    let value: String?
+    let items: @MainActor () -> [UIMenuElement]
+    let label: (_ pressed: Bool) -> Label
+
+    @State private var model = StablePickerMenuModel()
+    @State private var pressed = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(title: String, identifier: String, value: String? = nil,
+         items: @escaping @MainActor () -> [UIMenuElement],
+         @ViewBuilder label: @escaping (_ pressed: Bool) -> Label) {
+        self.title = title
+        self.identifier = identifier
+        self.value = value
+        self.items = items
+        self.label = label
+    }
+
+    var body: some View {
+        // As in `StablePickerMenu`: nothing observes the model, and no closure captures `self`.
+        model.actions = items
+        model.setPressed = { [pressed = $pressed] in pressed.wrappedValue = $0 }
+        return label(pressed)
+            .accessibilityHidden(true)
+            .overlay {
+                StablePickerMenuButton(model: model, title: title, value: value, identifier: identifier,
+                                       isEnabled: isEnabled)
+            }
+    }
+}
+
+extension UIAction {
+    /// One entry of a `StableActionsMenu`.
+    @MainActor
+    static func entry(_ title: String, systemImage: String, identifier: String? = nil,
+                      attributes: UIMenuElement.Attributes = [],
+                      action: @escaping () -> Void) -> UIAction {
+        var image = UIImage(systemName: systemImage)
+        // Red title, icon in the label colour: as `StableMenuItem` draws a destructive item.
+        if attributes.contains(.destructive) {
+            image = image?.withTintColor(.label, renderingMode: .alwaysOriginal)
+        }
+        let entry = UIAction(title: title, image: image, attributes: attributes) { _ in action() }
+        entry.accessibilityIdentifier = identifier
+        return entry
+    }
+}
+
+/// What a `StablePickerMenu` or `StableActionsMenu` offers. Its view stores this on every
+/// SwiftUI update, and the menu reads it when it opens.
 @MainActor
 private final class StablePickerMenuModel {
     /// The open menu's items, built once per presentation from the current choices.
-    var actions: () -> [UIMenuElement] = { [] }
+    var actions: @MainActor () -> [UIMenuElement] = { [] }
     /// The label's pressed look follows the button's highlight.
     var setPressed: (Bool) -> Void = { _ in }
 }
@@ -95,7 +151,7 @@ private final class StablePickerMenuModel {
 private struct StablePickerMenuButton: UIViewRepresentable {
     let model: StablePickerMenuModel
     let title: String
-    let value: String
+    let value: String?
     let identifier: String
     let isEnabled: Bool
 

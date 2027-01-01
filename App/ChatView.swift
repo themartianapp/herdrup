@@ -57,6 +57,10 @@ final class ChatModelOwner: ObservableObject {
 /// and back keeps what was loaded.
 @MainActor @Observable
 final class ChatModel {
+    /// omp's "/" commands and their answers (#1321).
+    let commands = ChatCommandsModel()
+    /// Signing omp in from here, and the messages that wait for it (#1320).
+    let signIn = ChatSignInModel()
     private(set) var turns: [TranscriptTurn] = []
     private(set) var working: TranscriptWorking?
     private(set) var compacting: TranscriptCompacting?
@@ -208,6 +212,7 @@ final class ChatModel {
     /// The chat's lines, flattened from `turns` and `outgoing` once per change of either
     /// (not per draw), with each row's position by id.
     fileprivate private(set) var rows: [ChatRow] = []
+    var rowIDs: [String] { rows.map(\.id) }
     fileprivate private(set) var rowIndex: [String: Int] = [:]
     /// The final agent reply item ID in each turn, used to place the inline Listen affordance.
     fileprivate private(set) var finalReplyIDs: Set<String> = []
@@ -299,12 +304,21 @@ final class ChatModel {
 
     var initialLoadFailed: Bool { store.initialLoadFailed }
 
+    /// Nothing at all to read in the chat.
+    var isBlank: Bool { rows.isEmpty && commands.cards.isEmpty && !signIn.hasBubbles }
+
     func isOutgoingMatched(_ id: String) -> Bool {
         store.isOutgoingMatched(id)
     }
 
     func canRecoverUnsubmitted(_ id: String?) -> Bool {
         store.canRecoverUnsubmitted(id)
+    }
+
+    /// The agent never got it, and it is kept among the waiting messages.
+    func withdrawOutgoing(_ id: String) {
+        store.withdrawOutgoing(id)
+        WaitTimesRecorder.shared.sendFailed(id: id)
     }
 
     func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = true) async -> Bool {
@@ -1828,6 +1842,7 @@ struct ChatView: View {
     /// Host advertised `guest_tools`: guests may open subagent/review conversations and CI
     /// check details/links on the granted pane. False on older hosts.
     var guestTools: Bool = false
+    var onSignIn: (ChatSignInAction) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatComposerCover) private var composerCover
@@ -1836,6 +1851,7 @@ struct ChatView: View {
     @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
     private var textScale: CGFloat { CGFloat(chatFontSize / ChatTextSize.defaultPoints) }
     @State private var expanded: Set<String> = []
+    @State private var inlinePage = InlinePageController()
     @State private var statusBoardOpen = false
     @State private var chatHeight: CGFloat = 0
     @State private var statusLineHeight: CGFloat = 44
@@ -2040,6 +2056,7 @@ struct ChatView: View {
         .accessibilityValue("turns=\(model.turns.count)")
         .onDisappear {
             model.noteLeft()
+            inlinePage.hide()
             cancelPromptNavigation(clearPending: false)
             highlightClearTask?.cancel()
             highlightClearTask = nil
@@ -2050,7 +2067,10 @@ struct ChatView: View {
         }
         .overlay(alignment: .top) { refreshFailureNotice.padding(.top, topInset) }
         .onChange(of: landed) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
-        .onChange(of: isActive) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
+        .onChange(of: isActive) { _, active in
+            if !active { inlinePage.hide() }
+            if reportsSeenReplies { publishSeenReplies() }
+        }
         .task(id: [isActive, live]) {
             guard isActive else {
                 model.noteLeft()
@@ -2096,6 +2116,10 @@ struct ChatView: View {
         }
         .onChange(of: model.rowsRevision) { _, _ in
             syncOpenGroups()
+            pruneInlinePageIfMissing()
+        }
+        .onChange(of: drawWindow) { _, _ in
+            pruneInlinePageIfMissing()
         }
         .environment(\.chatTextScale, textScale)
         .environment(\.chatSearchQuery, findRequest?.term ?? "")
@@ -2184,7 +2208,7 @@ struct ChatView: View {
                 } else if showsSleepingFallback {
                     sleepingFallback
                         .transition(AppMotion.opacityTransition)
-                } else if model.rows.isEmpty, model.failure == nil, wakePhase.isAwake {
+                } else if model.isBlank, model.failure == nil, wakePhase.isAwake {
                     Text("No messages yet").font(Typography.app(14 * textScale)).foregroundStyle(Palette.textFaint)
                         .transition(AppMotion.opacityTransition)
                 }
@@ -2344,8 +2368,12 @@ struct ChatView: View {
             }
             return slice
         }()
+        let commandCards = model.commands.cards.isEmpty ? [:] : model.commands.cards(below: model.rowIDs)
         return VStack(alignment: .leading, spacing: 10) {
             topSentinel(proxy)
+            if start == 0, let cards = commandCards[""] {
+                ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal) { onSignIn(.changeModel) }
+            }
             ForEach(drawnRows) { row in
                 chatRow(row, hits: hitsByRow[row.id] ?? [], actions: actions)
                     .equatable()
@@ -2363,6 +2391,13 @@ struct ChatView: View {
                     #endif
                     .id(row.id)
                     .transition(rowTransition(row))
+                if let cards = commandCards[row.id] {
+                    ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal) { onSignIn(.changeModel) }
+                }
+            }
+            if model.signIn.hasBubbles {
+                ChatWaitingMessages(model: model.signIn, chatIsEmpty: model.rows.isEmpty,
+                                    onAction: onSignIn)
             }
             sessionFooter
         }
@@ -2817,6 +2852,10 @@ struct ChatView: View {
                 }
             }
         }
+        let activeInlineFileID: String? = {
+            guard case .item(.reply(let replyID, _, _)) = row else { return nil }
+            return inlinePage.activeFileID(in: replyID)
+        }()
         return ChatRowView(
             row: row, viewer: viewer, client: client, live: live, showDetails: rowShowDetails,
             working: rowWorking,
@@ -2833,12 +2872,25 @@ struct ChatView: View {
             formsSupported: model.formsSupported, formDraft: formDraft,
             replyImageContext: replyImageContext,
             showsListenButton: showsListenButton,
+            activeInlineFileID: activeInlineFileID,
+            inlineChatHeight: activeInlineFileID != nil ? chatHeight : 0,
             hits: hits, query: hits.isEmpty ? "" : searchKey.query,
             selectedHitID: hits.isEmpty ? nil : selectedSearchHit,
             highlighted: highlightedRowID == row.id,
             arrivalOrder: model.arrivalOrder(for: row.id),
             arrivedPartOrders: model.arrivedPartOrders(for: row.id),
             actions: actions)
+    }
+
+    private func pruneInlinePageIfMissing() {
+        guard inlinePage.active != nil else { return }
+        let start = drawnStart
+        guard start < model.rows.count else {
+            inlinePage.hide()
+            return
+        }
+        let visibleReplyIDs = Set(model.rows[start...].compactMap(\.replyEntryID))
+        inlinePage.hideIfMissing(validReplyIDs: visibleReplyIDs)
     }
 
     private var rowActions: ChatRowActions {
@@ -2950,6 +3002,15 @@ struct ChatView: View {
             openTopic: onOpenTopic,
             listen: { replyID, text in
                 ReplyListener.shared.listen(id: replyID, text: text)
+            },
+            toggleInlinePage: { replyID, fileID in
+                let key = InlinePageKey(replyID: replyID, fileID: fileID)
+                let opening = !inlinePage.isShowing(key)
+                holdChatForBubbleResize(opening: opening, settle: true)
+                inlinePage.toggle(key)
+            },
+            inlinePageHeightChanged: {
+                holdChatForBubbleResize(opening: true, settle: true)
             })
     }
 
@@ -4889,6 +4950,15 @@ private struct ChatRowActions {
     let openTopic: ((String) -> Void)?
     /// Speaks an agent reply aloud via `ReplyListener`.
     let listen: (_ replyID: String, _ text: String) -> Void
+    /// Shows or hides an interactive agent page inline under its reply card.
+    let toggleInlinePage: (_ replyID: String, _ fileID: String) -> Void
+    /// Keeps the chat scroll position steady when a running inline page changes height.
+    let inlinePageHeightChanged: () -> Void
+}
+
+/// The widest a message of the owner gets.
+func chatPromptBubbleMaxWidth(_ sizeClass: UserInterfaceSizeClass?) -> CGFloat {
+    sizeClass == .regular ? 480 : 296
 }
 
 /// One line of the chat list, drawn from its inputs alone. `Equatable` over everything it
@@ -4937,6 +5007,10 @@ private struct ChatRowView: View, Equatable {
     let replyImageContext: ChatReplyImageContext?
     /// True on the final assistant `.reply` row of a turn to show the compact Listen button.
     let showsListenButton: Bool
+    /// File ID currently running inline under this reply row, or `nil`.
+    let activeInlineFileID: String?
+    /// Chat viewport height, populated only on the row showing an inline page.
+    let inlineChatHeight: CGFloat
     /// The search's excerpts under the row. Without a hit the query and selection are left
     /// out too, so a search touches only the rows it finds.
     let hits: [TranscriptSearchHit]
@@ -4983,6 +5057,8 @@ private struct ChatRowView: View, Equatable {
             && lhs.formDraft === rhs.formDraft
             && lhs.replyImageContext == rhs.replyImageContext
             && lhs.showsListenButton == rhs.showsListenButton
+            && lhs.activeInlineFileID == rhs.activeInlineFileID
+            && lhs.inlineChatHeight == rhs.inlineChatHeight
             && lhs.hits == rhs.hits
             && lhs.query == rhs.query
             && lhs.selectedHitID == rhs.selectedHitID
@@ -5060,8 +5136,16 @@ private struct ChatRowView: View, Equatable {
                         hostId: ""
                     )
                     if !replyFiles.isEmpty {
-                        ChatFileCardsList(files: replyFiles)
-                            .padding(.top, DesignTokens.Space.stackTight)
+                        ChatFileCardsList(
+                            files: replyFiles,
+                            activeInlineFileID: activeInlineFileID,
+                            chatHeight: inlineChatHeight,
+                            onToggleInline: { file in
+                                actions.toggleInlinePage(replyID, file.id)
+                            },
+                            onInlineHeightChange: actions.inlinePageHeightChanged
+                        )
+                        .padding(.top, DesignTokens.Space.stackTight)
                     }
                 }
                 if showsListenButton {
@@ -5160,7 +5244,7 @@ private struct ChatRowView: View, Equatable {
         }
     }
 
-    private var promptBubbleMaxWidth: CGFloat { sizeClass == .regular ? 480 : 296 }
+    private var promptBubbleMaxWidth: CGFloat { chatPromptBubbleMaxWidth(sizeClass) }
 
     @ViewBuilder
     private func promptBubble(_ prompt: ChatPrompt) -> some View {
