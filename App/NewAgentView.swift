@@ -467,11 +467,11 @@ struct NewAgentView: View {
             account = ""
         }
         if !kindPicked {
-            if let last = UserDefaults.standard.string(forKey: Self.lastKindKey), menuKinds.contains(last) {
-                kind = last
-            } else if !menuKinds.contains(kind) {
-                kind = menuKinds.first ?? kind
-            }
+            kind = NewAgentDefaultKind.pick(
+                offered: menuKinds,
+                last: UserDefaults.standard.string(forKey: Self.lastKindKey),
+                current: kind
+            )
         }
         kindsSettled = true
         await loadAccounts()
