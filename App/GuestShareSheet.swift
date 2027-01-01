@@ -101,8 +101,8 @@ struct GuestShareSheet: View {
     enum ShareTarget {
         case agent(AgentInfo, fallbackTitle: String)
         /// The folder, and the agents a guest would see in it now
-        /// (`AgentFolder.guestVisibleAgents`).
-        case folder(AgentFolder, agents: [AgentInfo])
+        /// (`AgentFolder.guestVisibleAgents`), and how many more sleep.
+        case folder(AgentFolder, agents: [AgentInfo], asleep: Int)
     }
 
     let client: HerdrClient
@@ -113,9 +113,9 @@ struct GuestShareSheet: View {
         self.shareTarget = .agent(agent, fallbackTitle: fallbackTitle)
     }
 
-    init(client: HerdrClient, folder: AgentFolder, agents: [AgentInfo]) {
+    init(client: HerdrClient, folder: AgentFolder, agents: [AgentInfo], asleep: Int) {
         self.client = client
-        self.shareTarget = .folder(folder, agents: agents)
+        self.shareTarget = .folder(folder, agents: agents, asleep: asleep)
     }
 
     @AppStorage(GuestOwnerName.storageKey) private var ownerName = ""
@@ -149,24 +149,26 @@ struct GuestShareSheet: View {
         case .agent(let agent, let fallbackTitle):
             let r = GuestRoute(agent: agent)
             return r.local(agent.name).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackTitle
-        case .folder(let folder, _):
+        case .folder(let folder, _, _):
             return folder.name
         }
     }
 
-    /// What the guest will see: the live members, counted and named from one snapshot.
-    private var folderSummaryLine: String? {
-        guard case .folder(let folder, let agents) = shareTarget else { return nil }
+    /// What the guest will see: the live members, counted and named from one snapshot, then
+    /// how many sleep.
+    private var folderSummaryLines: [String] {
+        guard case .folder(let folder, let agents, let asleep) = shareTarget else { return [] }
+        let asleepNote = McpConnectModel.asleepNote(asleep)
         let visible = agents.compactMap(\.name)
         if visible.isEmpty {
-            return folder.members.isEmpty
+            return [asleepNote ?? (folder.members.isEmpty
                 ? "Empty folder. Added agents appear automatically."
-                : "No live agents in this folder now · they appear when they're running."
+                : "No live agents in this folder now · they appear when they're running.")]
         }
         let preview = visible.prefix(4).joined(separator: ", ")
         let extra = visible.count > 4 ? " +\(visible.count - 4)" : ""
         let noun = visible.count == 1 ? "agent" : "agents"
-        return "\(visible.count) live \(noun) in folder: \(preview)\(extra)"
+        return ["\(visible.count) live \(noun) in folder: \(preview)\(extra)", asleepNote].compactMap { $0 }
     }
 
     private var machineLabel: String {
@@ -214,15 +216,17 @@ struct GuestShareSheet: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 22)
-                if let folderSummaryLine {
+                if isFolder {
                     GuestStyle.card {
                         HStack(spacing: DesignTokens.Space.stackLarge) {
                             Image(systemName: "folder")
                                 .font(Typography.app(14))
                                 .foregroundStyle(Palette.textDim)
-                            Text(folderSummaryLine)
-                                .font(Typography.app(13)).foregroundStyle(Palette.textDim)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                                ForEach(folderSummaryLines, id: \.self) { Text($0) }
+                            }
+                            .font(Typography.app(13)).foregroundStyle(Palette.textDim)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(.horizontal, DesignTokens.Space.screenInset)
                         .padding(.vertical, DesignTokens.Space.stackLarge)
@@ -429,7 +433,7 @@ struct GuestShareSheet: View {
                     target: route.target, name: name, ownerName: owner, machineLabel: machineLabel,
                     ttlSecs: ShareLinkURL.ttlSecs, machine: route.machine, shareGram: gram)
             }
-        case .folder(let folder, let agents):
+        case .folder(let folder, let agents, _):
             maker.create(
                 request(terminalIDs: agents.compactMap(\.terminalID), agentNames: agents.compactMap(\.name)),
                 client: client, machine: nil

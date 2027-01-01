@@ -179,7 +179,7 @@ struct SavedGramRow: View {
 
     var body: some View {
         GramLoneMessage(
-            text: saved.text, sender: saved.from, mine: mine,
+            text: saved.text, sender: saved.from, mine: mine, date: saved.createdAt,
             hasCard: saved.file != nil || saved.expiredFile != nil,
             menu: { menu },
             header: { header },

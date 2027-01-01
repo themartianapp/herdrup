@@ -149,6 +149,16 @@ final class GramTests: XCTestCase {
         // newest message (g1) before; with nothing unread it still opens there (below).
         assertOpensAtTheUnreadRule(app, count: 3)
 
+        // g4 and g3 are one vetrina group, 30 seconds apart: the second shows its time too,
+        // under its picture.
+        let time = app.staticTexts["gram-time-g3"]
+        XCTAssertTrue(time.exists(within: 5), "the second message of a group should show its time")
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("jmm")
+        XCTAssertEqual(time.label, "Received \(formatter.string(from: Date(timeIntervalSince1970: 1_723_041_160)))")
+        XCTAssertGreaterThanOrEqual(time.frame.minY, app.otherElements["gram-bubble-g3"].frame.maxY,
+                                    "the time sits under the message, never on it")
+
         attach(app, "gram-page")
     }
 
