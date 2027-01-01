@@ -1238,6 +1238,7 @@ public struct McpGatewayClient: Sendable {
         case "not_found": return .message("This connection no longer exists.")
         case "connection_ended": return .message("This connection has ended.")
         case "duplicate_host": return .message("The connection already has this machine. Close this and try again.")
+        case "duplicate_grant": return .message("This machine could not be added. Close this and try again.")
         case "too_many_machines":
             return .message("A connection can have at most \(McpConnectModel.maxMachines) machines.")
         case "last_machine": return .message("This is the connection's last machine. Revoke the connection instead.")
