@@ -518,7 +518,7 @@ public struct AgentSignInFlow: Equatable, Sendable {
     }
 
     private func answersByItself(_ signIn: AgentSignIn) -> Bool {
-        guard signIn.state == .waiting, let input = signIn.input else { return false }
+        guard signIn.provider == "github-copilot", signIn.state == .waiting, let input = signIn.input else { return false }
         return input.kind == .text && !input.retry && !answered.contains(signIn.id)
     }
 

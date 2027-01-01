@@ -148,12 +148,23 @@ final class AgentSignInTests: XCTestCase {
         let question = #","input":{"kind":"text","prompt":"GitHub Enterprise URL/domain"}"#
         var flow = AgentSignInFlow()
         let attempt = flow.start("github-copilot")
-        flow.received(try signIn("waiting", question), attempt: attempt)
+        flow.received(try signIn("waiting", provider: "github-copilot", question), attempt: attempt)
         XCTAssertNil(flow.step(named: "GitHub")?.field)
         XCTAssertTrue(flow.takeEmptyAnswer())
         XCTAssertFalse(flow.takeEmptyAnswer())
         // Still asked: now it is for the user, who may also leave it empty.
         XCTAssertEqual(flow.step(named: "GitHub")?.field?.allowsEmpty, true)
+    }
+
+    func testAnotherServicesTextQuestionIsForTheUser() throws {
+        let question = #","input":{"kind":"text","prompt":"Your server's address"}"#
+        var flow = AgentSignInFlow()
+        let attempt = flow.start("ollama")
+        flow.received(try signIn("waiting", provider: "ollama", question), attempt: attempt)
+        XCTAssertFalse(flow.takeEmptyAnswer())
+        let field = flow.step(named: "Ollama")?.field
+        XCTAssertEqual(field?.label, "Your server's address")
+        XCTAssertEqual(field?.allowsEmpty, true)
     }
 
     // MARK: What can go wrong
