@@ -945,7 +945,7 @@ struct InteractivePageWebView: UIViewRepresentable {
 
         private func startHeartbeat(on webView: WKWebView) {
             heartbeatTask?.cancel()
-            isUnresponsive = false
+            setUnresponsive(false, on: webView)
             let interval = sandboxConfig.heartbeatInterval
             let timeout = sandboxConfig.heartbeatTimeout
             heartbeatTask = Task { @MainActor [weak self, weak webView] in
@@ -956,17 +956,24 @@ struct InteractivePageWebView: UIViewRepresentable {
                     guard !self.isTornDown, !Task.isCancelled else { return }
                     if !alive {
                         if !self.isUnresponsive {
-                            self.isUnresponsive = true
+                            self.setUnresponsive(true, on: webView)
                             self.onStateChange?(.unresponsive)
                         }
                     } else if self.isUnresponsive {
-                        self.isUnresponsive = false
+                        self.setUnresponsive(false, on: webView)
                         self.onStateChange?(.ready)
                     } else if self.onContentHeightChange != nil {
                         self.measureHeight(in: webView)
                     }
                 }
             }
+        }
+
+        /// VoiceOver waits a minute and more for an answer of a page that hangs, and could not
+        /// reach Stop in the meantime: it passes over such a page.
+        private func setUnresponsive(_ value: Bool, on webView: WKWebView) {
+            isUnresponsive = value
+            webView.accessibilityElementsHidden = value
         }
 
         private func probeAlive(webView: WKWebView, timeout: Duration) async -> Bool {
