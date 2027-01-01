@@ -615,6 +615,57 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(board.gone(within: 5), "the status line closes the board")
     }
 
+    /// What other people wrote stands on the left under their name and how they wrote it; a long
+    /// message folds, and keeps its line breaks when it opens (owner 2026-12-31, option 1).
+    func testGuestMessagesStandOnTheLeftWithNameAndApp() {
+        let app = launch("chatview", ["HERDR_MOCK_GUEST_MESSAGES": "1", "HERDR_MOCK_SHARE_LINKS": "1",
+                                      "HERDR_MOCK_ACCOUNT_PEOPLE": "1"])
+        openAgent("herdr-app", in: app)
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+        let senders = app.descendants(matching: .any).matching(identifier: "chat-guest-sender")
+        func sender(_ start: String) -> XCUIElement {
+            senders.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+        }
+        for start in ["Kira, via AI app, ", "Maya, via HerdrUp, ", "Nike, via Claude, "] {
+            XCTAssertTrue(sender(start).exists(within: 8), "\(start)\n\(app.debugDescription)")
+        }
+        XCTAssertEqual(senders.count, 3, "the owner's own message has no name over it")
+        attach(app, "guest-messages-newest")
+
+        let more = app.buttons["chat-guest-more"].firstMatch
+        XCTAssertTrue(more.exists(within: 5), "the long message folds")
+        for _ in 0..<8 where !more.isHittableOnScreen { chat.swipeDown(velocity: .slow) }
+        XCTAssertTrue(more.waitForHittable(timeout: 5), app.debugDescription)
+        more.waitForSettledFrame()
+        XCTAssertEqual(more.label, "Show more")
+        XCTAssertLessThan(sender("Nike").frame.minX, chat.frame.midX, "a guest stands on the left")
+        attach(app, "guest-messages-folded")
+        let fullText = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "no terminal.\n2. Every error")).firstMatch
+        XCTAssertFalse(fullText.exists)
+        more.tap()
+        XCTAssertTrue(fullText.exists(within: 5), "the open message keeps its line breaks")
+        XCTAssertTrue(poll(5, every: 0.2) { more.label == "Show less" })
+        attach(app, "guest-messages-open")
+    }
+
+    /// A guest sees their own messages without a name, the owner by name only, and never which
+    /// AI app another guest uses.
+    func testAGuestSeesTheOwnerAndOtherGuestsOnTheLeft() {
+        let app = launch("guestchat", ["HERDR_MOCK_GUEST_MESSAGES": "1"])
+        let chat = app.otherElements["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 12))
+        let senders = app.descendants(matching: .any).matching(identifier: "chat-guest-sender")
+        XCTAssertTrue(senders.matching(NSPredicate(format: "label BEGINSWITH 'Noor, via AI app, '"))
+            .firstMatch.exists(within: 8), app.debugDescription)
+        XCTAssertEqual(senders.count, 2, "the reader's own message has no name over it")
+        XCTAssertEqual(senders.matching(NSPredicate(format: "label CONTAINS 'via'")).count, 1,
+                       "the owner has a name and a time only")
+        attach(app, "guest-messages-as-a-guest")
+    }
+
     /// `HERDR_MOCK_JOB_TIMELINE=1` (owner pick, 2026-12-29): a running job's reports share one
     /// timeline rail, long runs fold middle reports behind "N more reports", and tapping a report
     /// opens the note sheet with the command and full output. Attaches pictures on iPhone and iPad.
