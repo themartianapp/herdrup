@@ -1012,8 +1012,10 @@ struct ChatToolsPanel<Terminal: View>: View {
         } else {
             #if DEBUG
             let fixtureData = SidePanelFixture.current?.preloadedData(for: file)
+            let fixtureLoader = SidePanelFixture.current?.pageAssetLoader(for: file)
             #else
             let fixtureData: Data? = nil
+            let fixtureLoader: InteractivePageAssetLoader? = nil
             #endif
             DocumentCommentStage(
                 file: file,
@@ -1024,6 +1026,7 @@ struct ChatToolsPanel<Terminal: View>: View {
                     file: file,
                     controls: $tools.viewerControls,
                     preloadedData: fixtureData,
+                    pageAssetLoader: fixtureLoader,
                     agentWorkingDirectory: agent?.workingDirectory,
                     keptFor: ChatToolsAgentKey(machine: hostID, paneID: paneID),
                     reloadTrigger: tools.panel.openGeneration(for: file.id),

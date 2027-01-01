@@ -18,6 +18,9 @@ enum ChatFileViewerFixtureName: String, CaseIterable, Identifiable {
     case textMarkdown = "text-markdown"
     case textSource = "text-source"
     case audioSample = "audio-sample"
+    case docxSample = "docx-sample"
+    case pptxSample = "pptx-sample"
+    case xlsxSample = "xlsx-sample"
     case brokenFile = "broken-file"
     case unsupportedArchive = "unsupported-archive"
 
@@ -34,9 +37,43 @@ struct ChatFileViewerGallery: View {
         return .cardsAndThumbnails
     }()
     @State private var controls: [ViewerControl] = []
+    @State private var saveTrigger = 0
+    @State private var shareTrigger = 0
 
     var body: some View {
         VStack(spacing: 0) {
+            if selectedFixture != .cardsAndThumbnails {
+                HStack(spacing: DesignTokens.Space.stackSmall) {
+                    Spacer(minLength: 0)
+                    Button {
+                        saveTrigger += 1
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: DesignTokens.Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: DesignTokens.Size.control, height: DesignTokens.Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Save")
+                    .accessibilityIdentifier("chat-file-gallery-save")
+
+                    Button {
+                        shareTrigger += 1
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: DesignTokens.Size.icon - 2, weight: .medium))
+                            .foregroundStyle(Palette.textDim)
+                            .frame(width: DesignTokens.Size.control, height: DesignTokens.Size.control)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Share")
+                    .accessibilityIdentifier("chat-file-gallery-share")
+                }
+                .padding(.horizontal, DesignTokens.Space.screenInset)
+                .padding(.vertical, DesignTokens.Space.stackSmall)
+            }
             fixtureStage
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
@@ -60,7 +97,9 @@ struct ChatFileViewerGallery: View {
             ChatFileViewer(
                 file: Self.pdfFile,
                 controls: $controls,
-                preloadedData: Self.makeSamplePDF()
+                preloadedData: Self.makeSamplePDF(),
+                saveTrigger: saveTrigger,
+                shareTrigger: shareTrigger
             )
         case .sheetCSV:
             ChatFileViewer(
@@ -96,7 +135,33 @@ struct ChatFileViewerGallery: View {
             ChatFileViewer(
                 file: Self.audioFile,
                 controls: $controls,
-                preloadedData: Self.makeSampleWAV()
+                preloadedData: Self.makeSampleWAV(),
+                saveTrigger: saveTrigger,
+                shareTrigger: shareTrigger
+            )
+        case .docxSample:
+            ChatFileViewer(
+                file: Self.docxFile,
+                controls: $controls,
+                preloadedData: Self.makeSampleDOCX(),
+                saveTrigger: saveTrigger,
+                shareTrigger: shareTrigger
+            )
+        case .pptxSample:
+            ChatFileViewer(
+                file: Self.slidesFile,
+                controls: $controls,
+                preloadedData: Self.makeSamplePPTX(),
+                saveTrigger: saveTrigger,
+                shareTrigger: shareTrigger
+            )
+        case .xlsxSample:
+            ChatFileViewer(
+                file: Self.xlsxFile,
+                controls: $controls,
+                preloadedData: Self.makeSampleXLSX(),
+                saveTrigger: saveTrigger,
+                shareTrigger: shareTrigger
             )
         case .brokenFile:
             ChatFileViewer(
@@ -255,6 +320,19 @@ struct ChatFileViewerGallery: View {
         kind: .slides,
         mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         size: 1_240_000,
+        namedAt: nowMs,
+        exists: true,
+        paneId: "%1",
+        hostId: "fixture"
+    )
+
+    private static let xlsxFile = ChatFile(
+        id: "fix-xlsx",
+        title: "December workbook",
+        path: "data/december-workbook.xlsx",
+        kind: .sheet,
+        mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        size: 18_400,
         namedAt: nowMs,
         exists: true,
         paneId: "%1",
@@ -493,6 +571,211 @@ struct ChatFileViewerGallery: View {
             appendLE(sample)
         }
         return data
+    }
+
+    /// Minimal valid invented OOXML `.docx` built in memory for QuickLook simulator checks.
+    static func makeSampleDOCX() -> Data {
+        let contentTypes = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+          <Default Extension="xml" ContentType="application/xml"/>
+          <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        </Types>
+        """
+        let rels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+        </Relationships>
+        """
+        let document = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:r><w:t>Seasonal Catalog Brief</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Invented winter gift box summary: 312 orders in December.</w:t></w:r></w:p>
+          </w:body>
+        </w:document>
+        """
+        return makeStoredZip([
+            ("[Content_Types].xml", Data(contentTypes.utf8)),
+            ("_rels/.rels", Data(rels.utf8)),
+            ("word/document.xml", Data(document.utf8)),
+        ])
+    }
+
+    /// Minimal valid invented OOXML `.pptx` built in memory for QuickLook simulator checks.
+    static func makeSamplePPTX() -> Data {
+        let contentTypes = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+          <Default Extension="xml" ContentType="application/xml"/>
+          <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+          <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+        </Types>
+        """
+        let rels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+        </Relationships>
+        """
+        let pres = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+          <p:sldSz cx="9144000" cy="6858000"/>
+        </p:presentation>
+        """
+        let presRels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+        </Relationships>
+        """
+        let slide1 = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+            <p:grpSpPr/>
+            <p:sp>
+              <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+              <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="1828800"/></a:xfrm></p:spPr>
+              <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Quarterly Review Deck — 312 Orders</a:t></a:r></a:p></p:txBody>
+            </p:sp>
+          </p:spTree></p:cSld>
+        </p:sld>
+        """
+        return makeStoredZip([
+            ("[Content_Types].xml", Data(contentTypes.utf8)),
+            ("_rels/.rels", Data(rels.utf8)),
+            ("ppt/presentation.xml", Data(pres.utf8)),
+            ("ppt/_rels/presentation.xml.rels", Data(presRels.utf8)),
+            ("ppt/slides/slide1.xml", Data(slide1.utf8)),
+        ])
+    }
+
+    /// Minimal valid invented OOXML `.xlsx` built in memory for QuickLook simulator checks.
+    static func makeSampleXLSX() -> Data {
+        let contentTypes = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+          <Default Extension="xml" ContentType="application/xml"/>
+          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+        </Types>
+        """
+        let rels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+        </Relationships>
+        """
+        let workbook = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="December" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>
+        """
+        let wbRels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+        </Relationships>
+        """
+        let sheet1 = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Orders</t></is></c></row>
+            <row r="2"><c r="A2" t="inlineStr"><is><t>Gift box</t></is></c><c r="B2"><v>140</v></c></row>
+            <row r="3"><c r="A3" t="inlineStr"><is><t>Candle set</t></is></c><c r="B3"><v>98</v></c></row>
+          </sheetData>
+        </worksheet>
+        """
+        return makeStoredZip([
+            ("[Content_Types].xml", Data(contentTypes.utf8)),
+            ("_rels/.rels", Data(rels.utf8)),
+            ("xl/workbook.xml", Data(workbook.utf8)),
+            ("xl/_rels/workbook.xml.rels", Data(wbRels.utf8)),
+            ("xl/worksheets/sheet1.xml", Data(sheet1.utf8)),
+        ])
+    }
+
+    /// Minimal uncompressed (STORE, method 0) ZIP archive writer for invented OOXML fixtures.
+    private static func makeStoredZip(_ entries: [(String, Data)]) -> Data {
+        func crc32(_ bytes: Data) -> UInt32 {
+            var crc: UInt32 = 0xFFFF_FFFF
+            for b in bytes {
+                crc ^= UInt32(b)
+                for _ in 0..<8 {
+                    crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+                }
+            }
+            return ~crc
+        }
+        func appendLE<T: FixedWidthInteger>(_ out: inout Data, _ v: T) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+
+        var archive = Data()
+        var central = Data()
+        for (name, body) in entries {
+            let nameData = Data(name.utf8)
+            let checksum = crc32(body)
+            let localOffset = UInt32(archive.count)
+            // Local file header
+            appendLE(&archive, UInt32(0x0403_4B50))
+            appendLE(&archive, UInt16(20)) // version needed
+            appendLE(&archive, UInt16(0))  // flags
+            appendLE(&archive, UInt16(0))  // compression = STORE
+            appendLE(&archive, UInt16(0))  // mod time
+            appendLE(&archive, UInt16(0))  // mod date
+            appendLE(&archive, checksum)
+            appendLE(&archive, UInt32(body.count))
+            appendLE(&archive, UInt32(body.count))
+            appendLE(&archive, UInt16(nameData.count))
+            appendLE(&archive, UInt16(0))  // extra len
+            archive.append(nameData)
+            archive.append(body)
+
+            // Central directory header
+            appendLE(&central, UInt32(0x0201_4B50))
+            appendLE(&central, UInt16(20)) // version made by
+            appendLE(&central, UInt16(20)) // version needed
+            appendLE(&central, UInt16(0))  // flags
+            appendLE(&central, UInt16(0))  // STORE
+            appendLE(&central, UInt16(0))  // mod time
+            appendLE(&central, UInt16(0))  // mod date
+            appendLE(&central, checksum)
+            appendLE(&central, UInt32(body.count))
+            appendLE(&central, UInt32(body.count))
+            appendLE(&central, UInt16(nameData.count))
+            appendLE(&central, UInt16(0))  // extra len
+            appendLE(&central, UInt16(0))  // comment len
+            appendLE(&central, UInt16(0))  // disk start
+            appendLE(&central, UInt16(0))  // internal attrs
+            appendLE(&central, UInt32(0))  // external attrs
+            appendLE(&central, localOffset)
+            central.append(nameData)
+        }
+        let centralOffset = UInt32(archive.count)
+        archive.append(central)
+        // End of central directory
+        appendLE(&archive, UInt32(0x0605_4B50))
+        appendLE(&archive, UInt16(0))
+        appendLE(&archive, UInt16(0))
+        appendLE(&archive, UInt16(entries.count))
+        appendLE(&archive, UInt16(entries.count))
+        appendLE(&archive, UInt32(central.count))
+        appendLE(&archive, centralOffset)
+        appendLE(&archive, UInt16(0))
+        return archive
     }
 }
 #endif
