@@ -6,7 +6,7 @@ import HerdrKit
 /// (`v2-A.png` report view and `v2-H.png` "Made in this chat" start page) on iPhone and iPad.
 /// Activated via launch env `HERDR_SIDE_PANEL_FIXTURE=report` or `HERDR_SIDE_PANEL_FIXTURE=start`.
 @MainActor
-enum SidePanelFixture {
+enum SidePanelFixture: Equatable {
     case report
     case start
     case browser
