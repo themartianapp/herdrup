@@ -7474,6 +7474,8 @@ struct TerminalPaneContent: View {
     @State private var topicsCapable = false
     /// The machine runs omp's "/" commands from Chat (`agent_commands`).
     @State private var commandsCapable = false
+    /// The machine can sign omp in from here (`agent_signin`); asked when omp has no login.
+    @State private var signInCapable: Bool?
     /// `transcriptCapable` has its answer (or the capability check failed).
     @State private var capabilitiesResolved = false
     /// Per-agent push mute, toggled from the header's ⋯ menu (keyed by this pane's
@@ -7617,8 +7619,13 @@ struct TerminalPaneContent: View {
     @State private var bottomChromeHeight: CGFloat = 0
     /// Height of the quiet centered Notice N3 caption below the composer in Chat mode.
     @State private var chatNoteHeight: CGFloat = 0
+    /// The sign-in card above the composer, 0 without one. It takes its room from the chat, so
+    /// the newest messages stay above it.
+    @State private var setupCardHeight: CGFloat = 0
+    /// The chat or terminal and the bottom block together, whatever the card takes of it.
+    @State private var pageHeight: CGFloat = 0
     private var totalBottomChromeHeight: CGFloat {
-        bottomChromeHeight + (showingChat ? chatNoteHeight : 0)
+        bottomChromeHeight + (showingChat ? chatNoteHeight + setupCardHeight : 0)
     }
     private static let replyBarTopPadding: CGFloat = 4
     private static let replyBarBottomPadding: CGFloat = 8
@@ -7930,7 +7937,11 @@ struct TerminalPaneContent: View {
                                     agyCapable: transcriptAgyCapable,
                                     claudeCapable: transcriptClaudeCapable,
                                     codexCapable: transcriptCodexCapable)
-            && (!chatModel.unsupported || (!wakePhase.isAwake && chatModel.unsupportedRecoverable))
+            && (!chatModel.unsupported || (keepsRefusedChat && chatModel.unsupportedRecoverable))
+    }
+    /// omp without a login may have no conversation yet; its chat is where the sign-in is.
+    private var keepsRefusedChat: Bool {
+        !wakePhase.isAwake || ompSetup != nil || chatModel.signIn.wasNeeded
     }
     /// The one prompt-history availability input (#1242): the history button, its popover or
     /// sheet, and the selection handler below all read this value, resolved once from Chat
@@ -8287,7 +8298,7 @@ struct TerminalPaneContent: View {
                                      }
                                  },
                                  reportsSeenReplies: promptLog != nil,
-                                 topInset: topInset, onOpenFile: openChatFile)
+                                 topInset: topInset, onOpenFile: openChatFile, onSignIn: handleSignIn)
                         // A composer keystroke redraws this page; the chat skips it
                         // (`ChatView ==`), so typing never re-evaluates the transcript.
                         .equatable()
@@ -8371,6 +8382,9 @@ struct TerminalPaneContent: View {
                             }
                             .animation(AppMotion.fade(reduceMotion: reduceMotion), value: actionNote)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomChromeHeight = $0 }
+                            VStack(spacing: 0) { setupCardView }
+                                .conversationColumn(showingChat)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setupCardHeight = $0 }
                             // The terminal's height no longer depends on the composer, so it
                             // is a stable measure of the room the composer grows over.
                             ComposerDraftScope {
@@ -8412,6 +8426,7 @@ struct TerminalPaneContent: View {
                         }
                     }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
             .padding(.trailing, dockedToolsTrailingInset)
             // Keep the chat mounted, but show only the pane ground through the full-size
             // panel's margins. A phone sheet still needs the chat behind it.
@@ -8623,6 +8638,7 @@ struct TerminalPaneContent: View {
         // keyboard owner when it backgrounds so a hidden keep-mounted pane cannot
         // retain the software keyboard. Leaving the pane stops its attachments' uploads
         // (a send already waiting on one keeps it); coming back picks them up again.
+        .modifier(signInTasks)
         .onChange(of: chatModel.matchedOutgoingIDs) { _, matched in
             if let id = actionNoteOutgoingID, matched.contains(id) {
                 setActionNote(nil)
@@ -9833,6 +9849,11 @@ struct TerminalPaneContent: View {
     /// message), so a send that definitely did not land puts it there instead of losing it.
     private func send(_ action: InputAction, recoveryEpoch: Int? = nil, restoresUnsentText: Bool = false,
                       forSideTerminal: Bool = false, onKeyOutcome: ((String?) -> Void)? = nil) {
+        if case .submitText(let text) = action, !text.isEmpty, replyAttachments.isEmpty,
+           showingChat, !forSideTerminal, holdsMessages {
+            holdMessage(text)
+            return
+        }
         if case .submitText(let text) = action, !text.isEmpty, wakePhase.isSleepingOrFailed {
             let since = wakePhase.sinceUnixMs ?? agent?.hibernatedSinceUnixMs
             localWakePhase = localWakePhase.beginningWake(sinceUnixMs: since)
@@ -10057,6 +10078,11 @@ struct TerminalPaneContent: View {
                     } else if rejection.mayHaveReachedAgent {
                         setPromptDeliveryNotice(Self.promptRejectionNote(for: apiError, inChat: showingChat),
                                                 outgoingModel: outgoingModel, outgoingID: outgoingID)
+                    } else if let outgoingModel, case .submitText(let text) = action,
+                              apiError.code == "agent_blocked", await freshSetup() != nil {
+                        // omp lost its login before this page heard of it.
+                        if let outgoingID { outgoingModel.withdrawOutgoing(outgoingID) }
+                        holdMessage(text)
                     } else {
                         setActionNote(Self.promptRejectionNote(for: apiError, inChat: showingChat))
                         restoreClearedReply()
@@ -10104,7 +10130,9 @@ struct TerminalPaneContent: View {
         }
 
         let outgoingModel = showingChat ? chatModel : nil
-        let canStageBubble = outgoingModel.map { !$0.initialLoadFailed } ?? false
+        // The files go up now; the message that names them waits for the sign-in.
+        let holds = outgoingModel != nil && holdsMessages
+        let canStageBubble = !holds && (outgoingModel.map { !$0.initialLoadFailed } ?? false)
         let outgoingID = canStageBubble ? withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
             outgoingModel?.stageOutgoing(text: text, author: .owner, files: attachments)
         } : nil
@@ -10146,6 +10174,15 @@ struct TerminalPaneContent: View {
             replySendingAttachmentID = nil
 
             let prompt = GramAttachmentPrompt.text(text, delivered: delivered)
+            if holds {
+                let names = attachments.map(\.name).joined(separator: ", ")
+                holdMessage(text.isEmpty ? names : text + "\n" + names, prompt: prompt)
+                if reply == text { reply = "" }
+                let heldIDs = Set(attachments.map(\.id))
+                replyAttachments.removeAll { heldIDs.contains($0.id) }
+                replyUploader.forget(heldIDs)
+                return
+            }
             // A rejection that may still have reached the agent (`PromptRejection`)
             // counts as DELIVERED here, exactly like a confirmed submit: the prompt is
             // in the agent's PTY, so keeping the chips and the caption would make the
@@ -10456,6 +10493,11 @@ struct TerminalPaneContent: View {
         var ticks = 0
         while pendingPrefill && !Task.isCancelled {
             if reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { pendingPrefill = false; return }
+            if showingChat, ompSetup != nil {
+                pendingPrefill = false
+                holdMessage(reply)
+                return
+            }
             if await deliverPrefillOnce() { return }
             setActionNote("starting \(title)…")
             ticks += 1
@@ -10510,6 +10552,159 @@ struct TerminalPaneContent: View {
         // trap the reader on a stuck pre-fill with the reply bar locked.
         pendingPrefill = false
         send(.submitText(text ?? reply), restoresUnsentText: restoresUnsentText)
+    }
+
+    // MARK: Signing omp in from Chat
+
+    /// Why this page's omp cannot answer; nil when it can, and for every other program.
+    private var ompSetup: AgentSetupRequired? {
+        guard ChatPreference.isOmp(agent?.agent), !client.actsAsGuest else { return nil }
+        return agent?.setupRequired
+    }
+
+    /// Messages wait while omp has no login, and behind those that still wait.
+    private var holdsMessages: Bool {
+        ompSetup != nil || chatModel.signIn.nextID != nil
+    }
+
+    /// The most the card may take: all between the header and the composer.
+    private var setupCardRoom: CGFloat {
+        pageHeight - topInset - (bottomSlotHeight - setupCardHeight) - DesignTokens.Space.stackMedium
+    }
+
+    @ViewBuilder
+    private var setupCardView: some View {
+        if showingChat, isForeground, let setup = ompSetup, let signInCapable,
+           let card = agent?.setupCard(canSignIn: signInCapable) {
+            ChatSetupCard(card: card, needsSignIn: setup.needsSignIn, model: chatModel.signIn,
+                          client: client, target: paneID, maxHeight: setupCardRoom,
+                          refresh: { _ = await freshSetup() },
+                          onOpenTerminal: { setMode(.terminal) })
+                .padding(.horizontal, 12)
+                .padding(.vertical, Self.replyBarTopPadding)
+                .transition(AppMotion.opacityTransition)
+        }
+    }
+
+    private var signInTasks: ChatSignInPageTasks {
+        ChatSignInPageTasks(model: chatModel.signIn, client: client, agentKey: agent?.terminalID ?? paneID,
+                            setup: ompSetup, canSend: ChatPreference.isOmp(agent?.agent) && ompSetup == nil,
+                            matched: chatModel.matchedOutgoingIDs, capable: $signInCapable,
+                            onReady: noteSignedIn, release: releaseWaitingMessage)
+    }
+
+    /// Asks the machine itself, past the kept agent list.
+    private func freshSetup() async -> AgentSetupRequired? {
+        guard let live = try? await client.agentGet(target: paneID) else { return ompSetup }
+        adoptLiveAgent(live)
+        paneAgentStore?.sync(agent: live)
+        return live.setupRequired
+    }
+
+    private func noteSignedIn() {
+        let model = chatModel
+        Task {
+            guard let service = await model.signIn.finish() else { return }
+            AppHaptics.notification(.success)
+            await model.commands.noteSignedIn(to: service, rows: model.rowIDs,
+                                              client: commandsCapable ? client : nil, target: paneID)
+        }
+    }
+
+    private func handleSignIn(_ action: ChatSignInAction) {
+        switch action {
+        case .changeModel:
+            guard reply.isEmpty else { return setActionNote("Send or clear your message first.") }
+            reply = "/model "
+            replyFocused = true
+            terminalInputFocused = false
+        case .send(let id):
+            guard !sending, let message = chatModel.signIn.claim(id) else { return }
+            sendWaiting(message)
+        case .takeBack(let id):
+            guard let message = chatModel.signIn.takeBack(id) else { return }
+            reply = reply.isEmpty ? message.prompt : reply + "\n" + message.prompt
+            replyFocused = true
+        }
+    }
+
+    /// Keeps a message until omp can answer. `prompt` is what omp gets, when it is not the text.
+    private func holdMessage(_ text: String, prompt: String? = nil) {
+        withAnimation(ChatSendMotion.bubble(reduceMotion: reduceMotion)) {
+            chatModel.signIn.hold(WaitingMessage(text: text, prompt: prompt ?? text))
+        }
+        acceptChatSend()
+        if reply == text { ChatSendMotion.clearComposer(inChat: true) { reply = "" } }
+        setActionNote(nil)
+    }
+
+    /// Sends the next waiting message once omp itself says it can answer. Its going changes
+    /// `nextID`, which runs this again for the one after it.
+    private func releaseWaitingMessage() async {
+        let signIn = chatModel.signIn
+        while signIn.nextID != nil {
+            try? await Task.sleep(for: .seconds(signIn.retryPause))
+            while sending || autoDelivering, !Task.isCancelled { try? await Task.sleep(for: .seconds(0.3)) }
+            guard !Task.isCancelled else { return }
+            if let live = try? await client.agentGet(target: paneID), live.setupRequired == nil,
+               ChatPreference.isOmp(live.agent), !Task.isCancelled, !sending, let message = signIn.claim() {
+                return sendWaiting(message)
+            }
+            signIn.slowDown()
+        }
+    }
+
+    /// `message` is claimed: it goes out this once, and comes back only when the machine says
+    /// that omp did not get it.
+    private func sendWaiting(_ message: WaitingMessage) {
+        let model = chatModel, signIn = model.signIn
+        let outgoingID = model.initialLoadFailed ? nil : model.stageOutgoing(text: message.text, author: .owner)
+        signIn.drew(message, as: outgoingID)
+        sending = true
+        promptSendEpoch += 1
+        let waitForEarlierKeys = capturePendingKeysWait()
+        func comesBack() {
+            if let outgoingID { model.withdrawOutgoing(outgoingID) }
+            signIn.refused(message)
+        }
+        Task {
+            defer { sending = false }
+            await waitForEarlierKeys()
+            if let outgoingID, !(await model.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
+                return comesBack()
+            }
+            do {
+                try await submitPrompt(pane: paneID, text: message.prompt, outgoingModel: model, outgoingID: outgoingID)
+                signIn.sent(message)
+            } catch let error as APIError {
+                let rejection = PromptRejection(error)
+                guard rejection.mayHaveReachedAgent else {
+                    comesBack()
+                    await refresh()
+                    return
+                }
+                model.updateOutgoing(outgoingID, state: TranscriptSendState(rejection: error))
+                let note = Self.promptRejectionNote(for: error, inChat: true)
+                switch rejection {
+                case .leftInComposer:
+                    signIn.sent(message)
+                    setUnsubmittedPromptNotice(note, outgoingModel: model, outgoingID: outgoingID)
+                case .unconfirmed:
+                    signIn.unconfirmed(message)
+                    setPromptDeliveryNotice(note, outgoingModel: model, outgoingID: outgoingID)
+                default:
+                    signIn.sent(message)
+                    setPromptDeliveryNotice(note, outgoingModel: model, outgoingID: outgoingID)
+                }
+            } catch {
+                model.updateOutgoing(outgoingID, state: .unconfirmed)
+                signIn.unconfirmed(message)
+                setPromptDeliveryNotice("couldn't confirm delivery — check the terminal before sending again",
+                                        outgoingModel: model, outgoingID: outgoingID)
+            }
+            await refresh()
+            await model.refresh(client: client)
+        }
     }
 
     // MARK: omp's "/" commands in Chat

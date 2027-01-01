@@ -13,6 +13,8 @@ struct ChatCommandCard: Identifiable {
         case sent
         /// The model or the thinking level changed: its name, and what follows it.
         case switched(name: String, when: String)
+        /// omp got its login from this chat; the model once it is known.
+        case signedIn(service: String, model: String?, canChange: Bool)
     }
 
     let id = UUID()
@@ -158,6 +160,19 @@ final class ChatCommandsModel {
     }
 
     /// The cards by the row they stand below; "" for those whose rows are all gone.
+    /// The quiet line after a sign-in. `client` reads the model it answers with, on a machine
+    /// that can also change it.
+    func noteSignedIn(to service: String, rows: [String], client: HerdrClient?, target: String) async {
+        let card = ChatCommandCard(command: "", after: Set(rows),
+                                   state: .signedIn(service: service, model: nil, canChange: client != nil))
+        cards.append(card)
+        guard let client, let fresh = try? await client.agentCommandsList(target: target) else { return }
+        list = fresh
+        guard let model = fresh.modelName(fresh.current.model),
+              let index = cards.firstIndex(where: { $0.id == card.id }) else { return }
+        cards[index].state = .signedIn(service: service, model: model, canChange: true)
+    }
+
     func cards(below rows: [String]) -> [String: [ChatCommandCard]] {
         guard !cards.isEmpty else { return [:] }
         return Dictionary(grouping: cards) { card in rows.last(where: card.after.contains) ?? "" }
@@ -514,10 +529,11 @@ struct ChatCommandsOutsideTap: View {
 struct ChatCommandCards: View {
     let cards: [ChatCommandCard]
     let onOpenTerminal: () -> Void
+    let onChangeModel: () -> Void
 
     var body: some View {
         ForEach(cards) { card in
-            ChatCommandCardView(card: card, onOpenTerminal: onOpenTerminal)
+            ChatCommandCardView(card: card, onOpenTerminal: onOpenTerminal, onChangeModel: onChangeModel)
                 .transition(.opacity)
         }
     }
@@ -526,13 +542,38 @@ struct ChatCommandCards: View {
 private struct ChatCommandCardView: View {
     let card: ChatCommandCard
     let onOpenTerminal: () -> Void
+    let onChangeModel: () -> Void
     @Environment(\.chatTextScale) private var textScale
 
     var body: some View {
-        if case .switched(let name, let when) = card.state {
-            switched(name, when)
-        } else {
-            answer
+        switch card.state {
+        case .switched(let name, let when): switched(name, when)
+        case .signedIn(let service, let model, let canChange): signedIn(service, model, canChange)
+        default: answer
+        }
+    }
+
+    private func signedIn(_ service: String, _ model: String?, _ canChange: Bool) -> some View {
+        let line = "Signed in to \(service)" + (model.map { ", using \($0)" } ?? "")
+        return HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 12 * Typography.scale * textScale, weight: .semibold))
+                .foregroundStyle(ChatStyle.ok)
+                .accessibilityHidden(true)
+            Text(line)
+                .font(Typography.app(14 * textScale))
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat-signed-in")
+            if canChange {
+                Button("Change", action: onChangeModel)
+                    .font(Typography.app(14 * textScale, .medium))
+                    .foregroundStyle(Palette.text)
+                    .buttonStyle(.plain)
+                    .contentShape(Rectangle().inset(by: -13))
+                    .accessibilityLabel("Change the model")
+                    .accessibilityIdentifier("chat-signed-in-change")
+            }
         }
     }
 
@@ -583,7 +624,7 @@ private struct ChatCommandCardView: View {
         case .answered(let output): words(output).textSelection(.enabled)
         case .window: words("This one only works in the terminal.")
         case .sent: words("Sent to omp")
-        case .switched: EmptyView()
+        case .switched, .signedIn: EmptyView()
         }
     }
 

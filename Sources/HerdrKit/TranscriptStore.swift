@@ -657,6 +657,12 @@ public final class TranscriptStore {
         onChange?()
     }
 
+    /// Takes a message back that the agent never got and that is kept elsewhere.
+    public func withdrawOutgoing(_ id: String) {
+        outbox.discard(id)
+        onChange?()
+    }
+
     /// A first-page send is already visible locally. Establish its history boundary
     /// before writing, so an old identical prompt cannot be mistaken for its echo.
     ///

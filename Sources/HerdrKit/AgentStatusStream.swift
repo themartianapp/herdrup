@@ -96,7 +96,7 @@ public enum AgentStatusStreamLine: Sendable, Equatable {
                 seq: probe.seq, paneID: p.paneID, workspaceID: p.workspaceID,
                 agentStatus: p.agentStatus, inputPending: p.inputPending ?? false,
                 inputPromptKind: p.inputPromptKind, agent: p.agent,
-                turn: p.turn, turnEpoch: p.turnEpoch))
+                turn: p.turn, turnEpoch: p.turnEpoch, setupRequired: p.setupRequired))
         case "pane_turn_completed":
             guard let p = payload(TurnPayload.self) else { return .unknown(raw: line) }
             return .turnCompleted(AgentTurnCompletion(
@@ -151,10 +151,12 @@ public struct AgentStatusChange: Sendable, Equatable {
     public let agent: String?
     public let turn: Int?
     public let turnEpoch: UInt64?
+    public let setupRequired: AgentSetupRequired?
 
     public init(seq: UInt64?, paneID: String, workspaceID: String?, agentStatus: String,
                 inputPending: Bool = false, inputPromptKind: String? = nil, agent: String? = nil,
-                turn: Int? = nil, turnEpoch: UInt64? = nil) {
+                turn: Int? = nil, turnEpoch: UInt64? = nil, setupRequired: AgentSetupRequired? = nil) {
+        self.setupRequired = setupRequired
         self.seq = seq
         self.paneID = paneID
         self.workspaceID = workspaceID
@@ -320,6 +322,7 @@ extension AgentInfo {
             next.setStatus(change.agentStatus, at: receivedAt)
             next.inputPending = change.inputPending
             next.inputPromptKind = change.inputPromptKind
+            next.setupRequired = change.setupRequired
             if let turn = change.turn { next.turn = turn }
             if let epoch = change.turnEpoch { next.turnEpoch = epoch }
         case .turn(let completion):
@@ -596,6 +599,7 @@ private struct EventLine<T: Decodable>: Decodable {
 }
 
 private struct StatusPayload: Decodable {
+    let setupRequired: AgentSetupRequired?
     let paneID: String
     let workspaceID: String?
     let agentStatus: String
@@ -606,6 +610,7 @@ private struct StatusPayload: Decodable {
     let turnEpoch: UInt64?
 
     enum CodingKeys: String, CodingKey {
+        case setupRequired = "setup_required"
         case agent, turn
         case paneID = "pane_id"
         case workspaceID = "workspace_id"

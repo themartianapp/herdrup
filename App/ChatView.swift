@@ -59,6 +59,8 @@ final class ChatModelOwner: ObservableObject {
 final class ChatModel {
     /// omp's "/" commands and their answers (#1321).
     let commands = ChatCommandsModel()
+    /// Signing omp in from here, and the messages that wait for it (#1320).
+    let signIn = ChatSignInModel()
     private(set) var turns: [TranscriptTurn] = []
     private(set) var working: TranscriptWorking?
     private(set) var compacting: TranscriptCompacting?
@@ -302,12 +304,21 @@ final class ChatModel {
 
     var initialLoadFailed: Bool { store.initialLoadFailed }
 
+    /// Nothing at all to read in the chat.
+    var isBlank: Bool { rows.isEmpty && commands.cards.isEmpty && !signIn.hasBubbles }
+
     func isOutgoingMatched(_ id: String) -> Bool {
         store.isOutgoingMatched(id)
     }
 
     func canRecoverUnsubmitted(_ id: String?) -> Bool {
         store.canRecoverUnsubmitted(id)
+    }
+
+    /// The agent never got it, and it is kept among the waiting messages.
+    func withdrawOutgoing(_ id: String) {
+        store.withdrawOutgoing(id)
+        WaitTimesRecorder.shared.sendFailed(id: id)
     }
 
     func prepareOutgoing(_ id: String, client: HerdrClient, requireSnapshot: Bool = true) async -> Bool {
@@ -1831,6 +1842,7 @@ struct ChatView: View {
     /// Host advertised `guest_tools`: guests may open subagent/review conversations and CI
     /// check details/links on the granted pane. False on older hosts.
     var guestTools: Bool = false
+    var onSignIn: (ChatSignInAction) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatComposerCover) private var composerCover
@@ -2187,7 +2199,7 @@ struct ChatView: View {
                 } else if showsSleepingFallback {
                     sleepingFallback
                         .transition(AppMotion.opacityTransition)
-                } else if model.rows.isEmpty, model.failure == nil, wakePhase.isAwake {
+                } else if model.isBlank, model.failure == nil, wakePhase.isAwake {
                     Text("No messages yet").font(Typography.app(14 * textScale)).foregroundStyle(Palette.textFaint)
                         .transition(AppMotion.opacityTransition)
                 }
@@ -2351,7 +2363,7 @@ struct ChatView: View {
         return VStack(alignment: .leading, spacing: 10) {
             topSentinel(proxy)
             if start == 0, let cards = commandCards[""] {
-                ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal)
+                ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal) { onSignIn(.changeModel) }
             }
             ForEach(drawnRows) { row in
                 chatRow(row, hits: hitsByRow[row.id] ?? [], actions: actions)
@@ -2371,8 +2383,12 @@ struct ChatView: View {
                     .id(row.id)
                     .transition(rowTransition(row))
                 if let cards = commandCards[row.id] {
-                    ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal)
+                    ChatCommandCards(cards: cards, onOpenTerminal: onOpenTerminal) { onSignIn(.changeModel) }
                 }
+            }
+            if model.signIn.hasBubbles {
+                ChatWaitingMessages(model: model.signIn, chatIsEmpty: model.rows.isEmpty,
+                                    maxWidth: promptBubbleMaxWidth, onAction: onSignIn)
             }
             sessionFooter
         }
