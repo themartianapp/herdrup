@@ -542,6 +542,9 @@ public actor ShareLinks {
         }
     }
 
+    /// Whether `list` could ask for what was shared on other devices.
+    public func isSignedIn() async -> Bool { (try? await account()) != nil }
+
     /// The agents an AI app can use now, by name: the owner can change them under AI apps.
     /// Nil when a machine doesn't answer.
     public func agentNames(of link: SharedLink) async -> [String]? {

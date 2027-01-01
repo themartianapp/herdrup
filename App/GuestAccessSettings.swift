@@ -47,6 +47,8 @@ final class GuestAccessModel: ObservableObject {
     private var loadedMachines: [GuestMachine] = []
     /// Why the AI apps are as last loaded, or not known at all.
     @Published private(set) var linksError: String?
+    /// Why AI apps can be missing though their list loaded.
+    @Published private(set) var linksNote: String?
     @Published private(set) var log: [LogLine] = []
     @Published private(set) var failures: [Failure] = []
     /// Machines whose people loaded but whose `guest.audit` failed: the log is unknown there,
@@ -107,7 +109,9 @@ final class GuestAccessModel: ObservableObject {
     private var generation = 0
 
     /// `savedMachinesFailure`: the saved machines could not be read, so `machines` may lack one.
-    func load(client: HerdrClient, machines: [GuestMachine], savedMachinesFailure: Failure?) async {
+    /// `machinesRead`: they were asked for; before, nothing can be ended.
+    func load(client: HerdrClient, machines: [GuestMachine], machinesRead: Bool,
+              savedMachinesFailure: Failure?) async {
         generation += 1
         let mine = generation
         if machines != loadedMachines { allLoaded = false }
@@ -140,6 +144,7 @@ final class GuestAccessModel: ObservableObject {
         // At first the people show without waiting for the gateway.
         if !loaded { apply(results, savedMachinesFailure: savedMachinesFailure) }
         let answer = await sharedLinks
+        let signedIn = await shares.isSignedIn()
         guard mine == generation, !Task.isCancelled else { return }
         switch answer {
         case .success(let links):
@@ -149,8 +154,9 @@ final class GuestAccessModel: ObservableObject {
         case .failure(let error):
             linksError = Self.describe(error)
         }
+        linksNote = signedIn ? nil : "Sign in to HerdrUp to see AI apps shared from another device."
         loadedMachines = machines
-        allLoaded = true
+        allLoaded = machinesRead
         apply(results, savedMachinesFailure: savedMachinesFailure)
     }
 
@@ -321,6 +327,8 @@ struct GuestAccessSection: View {
             peopleCard
             if let error = model.linksError {
                 note("Couldn't load who uses AI apps: \(error)", tint: Palette.waiting)
+            } else if let missing = model.linksNote, !model.sharers.isEmpty {
+                note(missing, tint: Palette.textDim)
             }
             ForEach(model.troubledRelays) { relay in
                 note("Relay link on \(relay.machine.label) is retrying"

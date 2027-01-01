@@ -6,9 +6,11 @@ import SwiftUI
 /// Whatever could not be ended is named here and the sheet stays open to try again.
 struct GuestStopSheet: View {
     let client: HerdrClient
-    let model: GuestAccessModel
-    /// As shown on the page when the sheet opened: a retry goes over all of it again.
-    let person: Sharer
+    @ObservedObject var model: GuestAccessModel
+    /// As shown on the page when the sheet opened.
+    let opened: Sharer
+    /// What is shared now, so that what ends is always what the sheet lists.
+    private var person: Sharer { model.sharer(name: opened.name) ?? opened }
 
     @Environment(\.dismiss) private var dismiss
     @State private var ticked: Set<String> = []
@@ -34,6 +36,8 @@ struct GuestStopSheet: View {
 
                 if let error = model.linksError {
                     line("Couldn't check AI apps: \(error). Any that aren't listed here keep their access.")
+                } else if let note = model.linksNote {
+                    line("\(note) Any that aren't listed here keep their access.")
                 }
                 ForEach(model.failures) { failure in
                     line("Couldn't check \(failure.text). Anything shared there that isn't listed here stays shared.")

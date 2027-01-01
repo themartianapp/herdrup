@@ -396,6 +396,8 @@ final class ShareLinkTests: XCTestCase {
         await world.links.cleaning?.value
         try assertNothingLeft(world)
         XCTAssertFalse(world.steps.contains { $0.hasPrefix("remove connection") }, "it names its app in the chat")
+        let known = await world.links.isSignedIn(), unknown = await world.signedOutLinks().isSignedIn()
+        XCTAssertEqual([known, unknown], [true, false])
         let signedOut = try await world.signedOutLinks().list()
         XCTAssertEqual(signedOut, [])
     }

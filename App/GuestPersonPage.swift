@@ -176,7 +176,7 @@ struct GuestPersonPage: View {
                 working = false
             }
         }) { person in
-            GuestStopSheet(client: client, model: model, person: person)
+            GuestStopSheet(client: client, model: model, opened: person)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Palette.ground)
@@ -213,6 +213,8 @@ struct GuestPersonPage: View {
             }
             if let error = model.linksError {
                 warning("Couldn't load who uses AI apps: \(error)")
+            } else if let note = model.linksNote {
+                warning(note)
             }
             ForEach(model.failures.filter { failure in
                 !person.chats.contains { $0.stale && $0.machine == failure.machine }

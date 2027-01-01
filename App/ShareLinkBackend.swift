@@ -8,6 +8,8 @@ protocol ShareBackend: Sendable {
     func discard(_ made: ShareLinkMade,
                  cancelChat: @Sendable (_ inviteID: String) async throws -> Void) async -> [String]
     func list() async throws -> [SharedLink]
+    /// Without it `list` has only what was shared on this device.
+    func isSignedIn() async -> Bool
     func agentNames(of link: SharedLink) async -> [String]?
     func stop(id: String, machines: [McpConnectionMachine]) async throws
 }
@@ -87,6 +89,8 @@ actor ShareLinkMock: ShareBackend {
                                     expiresMs: nowMs + 7 * day))
         }
     }
+
+    func isSignedIn() -> Bool { offered }
 
     func create(_ request: ShareLinkRequest,
                 chat: @Sendable () async throws -> GuestInviteCreated) async throws -> ShareLinkMade {

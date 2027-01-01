@@ -10749,6 +10749,8 @@ struct SettingsView: View {
     /// Why the last `machine.status` failed, if it did: a machine may be missing from
     /// `savedMachines`, so Shared and Federation say so.
     @State private var savedMachinesFailure: GuestAccessModel.Failure?
+    /// `machine.status` was asked for, whatever came back.
+    @State private var machinesRead = false
     @State private var pendingFederate: SavedMachineStatus?
     @State private var federationBusyID: String?
     @State private var federationError: String?
@@ -11252,6 +11254,7 @@ struct SettingsView: View {
                 if afterChange { federationError = "Change applied, but status could not refresh: \(error)" }
             }
         }
+        machinesRead = true
         await loadGuestAccess()
     }
 
@@ -11268,7 +11271,8 @@ struct SettingsView: View {
         let machines = GuestMachine.directory(
             localLabel: machineName,
             savedMachines: savedMachines ?? [], agentPeers: machinePeers)
-        await guestAccess.load(client: client, machines: machines, savedMachinesFailure: savedMachinesFailure)
+        await guestAccess.load(client: client, machines: machines, machinesRead: machinesRead,
+                               savedMachinesFailure: savedMachinesFailure)
     }
 
     /// About › Support the project: the tip jar. Its root row shows only once StoreKit has
