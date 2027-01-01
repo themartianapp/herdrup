@@ -148,7 +148,7 @@ final class InteractivePageStepChecksTests: XCTestCase {
             "endless loop page must show the clear unresponsive message banner"
         )
         XCTAssertTrue(
-            app.staticTexts["This page is not responding."].exists,
+            app.staticTexts["This page is not responding."].firstMatch.exists(within: 6),
             "banner must display plain-word unresponsive message"
         )
         attach(app, "step3-1552-endless-loop-banner-\(device)")

@@ -193,6 +193,10 @@ final class SidePanelStepChecksTests: XCTestCase {
         let pdf = app.descendants(matching: .any)["chat-file-pdf-view"].firstMatch
         XCTAssertTrue(pdf.exists(within: 10), "report fixture starts on Shop report PDF tab")
 
+        // The simulator loses the key it attaches its keyboard for: one that does nothing first.
+        app.typeKey(.F19, modifierFlags: .control)
+        Thread.sleep(forTimeInterval: 0.5)
+
         // Cmd+Shift+] switches to the next tab (Website interactive page).
         app.typeKey("]", modifierFlags: [.command, .shift])
         let page = app.descendants(matching: .any)["interactive-page-webview"].firstMatch
@@ -225,7 +229,7 @@ final class SidePanelStepChecksTests: XCTestCase {
         let divider = app.descendants(matching: .any)["chat-tools-resize"].firstMatch
         XCTAssertTrue(divider.gone(within: 5), "full size hides the docked divider")
 
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        app.pressHardwareKey(.escape)
         XCTAssertTrue(divider.exists(within: 6), "Escape must exit full size back to docked panel")
     }
 }
