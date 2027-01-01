@@ -7003,9 +7003,7 @@ struct ComposerTextField: UIViewRepresentable {
         view.isEditable = isEnabled
         if isFocused && isPresented {
             context.coordinator.nativeFocusPendingStateSync = false
-            if !view.isFirstResponder {
-                view.becomeFirstResponder()
-            }
+            if !view.isFirstResponder { context.coordinator.scheduleFocus(in: view) }
         } else if view.isFirstResponder, !context.coordinator.nativeFocusPendingStateSync {
             view.resignFirstResponder()
         }
@@ -7027,8 +7025,26 @@ struct ComposerTextField: UIViewRepresentable {
         var nativeFocusPendingStateSync = false
 
         private var textUpdateScheduled = false
+        private var focusScheduled = false
         init(_ parent: ComposerTextField) {
             self.parent = parent
+        }
+
+        /// A new first responder makes SwiftUI read the page's view graph. Inside `updateUIView`
+        /// that graph is still updating, and the read can spin forever: take the focus after the pass.
+        func scheduleFocus(in view: ReplyTextView) {
+            guard !focusScheduled else { return }
+            focusScheduled = true
+            Task { @MainActor [weak self, weak view] in
+                guard let self else { return }
+                self.focusScheduled = false
+                guard let view, self.parent.isFocused, self.parent.isPresented, !view.isFirstResponder else { return }
+                view.isApplyingUpdate = true
+                defer { view.isApplyingUpdate = false }
+                view.becomeFirstResponder()
+                // The state asked for this focus; no native tap waits for it.
+                self.nativeFocusPendingStateSync = false
+            }
         }
 
         /// A layout pass can carry a binding snapshot from before the latest native edit.

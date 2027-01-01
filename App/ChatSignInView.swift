@@ -801,6 +801,7 @@ private struct ChatSignInOthers: View {
     let model: ChatSignInModel
 
     @State private var search = ""
+    @FocusState private var searching: Bool
 
     var body: some View {
         let found = choices.others(matching: search)
@@ -811,7 +812,7 @@ private struct ChatSignInOthers: View {
             .buttonStyle(.capsule(.plain))
             .accessibilityIdentifier("signin-back")
             TextField("Search", text: $search)
-                .modifier(ChatSignInFieldLook())
+                .modifier(ChatSignInFieldLook(typing: $searching))
                 .submitLabel(.done)
                 .accessibilityLabel("Search services")
                 .accessibilityIdentifier("signin-search")
@@ -933,8 +934,7 @@ private struct ChatSignInStepView: View {
                 TextField(field.placeholder, text: $draft)
             }
         }
-        .modifier(ChatSignInFieldLook())
-        .focused($typing)
+        .modifier(ChatSignInFieldLook(typing: $typing))
         .submitLabel(.continue)
         .onSubmit { send(field) }
         .privacySensitive()
@@ -966,9 +966,12 @@ private struct ChatSignInStepView: View {
 }
 
 private struct ChatSignInFieldLook: ViewModifier {
+    let typing: FocusState<Bool>.Binding
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
         content
+            .focused(typing)
             .font(Typography.app(15))
             .foregroundStyle(Palette.text)
             .textInputAutocapitalization(.never)
@@ -977,6 +980,10 @@ private struct ChatSignInFieldLook: ViewModifier {
             .frame(minHeight: 44)
             .background(Palette.ground, in: shape)
             .overlay { shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline).allowsHitTesting(false) }
+            // The text is lower than the box: without this a tap on the box's edge goes to the
+            // nearest button instead, such as the way back above the search.
+            .contentShape(shape)
+            .onTapGesture { typing.wrappedValue = true }
     }
 }
 
