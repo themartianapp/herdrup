@@ -860,6 +860,16 @@ final class GramTests: XCTestCase {
         return Int(probe.label) ?? -1
     }
 
+    /// The match can appear before the next 250 ms update of the page count.
+    private func assertOlderPageLoaded(_ app: XCUIApplication, since before: Int,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        pollLabel(app, "gram-list-pages", "expected more than \(before) older pages",
+                  timeout: 5, file: file, line: line) { label in
+            guard before >= 0, let count = Int(label) else { return false }
+            return count > before
+        }
+    }
+
     /// The list-pages count once the opening's fetch has landed: iPad/Mac load one older page
     /// on open (the first page fits), iPhone none; then two reads 0.6 s apart agree.
     private func settledListPages(_ app: XCUIApplication, timeout: TimeInterval = 10) -> Int {
@@ -910,7 +920,7 @@ final class GramTests: XCTestCase {
             _ = older.exists(within: 2)
         }
         XCTAssertTrue(older.exists, "reaching the top of the results should fetch older pages until a match lands")
-        XCTAssertGreaterThan(listPages(app), pagesBefore, "the older match came from an older page")
+        assertOlderPageLoaded(app, since: pagesBefore)
         XCTAssertNotEqual(matches.value as? String, shown, "more matches are shown")
     }
 
@@ -935,7 +945,7 @@ final class GramTests: XCTestCase {
         searchOlder.tap()
         let match = app.descendants(matching: .any)["gram-bubble-gx1"]
         XCTAssertTrue(match.exists(within: 10), "Search older messages should find the older match")
-        XCTAssertGreaterThan(listPages(app), pagesBefore)
+        assertOlderPageLoaded(app, since: pagesBefore)
 
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
         field.typeText("zzzz")
