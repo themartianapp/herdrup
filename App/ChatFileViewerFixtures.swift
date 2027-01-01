@@ -151,7 +151,7 @@ struct ChatFileViewerGallery: View {
             ChatFileViewer(
                 file: Self.slidesFile,
                 controls: $controls,
-                preloadedData: Self.makeSamplePPTX(),
+                preloadedData: ChatFileOfficeSamples.pptx,
                 saveTrigger: saveTrigger,
                 shareTrigger: shareTrigger
             )
@@ -159,7 +159,7 @@ struct ChatFileViewerGallery: View {
             ChatFileViewer(
                 file: Self.xlsxFile,
                 controls: $controls,
-                preloadedData: Self.makeSampleXLSX(),
+                preloadedData: ChatFileOfficeSamples.xlsx,
                 saveTrigger: saveTrigger,
                 shareTrigger: shareTrigger
             )
@@ -602,107 +602,6 @@ struct ChatFileViewerGallery: View {
             ("[Content_Types].xml", Data(contentTypes.utf8)),
             ("_rels/.rels", Data(rels.utf8)),
             ("word/document.xml", Data(document.utf8)),
-        ])
-    }
-
-    /// Minimal valid invented OOXML `.pptx` built in memory for QuickLook simulator checks.
-    static func makeSamplePPTX() -> Data {
-        let contentTypes = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-          <Default Extension="xml" ContentType="application/xml"/>
-          <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
-          <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
-        </Types>
-        """
-        let rels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
-        </Relationships>
-        """
-        let pres = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-          <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
-          <p:sldSz cx="9144000" cy="6858000"/>
-        </p:presentation>
-        """
-        let presRels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
-        </Relationships>
-        """
-        let slide1 = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-          <p:cSld><p:spTree>
-            <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
-            <p:grpSpPr/>
-            <p:sp>
-              <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-              <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="1828800"/></a:xfrm></p:spPr>
-              <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Quarterly Review Deck — 312 Orders</a:t></a:r></a:p></p:txBody>
-            </p:sp>
-          </p:spTree></p:cSld>
-        </p:sld>
-        """
-        return makeStoredZip([
-            ("[Content_Types].xml", Data(contentTypes.utf8)),
-            ("_rels/.rels", Data(rels.utf8)),
-            ("ppt/presentation.xml", Data(pres.utf8)),
-            ("ppt/_rels/presentation.xml.rels", Data(presRels.utf8)),
-            ("ppt/slides/slide1.xml", Data(slide1.utf8)),
-        ])
-    }
-
-    /// Minimal valid invented OOXML `.xlsx` built in memory for QuickLook simulator checks.
-    static func makeSampleXLSX() -> Data {
-        let contentTypes = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-          <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-          <Default Extension="xml" ContentType="application/xml"/>
-          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-        </Types>
-        """
-        let rels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-        </Relationships>
-        """
-        let workbook = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-          <sheets><sheet name="December" sheetId="1" r:id="rId1"/></sheets>
-        </workbook>
-        """
-        let wbRels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-        </Relationships>
-        """
-        let sheet1 = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-          <sheetData>
-            <row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Orders</t></is></c></row>
-            <row r="2"><c r="A2" t="inlineStr"><is><t>Gift box</t></is></c><c r="B2"><v>140</v></c></row>
-            <row r="3"><c r="A3" t="inlineStr"><is><t>Candle set</t></is></c><c r="B3"><v>98</v></c></row>
-          </sheetData>
-        </worksheet>
-        """
-        return makeStoredZip([
-            ("[Content_Types].xml", Data(contentTypes.utf8)),
-            ("_rels/.rels", Data(rels.utf8)),
-            ("xl/workbook.xml", Data(workbook.utf8)),
-            ("xl/_rels/workbook.xml.rels", Data(wbRels.utf8)),
-            ("xl/worksheets/sheet1.xml", Data(sheet1.utf8)),
         ])
     }
 
