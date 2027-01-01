@@ -261,8 +261,8 @@ final class ChatMockConversation: @unchecked Sendable {
     /// the capability to exercise the fallback sheet.
     static var gitmootMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_GITMOOT"] }
     static var chatBoard: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_BOARD"] == "1" }
-    /// `HERDR_MOCK_CHAT_INLINE_PAGES=1`: serves a finished reply with two invented interactive
-    /// HTML pages (`site/shop.html` and `site/planner.html`) backed by `fs.stat_file` / `fs.read_range`.
+    /// `HERDR_MOCK_CHAT_INLINE_PAGES=1`: serves a finished reply with three invented interactive
+    /// HTML pages (`ChatMockInlinePages`) backed by `fs.stat_file` / `fs.read_range`.
     static var inlinePages: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_INLINE_PAGES"] == "1" }
     static var inlinePagesCapability: String { inlinePages ? #","fs_read_range":true"# : "" }
     /// `HERDR_MOCK_JOB_TIMELINE=1`: serves an invented conversation with an ended job timeline,
@@ -1607,13 +1607,14 @@ final class ChatMockConversation: @unchecked Sendable {
         [
             Self.entry("ip1u", ts, [
                 "kind": "user", "author": "owner",
-                "text": "Put together the shop preview and order planner pages.",
+                "text": "Put together the shop preview, order planner and opening hours pages.",
             ]),
             Self.entry("ip1r", ts + 15_000, [
                 "kind": "reply", "final": true,
                 "text": """
-                Both pages are ready to try:
+                The pages are ready to try:
 
+                - [Opening hours](site/hours.html)
                 - [Order planner](site/planner.html)
                 - [Shop preview](site/shop.html)
                 """,
@@ -2132,9 +2133,8 @@ struct ChatMockTransport: HerdrTransport {
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
             let transcriptClaude = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1" ? #","transcript_claude":true"# : ""
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)\#(ChatMockCommands.capability)\#(ChatMockSignIn.capability)}}}"#
             let siteProxy = ChatMockLiveBrowser.enabled ? #","site_proxy":true"# : ""
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(ChatMockConversation.inlinePagesCapability)\#(hibernation)\#(transcriptClaude)\#(siteProxy)}}}"#
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(ChatMockConversation.inlinePagesCapability)\#(hibernation)\#(transcriptClaude)\#(siteProxy)\#(ChatMockCommands.capability)\#(ChatMockSignIn.capability)}}}"#
         case "site.list" where ChatMockLiveBrowser.enabled:
             return ChatMockLiveBrowser.shared.siteList(id: id)
         case "site.open_port" where ChatMockLiveBrowser.enabled:
@@ -2282,6 +2282,24 @@ struct ChatMockTransport: HerdrTransport {
 /// `HERDR_MOCK_CHAT_INLINE_PAGES=1` UI tests.
 enum ChatMockInlinePages {
     private static let pages: [String: (name: String, html: String)] = [
+        // No margin set anywhere: the body's own and those of its first and last child count.
+        "site/hours.html": (
+            name: "hours.html",
+            html: """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Opening hours</title></head>
+            <body style="font-family:-apple-system,sans-serif;background:#13162A;color:#F5F5FA;">
+            <h2>Opening hours</h2>
+            <p>Monday to Friday 9 to 18</p>
+            <p>Saturday 10 to 16</p>
+            <p>Sunday closed</p>
+            <p>Parcels until 17</p>
+            <p>Returns until 16</p>
+            <p>Holidays closed</p>
+            <p>Last line of the page</p>
+            </body></html>
+            """
+        ),
         "site/shop.html": (
             name: "shop.html",
             html: """

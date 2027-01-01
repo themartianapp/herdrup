@@ -25,6 +25,35 @@ final class InlinePageTests: XCTestCase {
         row.tap()
     }
 
+    /// A page that leaves its margins at the browser's defaults is shown down to its last line:
+    /// the card is as tall as the page, which has nothing to scroll then.
+    func testPageWithDefaultMarginsIsShownWhole() {
+        let app = launch()
+        openAgent("herdr-app", in: app)
+
+        // The cards are in the reverse order of the reply's links.
+        let showButtons = app.buttons.matching(identifier: "chat-file-show-here")
+        XCTAssertTrue(
+            poll(12, every: 0.3) { showButtons.count >= 3 },
+            "the three interactive page cards should offer Show here"
+        )
+        showButtons.element(boundBy: 2).tap()
+
+        let card = app.otherElements["interactive-page-inline-card"].firstMatch
+        let firstLine = app.webViews.firstMatch.staticTexts["Opening hours"]
+        let lastLine = app.webViews.firstMatch.staticTexts["Last line of the page"]
+        XCTAssertTrue(lastLine.exists(within: 45), "the page should render inside the reply")
+        let whole = poll(8, every: 0.3) {
+            card.frame.minY <= firstLine.frame.minY && lastLine.frame.maxY <= card.frame.maxY
+        }
+        attach(app, "inline-page-default-margins")
+        XCTAssertTrue(whole, "the page is cut off: last line \(lastLine.frame), card \(card.frame)")
+        XCTAssertLessThan(
+            card.frame.maxY - lastLine.frame.maxY, 60,
+            "no empty room below the page: last line \(lastLine.frame), card \(card.frame)"
+        )
+    }
+
     /// Page does not run before tap, runs inline after tapping "Show here" (its own button reacts),
     /// "Hide" stops and removes it, and starting a second page hides the first.
     func testShowHereRunsPageInlineHideRemovesItAndSecondHidesFirst() {
@@ -34,7 +63,7 @@ final class InlinePageTests: XCTestCase {
         let chat = app.otherElements["chat-view"].firstMatch
         XCTAssertTrue(chat.exists(within: 10))
 
-        // Wait for both "Show here" buttons to appear on the two page cards.
+        // Wait for the "Show here" buttons of the two page cards used here.
         let showButtons = app.buttons.matching(identifier: "chat-file-show-here")
         XCTAssertTrue(
             poll(12, every: 0.3) { showButtons.count >= 2 },
