@@ -29,7 +29,7 @@ grant and serves only the MCP method set on the granted agents.
 | `POST /v1/mcp/requests/R/deny` | App bearer |
 | `GET /v1/mcp/connections` | App bearer: `[{cid, label, client_name, machines, created_ms, last_used_ms, ended_ms, end_reason, device_pub, can_edit_machines}]`, live and ended. `device_pub` is null until the client's first call |
 | `PATCH /v1/mcp/connections/:cid` | App bearer: `{label}` |
-| `POST /v1/mcp/connections/:cid/machines` | App bearer: `{machines: [...]}`, each as in an approval plus an optional `replaces_grant_id`. Adds all of them to a live connection or none; the same call again is fine. The app creates the grants first |
+| `POST /v1/mcp/connections/:cid/machines` | App bearer: `{machines: [...]}`, each as in an approval plus an optional `replaces_grant_id`. Adds all of them to a live connection or none; the same call again is fine. 409 `{error: "duplicate_grant"}` if a `grant_id` already belongs to another host on the connection. The app creates the grants first |
 | `DELETE /v1/mcp/connections/:cid/machines/:grant_id` | App bearer: takes one machine off a live connection, never the last. The app revokes the grant first |
 | `DELETE /v1/mcp/connections/:cid` | App bearer: deletes the connection, live or ended, and with it every token that names it. The app revokes the herdr grants itself first. |
 | `POST /mcp` | MCP Streamable HTTP, stateless, JSON responses. `GET /mcp` is 405 |
