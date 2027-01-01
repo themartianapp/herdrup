@@ -54,6 +54,41 @@ final class TopicsTests: TopicsTestCase {
         XCTAssertTrue(app.otherElements["topics-view"].firstMatch.exists, "back on the list")
     }
 
+    /// The ⋯ of an open topic: its entries, and Close and Reopen. The menu is built anew at each
+    /// opening, so the second one offers what the first one changed.
+    func testCloseAndReopenFromTheOpenTopicsMenu() {
+        let app = launch("chatview")
+        openHerdrApp(app)
+        _ = openTopics(app)
+        let board = row("t-board", in: app)
+        XCTAssertTrue(board.exists(within: 8))
+        board.tap()
+        XCTAssertTrue(topicChatOpen("Q4 board pack", in: app))
+
+        let actions = app.buttons["topic-actions"].firstMatch
+        XCTAssertTrue(actions.exists(within: 6), "an open topic has its ⋯")
+        XCTAssertEqual(actions.label, "Topic actions")
+        XCTAssertGreaterThanOrEqual(actions.frame.width, 43.5, "a full touch target")
+        XCTAssertGreaterThanOrEqual(actions.frame.height, 43.5, "a full touch target")
+        attach(app, "topic-actions-button")
+        actions.tap()
+        XCTAssertTrue(app.buttons["chat-toggle-details"].firstMatch.exists(within: 6))
+        XCTAssertTrue(app.buttons["chat-toggle-fold-agent-messages"].firstMatch.exists(within: 4))
+        attach(app, "topic-actions-open")
+        app.buttons["Close"].firstMatch.tap()
+
+        XCTAssertTrue(actions.exists(within: 6))
+        let reopen = app.buttons["Reopen"].firstMatch
+        XCTAssertTrue(poll(20, every: 1) {
+            if reopen.exists { return true }
+            if app.buttons["chat-toggle-details"].firstMatch.exists { return false }
+            actions.tap()
+            return reopen.exists(within: 2)
+        }, "a closed topic offers Reopen")
+        reopen.tap()
+        XCTAssertTrue(reopen.gone(within: 6), "the menu closes")
+    }
+
     /// Close and Reopen from a row's menu; Rename from it too.
     func testCloseReopenAndRenameFromTheRowMenu() {
         let app = launch("chatview")
