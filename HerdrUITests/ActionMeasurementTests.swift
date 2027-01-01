@@ -2,6 +2,43 @@ import XCTest
 import UIKit
 
 final class ActionMeasurementTests: XCTestCase {
+    func testMountedDuplicateActions() {
+        let app = XCUIApplication.launched(mock: "list", environment: [
+            "HERDR_AX_ACTION_MEASURE": "1", "HERDR_AX_PAIR_MEASURE": "1",
+        ])
+        let phase = app.staticTexts["pair-phase"].firstMatch
+        let matches = app.buttons.matching(NSPredicate(format: "label == %@", "Escape"))
+        let first = app.buttons["Escape"].firstMatch
+        var readings: [String] = []
+        for front in [1, 0] {
+            guard poll(10, every: 0.1, { phase.exists && phase.label == "Front \(front)" }) else {
+                return XCTFail("Fixture did not reach front \(front)")
+            }
+            let count = matches.count
+            let prefix = "AXPAIR front=\(front) count=\(count)"
+            func record(_ key: String, _ element: XCUIElement) {
+                guard element.exists else {
+                    readings.append("\(prefix) key=\(key) exists=false")
+                    return
+                }
+                let rect = element.frame
+                let frame = "\(rect.minX),\(rect.minY),\(rect.width),\(rect.height)"
+                readings.append("\(prefix) key=\(key) exists=true hittable=\(element.isHittable) frame=\(frame)")
+            }
+            record("first", first)
+            for index in 0..<count {
+                record(String(index), matches.element(boundBy: index))
+            }
+            if front == 1 { app.buttons["pair-swap"].tap() }
+        }
+        let text = readings.joined(separator: "\n")
+        print(text)
+        let evidence = XCTAttachment(string: text)
+        evidence.name = "Mounted duplicate Escape actions before and after foreground swap"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
     func testMountedHiddenAndRemovedActions() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad measurement") }
         let app = XCUIApplication.launched(mock: "list", environment: ["HERDR_AX_ACTION_MEASURE": "1"])
