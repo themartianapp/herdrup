@@ -1042,10 +1042,10 @@ struct ChatWaitingMessages: View {
     let model: ChatSignInModel
     /// The conversation has nothing of its own yet.
     let chatIsEmpty: Bool
-    let maxWidth: CGFloat
     let onAction: (ChatSignInAction) -> Void
 
     @Environment(\.chatTextScale) private var textScale
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         VStack(spacing: 10) {
@@ -1071,7 +1071,7 @@ struct ChatWaitingMessages: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 10)
                 .background { ChatWaitingBubbleShape() }
-                .frame(maxWidth: maxWidth, alignment: .trailing)
+                .frame(maxWidth: chatPromptBubbleMaxWidth(sizeClass), alignment: .trailing)
                 .accessibilityIdentifier("chat-waiting-bubble")
             footer().padding(.trailing, 6)
         }

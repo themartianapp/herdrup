@@ -2388,7 +2388,7 @@ struct ChatView: View {
             }
             if model.signIn.hasBubbles {
                 ChatWaitingMessages(model: model.signIn, chatIsEmpty: model.rows.isEmpty,
-                                    maxWidth: promptBubbleMaxWidth, onAction: onSignIn)
+                                    onAction: onSignIn)
             }
             sessionFooter
         }
@@ -4917,6 +4917,11 @@ private struct ChatRowActions {
     let listen: (_ replyID: String, _ text: String) -> Void
 }
 
+/// The widest a message of the owner gets.
+func chatPromptBubbleMaxWidth(_ sizeClass: UserInterfaceSizeClass?) -> CGFloat {
+    sizeClass == .regular ? 480 : 296
+}
+
 /// One line of the chat list, drawn from its inputs alone. `Equatable` over everything it
 /// draws (`.equatable()` in ChatView), so a poll, a search keystroke or a toggle elsewhere
 /// that leaves a row's inputs alone skips its body. Before, every ChatView pass re-ran every
@@ -5186,7 +5191,7 @@ private struct ChatRowView: View, Equatable {
         }
     }
 
-    private var promptBubbleMaxWidth: CGFloat { sizeClass == .regular ? 480 : 296 }
+    private var promptBubbleMaxWidth: CGFloat { chatPromptBubbleMaxWidth(sizeClass) }
 
     @ViewBuilder
     private func promptBubble(_ prompt: ChatPrompt) -> some View {
