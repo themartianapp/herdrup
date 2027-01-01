@@ -33,7 +33,7 @@ export interface AddedMachine extends ApprovedMachine {
   replaces_grant_id?: string;
 }
 
-export type AddMachinesOutcome = "ok" | "not_found" | "connection_ended" | "duplicate_host" | "too_many_machines";
+export type AddMachinesOutcome = "ok" | "not_found" | "connection_ended" | "duplicate_host" | "duplicate_grant" | "too_many_machines";
 export type RemoveMachineOutcome = "ok" | "not_found" | "connection_ended" | "last_machine";
 
 /** Why a connection ended without the app removing it. */
@@ -418,6 +418,7 @@ export class McpAccount extends DurableObject<Env> {
     const machines = this.#editable(cid, now);
     if (typeof machines === "string") return machines;
     for (const { replaces_grant_id, ...machine } of added) {
+      if (machines.some((known) => known.grant_id === machine.grant_id && known.host_id !== machine.host_id)) return "duplicate_grant";
       const at = machines.findIndex((known) => known.host_id === machine.host_id);
       if (at === -1) machines.push(machine);
       else if (machines[at]!.grant_id === replaces_grant_id) machines[at] = machine;
