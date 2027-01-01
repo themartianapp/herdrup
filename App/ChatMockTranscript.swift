@@ -2048,8 +2048,7 @@ struct ChatMockTransport: HerdrTransport {
             return ChatMockCommands.shared.list(id: id)
         case "agent.commands.run" where ChatMockCommands.enabled:
             return ChatMockCommands.shared.run(id: id, params: params)
-        case "agent.signin.options", "agent.signin.start", "agent.signin.submit", "agent.signin.status",
-             "agent.signin.cancel":
+        case let method? where method.hasPrefix("agent.signin."):
             return ChatMockSignIn.shared.handle(method, id: id, params: params)
         case "agent.answer":
             return ChatMockConversation.owner.answer(id: id, params: params)
