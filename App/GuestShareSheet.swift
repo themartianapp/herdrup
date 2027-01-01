@@ -433,7 +433,7 @@ struct GuestShareSheet: View {
                     target: route.target, name: name, ownerName: owner, machineLabel: machineLabel,
                     ttlSecs: ShareLinkURL.ttlSecs, machine: route.machine, shareGram: gram)
             }
-        case .folder(let folder, let agents):
+        case .folder(let folder, let agents, _):
             maker.create(
                 request(terminalIDs: agents.compactMap(\.terminalID), agentNames: agents.compactMap(\.name)),
                 client: client, machine: nil
