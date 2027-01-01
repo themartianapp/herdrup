@@ -1,9 +1,12 @@
 import type { McpAccount } from "./accounts";
+import type { McpInvite } from "./invites";
 import type { McpRequest } from "./requests";
 
 export interface Env {
   ACCOUNTS: DurableObjectNamespace<McpAccount>;
   REQUESTS: DurableObjectNamespace<McpRequest>;
+  /** Which account each invite id belongs to (invites.ts). */
+  INVITES: DurableObjectNamespace<McpInvite>;
   /** herdrup-guest: each machine call opens /v1/guest/:host_id through it. */
   RELAY: Fetcher;
   /** herdrup-accounts: GET /v1/account verifies an app's account bearer. */

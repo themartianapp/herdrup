@@ -45,9 +45,19 @@ class_name = "McpAccount"
 name = "REQUESTS"
 class_name = "McpRequest"
 
+# One object per invite id (a hash of the link's secret, never the secret): which account the
+# invite belongs to, since the link names none. An alarm deletes it once the invite cannot exist.
+[[durable_objects.bindings]]
+name = "INVITES"
+class_name = "McpInvite"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["McpAccount", "McpRequest"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["McpInvite"]
 
 # The relay (GuestRelay, herdrup-guest): each tool call opens /v1/guest/:host_id through it. The
 # McpGatewayRelay entrypoint limits these connects per HerdrUp account instead of per IP; deploy
@@ -67,8 +77,9 @@ service = "herdrup-accounts"
 # app's servers (token, revoke, /mcp) are keyed by the connection or request their token names
 # when it opens, because one app's few addresses carry all its users; everything else, and a
 # token that doesn't open, is keyed by CF-Connecting-IP.
-# OAUTH_LIMIT: /oauth/authorize (and /continue) per IP, and /oauth/token and /oauth/revoke calls
-# whose token doesn't open.
+# OAUTH_LIMIT: /oauth/authorize (and /continue), the owner page /approve/R and the invite pages
+# (/i/S, /i/S/CODE, /i/S/oauth/authorize and its Connect button) per IP, and /oauth/token and
+# /oauth/revoke calls whose token doesn't open.
 [[ratelimits]]
 name = "OAUTH_LIMIT"
 namespace_id = "3201"

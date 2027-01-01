@@ -10,8 +10,10 @@
 // the app revokes its herdr grants and then deletes the row. Only that delete removes a row.
 
 import { DurableObject } from "cloudflare:workers";
-import { randomId } from "./bytes";
+import { constantTimeEqual, randomId, sha256b64 } from "./bytes";
 import type { Env } from "./env";
+import { DRAFT_TTL_MS, INVITE_TTL_MS, MAX_INVITE_ATTEMPTS, MAX_OPEN_INVITES, type InviteAttempt } from "./invites";
+import { connectionMachines, proofMismatch, type ApprovedMachine, type RedemptionProof } from "./requests";
 
 /** A machine of a connection as the account lists it. */
 export interface ConnectionMachine {
@@ -65,6 +67,58 @@ export const MAX_CONNECTIONS = 50;
 
 export const accountStub = (env: Env, account: string): DurableObjectStub<McpAccount> => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(account));
 
+/** A finished, unused invite as the app lists it. Never its URL: the gateway does not have it. */
+export interface InviteListing {
+  invite_id: string;
+  label: string;
+  from: string | null;
+  what: string | null;
+  machines: ConnectionMachine[];
+  created_ms: number;
+  expires_ms: number;
+}
+
+/** A finished, unused invite as its page shows it. Never its label: that is the owner's own name
+ *  for the person, in the owner's list. */
+export interface InviteView {
+  from: string | null;
+  what: string | null;
+  agent_count: number;
+}
+
+export type FinishOutcome = { outcome: "ok"; expires_ms: number } | { outcome: "not_found" } | { outcome: "not_draft" };
+export type ClaimOutcome = { outcome: "issued"; redirect_uri: string; state: string | null } | { outcome: "gone" } | { outcome: "forbidden" };
+export type InviteRedeemOutcome =
+  | { outcome: "ok"; kid: string; machines: ApprovedMachine[]; client_hash: string; gen: number }
+  | { outcome: "too_many_connections" }
+  | { outcome: "mismatch"; reason: string }
+  | { outcome: "invalid" };
+
+interface InviteRow extends Record<string, SqlStorageValue> {
+  invite_id: string;
+  kid: string;
+  label: string | null;
+  from_name: string | null;
+  what: string | null;
+  machines: string | null;
+  created_ms: number;
+  expires_ms: number;
+}
+
+interface AttemptRow extends Record<string, SqlStorageValue> {
+  aid: string;
+  invite_id: string;
+  cookie_hash: string;
+  client_id: string;
+  client_name: string;
+  redirect_uri: string;
+  code_challenge: string;
+  state: string | null;
+  expires_ms: number;
+  jti: string | null;
+  code_exp: number | null;
+}
+
 interface ConnectionRow extends Record<string, SqlStorageValue> {
   cid: string;
   label: string;
@@ -104,11 +158,180 @@ export class McpAccount extends DurableObject<Env> {
       sent INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (cid, turn_key)
     )`);
+    // Invites (invites.ts): a draft has no label yet. Never the URL secret, only its hash's id.
+    this.#sql.exec(`CREATE TABLE IF NOT EXISTS invite (
+      invite_id TEXT PRIMARY KEY,
+      kid TEXT NOT NULL,
+      label TEXT,
+      from_name TEXT,
+      what TEXT,
+      machines TEXT,
+      created_ms INTEGER NOT NULL,
+      expires_ms INTEGER NOT NULL
+    )`);
+    // The authorizations started on an invite's page; one holding a live code (code_exp in the
+    // future) is the invite's claim, and only its browser may hold one until the code expires.
+    this.#sql.exec(`CREATE TABLE IF NOT EXISTS invite_attempt (
+      aid TEXT PRIMARY KEY,
+      invite_id TEXT NOT NULL,
+      cookie_hash TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      client_name TEXT NOT NULL,
+      redirect_uri TEXT NOT NULL,
+      code_challenge TEXT NOT NULL,
+      state TEXT,
+      expires_ms INTEGER NOT NULL,
+      jti TEXT,
+      code_exp INTEGER
+    )`);
   }
 
   #prune(now: number): void {
     this.#sql.exec("UPDATE connection SET ended_ms = ?, end_reason = 'idle' WHERE ended_ms IS NULL AND last_used_ms < ?", now, now - IDLE_PRUNE_MS);
     this.#sql.exec("DELETE FROM turn WHERE created_ms < ? OR cid NOT IN (SELECT cid FROM connection WHERE ended_ms IS NULL)", now - TURN_TTL_MS);
+    this.#pruneInvites(now);
+  }
+
+  /** Expired invites go. A finished one is recorded as an ended connection first, as an approval
+   *  that expired unredeemed is: the app created herdr grants for it. */
+  #pruneInvites(now: number): void {
+    for (const row of this.#sql.exec<InviteRow>("SELECT * FROM invite WHERE expires_ms <= ? AND label IS NOT NULL", now)) {
+      const machines = connectionMachines(JSON.parse(row.machines ?? "[]") as ApprovedMachine[]);
+      this.#insert(row.invite_id, { label: row.label!, client_name: "", client_hash: "", machines }, row.expires_ms, "expired_unredeemed");
+    }
+    this.#sql.exec("DELETE FROM invite WHERE expires_ms <= ?", now);
+    this.#sql.exec("DELETE FROM invite_attempt WHERE expires_ms <= ? OR invite_id NOT IN (SELECT invite_id FROM invite)", now);
+  }
+
+  /** The invite `inviteId` once finished and unused. */
+  #ready(inviteId: string): InviteRow | undefined {
+    return this.#sql.exec<InviteRow>("SELECT * FROM invite WHERE invite_id = ? AND label IS NOT NULL", inviteId).toArray()[0];
+  }
+
+  /** Whether a browser other than the one `cookieHash` names holds the invite's live code. */
+  #claimedByOther(inviteId: string, cookieHash: string, now: number): boolean {
+    return this.#sql
+      .exec<{ cookie_hash: string }>("SELECT cookie_hash FROM invite_attempt WHERE invite_id = ? AND code_exp > ?", inviteId, now)
+      .toArray()
+      .some((row) => !constantTimeEqual(row.cookie_hash, cookieHash));
+  }
+
+  /** A new draft invite; its expiry, or null when the account has MAX_OPEN_INVITES open. */
+  createInvite(inviteId: string, kid: string, now: number): number | null {
+    this.#pruneInvites(now);
+    if (this.#sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invite").one().n >= MAX_OPEN_INVITES) return null;
+    const expires = now + DRAFT_TTL_MS;
+    this.#sql.exec("INSERT INTO invite (invite_id, kid, created_ms, expires_ms) VALUES (?, ?, ?, ?)", inviteId, kid, now, expires);
+    return expires;
+  }
+
+  /** Finishes a draft once: from now on its link connects, for INVITE_TTL_MS. */
+  finishInvite(inviteId: string, label: string, from: string | null, what: string | null, machines: ApprovedMachine[], now: number): FinishOutcome {
+    this.#pruneInvites(now);
+    const row = this.#sql.exec<InviteRow>("SELECT * FROM invite WHERE invite_id = ?", inviteId).toArray()[0];
+    if (row === undefined) return { outcome: "not_found" };
+    if (row.label !== null) return { outcome: "not_draft" };
+    const expires = now + INVITE_TTL_MS;
+    this.#sql.exec("UPDATE invite SET label = ?, from_name = ?, what = ?, machines = ?, expires_ms = ? WHERE invite_id = ?", label, from, what, JSON.stringify(machines), expires, inviteId);
+    return { outcome: "ok", expires_ms: expires };
+  }
+
+  listInvites(now: number): InviteListing[] {
+    this.#pruneInvites(now);
+    return this.#sql
+      .exec<InviteRow>("SELECT * FROM invite WHERE label IS NOT NULL ORDER BY created_ms, invite_id")
+      .toArray()
+      .map((row) => ({
+        invite_id: row.invite_id,
+        label: row.label!,
+        from: row.from_name,
+        what: row.what,
+        machines: connectionMachines(JSON.parse(row.machines!) as ApprovedMachine[]),
+        created_ms: row.created_ms,
+        expires_ms: row.expires_ms,
+      }));
+  }
+
+  /** Withdraws an unused invite, draft or finished. The app revokes its grants itself. */
+  withdrawInvite(inviteId: string, now: number): boolean {
+    this.#pruneInvites(now);
+    const deleted = this.#sql.exec("DELETE FROM invite WHERE invite_id = ?", inviteId).rowsWritten > 0;
+    this.#sql.exec("DELETE FROM invite_attempt WHERE invite_id = ?", inviteId);
+    return deleted;
+  }
+
+  /** What the invite's own page shows; null once it is used, expired or withdrawn. Reads only. */
+  viewInvite(inviteId: string, now: number): InviteView | null {
+    const row = this.#ready(inviteId);
+    if (row === undefined || row.expires_ms <= now) return null;
+    const machines = JSON.parse(row.machines!) as ApprovedMachine[];
+    return { from: row.from_name, what: row.what, agent_count: machines.reduce((sum, machine) => sum + machine.agent_count, 0) };
+  }
+
+  /** Starts an authorization on the invite's authorize page; the invite's view, or null when it
+   *  is gone or another browser holds its live code. */
+  openInvite(inviteId: string, attempt: InviteAttempt, now: number): InviteView | null {
+    this.#pruneInvites(now);
+    const view = this.viewInvite(inviteId, now);
+    if (view === null || this.#claimedByOther(inviteId, attempt.cookie_hash, now)) return null;
+    this.#sql.exec(
+      "INSERT INTO invite_attempt (aid, invite_id, cookie_hash, client_id, client_name, redirect_uri, code_challenge, state, expires_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      attempt.aid,
+      inviteId,
+      attempt.cookie_hash,
+      attempt.client_id,
+      attempt.client_name,
+      attempt.redirect_uri,
+      attempt.code_challenge,
+      attempt.state,
+      attempt.expires_ms,
+    );
+    // Whoever holds the link may open its page often; the oldest unclaimed authorizations give way.
+    this.#sql.exec(
+      "DELETE FROM invite_attempt WHERE aid IN (SELECT aid FROM invite_attempt WHERE invite_id = ? AND jti IS NULL ORDER BY expires_ms DESC LIMIT -1 OFFSET ?)",
+      inviteId,
+      MAX_INVITE_ATTEMPTS,
+    );
+    return view;
+  }
+
+  /** The Connect button: authorization `aid`, of the browser `cookieHash` names, takes the
+   *  invite's one live code `jti` until `codeExp`. Another browser's live code refuses it; the
+   *  same browser's earlier code is replaced, so a client that failed can start again at once. */
+  claimInvite(inviteId: string, aid: string, cookieHash: string, jti: string, codeExp: number, now: number): ClaimOutcome {
+    this.#pruneInvites(now);
+    if (this.#ready(inviteId) === undefined) return { outcome: "gone" };
+    const attempt = this.#sql.exec<AttemptRow>("SELECT * FROM invite_attempt WHERE aid = ? AND invite_id = ?", aid, inviteId).toArray()[0];
+    if (attempt === undefined || !constantTimeEqual(attempt.cookie_hash, cookieHash)) return { outcome: "forbidden" };
+    if (this.#claimedByOther(inviteId, cookieHash, now)) return { outcome: "gone" };
+    this.#sql.exec("UPDATE invite_attempt SET jti = NULL, code_exp = NULL WHERE invite_id = ?", inviteId);
+    this.#sql.exec("UPDATE invite_attempt SET jti = ?, code_exp = ?, expires_ms = MAX(expires_ms, ?) WHERE aid = ?", jti, codeExp, codeExp, aid);
+    return { outcome: "issued", redirect_uri: attempt.redirect_uri, state: attempt.state };
+  }
+
+  /** Redeems the invite's live code and makes its connection `inviteId`, in one transaction: a
+   *  failure part way leaves the invite and its code as they were, so the same token call can
+   *  be retried. The first call with the code spends it; only one that also matches its
+   *  authorization uses the invite up (a mismatch leaves the invite to its holder). Over the
+   *  connection cap the connection is recorded as ended, as for any approval. */
+  async redeemInvite(inviteId: string, aid: string, jti: string, proof: RedemptionProof, now: number): Promise<InviteRedeemOutcome> {
+    // Hashed before anything is read, so that what follows runs without a pause.
+    const clientHash = await sha256b64(proof.client_id ?? "");
+    return this.ctx.storage.transactionSync((): InviteRedeemOutcome => {
+      this.#prune(now);
+      const invite = this.#ready(inviteId);
+      const attempt = this.#sql.exec<AttemptRow>("SELECT * FROM invite_attempt WHERE aid = ? AND invite_id = ?", aid, inviteId).toArray()[0];
+      if (invite === undefined || attempt === undefined || attempt.jti === null || !constantTimeEqual(attempt.jti, jti) || (attempt.code_exp ?? 0) <= now) return { outcome: "invalid" };
+      this.#sql.exec("DELETE FROM invite_attempt WHERE aid = ?", aid);
+      const reason = proofMismatch(attempt, proof);
+      if (reason !== null) return { outcome: "mismatch", reason };
+      this.#sql.exec("DELETE FROM invite WHERE invite_id = ?", inviteId);
+      this.#sql.exec("DELETE FROM invite_attempt WHERE invite_id = ?", inviteId);
+      const machines = JSON.parse(invite.machines!) as ApprovedMachine[];
+      const input = { label: invite.label!, client_name: attempt.client_name, client_hash: clientHash, machines: connectionMachines(machines) };
+      if (!this.#create(inviteId, input, now)) return { outcome: "too_many_connections" };
+      return { outcome: "ok", kid: invite.kid, machines, client_hash: clientHash, gen: 1 };
+    });
   }
 
   /** Inserts `cid` unless it exists (a retried alarm or call records it once). */
@@ -132,13 +355,15 @@ export class McpAccount extends DurableObject<Env> {
    *  the app still revokes the grants it created for it. */
   create(cid: string, input: ConnectionInput, now: number): { cid: string; gen: number } | null {
     this.#prune(now);
+    return this.#create(cid, input, now) ? { cid, gen: 1 } : null;
+  }
+
+  /** Inserts `cid` live, or ended when the account is at MAX_CONNECTIONS; whether it is live. */
+  #create(cid: string, input: ConnectionInput, now: number): boolean {
     const count = this.#sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM connection WHERE ended_ms IS NULL").one().n;
-    if (count >= MAX_CONNECTIONS) {
-      this.#insert(cid, input, now, "too_many_connections");
-      return null;
-    }
-    this.#insert(cid, input, now, null);
-    return { cid, gen: 1 };
+    const live = count < MAX_CONNECTIONS;
+    this.#insert(cid, input, now, live ? null : "too_many_connections");
+    return live;
   }
 
   /** An approval that never became a live connection, recorded ended under `cid` (its request

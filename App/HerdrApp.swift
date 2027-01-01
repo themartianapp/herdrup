@@ -611,8 +611,7 @@ struct RootView: View {
             if mockDisconnected {
                 ConnectView { _ in mockDisconnected = false }
             } else {
-                TerminalHomeView(client: mockClient, onDisconnect: { mockDisconnected = true },
-                                 onTrustHostKey: { _ in false }, livePaneIDs: MockWireFixtures.demoLivePaneIDs)
+                ListScreenshotHarness(client: mockClient, onDisconnect: { mockDisconnected = true })
             }
         case .archivedClose:
             TerminalHomeView(client: HerdrClient(transport: ForgetCapableMockTransport()), onDisconnect: {},
@@ -13229,6 +13228,18 @@ extension View {
 }
 
 #if DEBUG
+/// A root redraw isn't a new connection. Disconnecting removes this view, so
+/// reconnecting still starts a fresh mock session.
+private struct ListScreenshotHarness: View {
+    @State var client: HerdrClient
+    let onDisconnect: () -> Void
+
+    var body: some View {
+        TerminalHomeView(client: client, onDisconnect: onDisconnect,
+                         onTrustHostKey: { _ in false }, livePaneIDs: MockWireFixtures.demoLivePaneIDs)
+    }
+}
+
 /// Gram screenshot/UI-test harness (`HERDR_SCREENSHOT_MOCK=gram`). `GramView`'s Inbox/Saved
 /// selection is a binding owned by the host (on regular width the selector lives in the app's
 /// split-view sidebar), and `mockView` is a function that cannot hold `@State` — so this holds

@@ -244,6 +244,16 @@ describe("the authorization flow", () => {
     expect(pending.html).toMatch(/herdrup:\/\/mcp-connect\?gateway=[^"&]+&amp;request=/);
     expect(pending.cookie.startsWith(`__Host-mcp_${pending.rid}=`)).toBe(true);
 
+    // The message for the owner of someone else's agents: its link opens this same request.
+    const message = /<pre [^>]*id="message">([^<]*)<\/pre>/.exec(pending.html)![1]!;
+    expect(message).toContain(/class="code">([^<]+)</.exec(pending.html)![1]!);
+    const link = /https:\S+/.exec(message)![0];
+    const owner = await SELF.fetch(link);
+    expect(owner.status).toBe(200);
+    const ownerHtml = await owner.text();
+    expect(ownerHtml).toContain(`herdrup://mcp-connect?gateway=${encodeURIComponent(ORIGIN)}&amp;request=${pending.rid}"`);
+    expect(ownerHtml).not.toContain("Claude");
+
     const status = (cookie?: string) =>
       SELF.fetch(`${ORIGIN}/oauth/authorize/${pending.rid}/status`, { headers: cookie === undefined ? {} : { Cookie: cookie } }).then((r) => r.json());
     expect(await status(pending.cookie)).toEqual({ status: "pending" });
@@ -266,6 +276,18 @@ describe("the authorization flow", () => {
     const tokens = (await response.json()) as Record<string, unknown>;
     expect(tokens).toMatchObject({ token_type: "Bearer", expires_in: 3600 });
     expect((await mcp(String(tokens.access_token), ping)).status).toBe(200);
+  });
+
+  it("shows the owner's page for any well-formed id alike, and nothing for another", async () => {
+    const pending = await startAuthorization(await registerClient());
+    const html = async (rid: string) => {
+      const response = await SELF.fetch(`${ORIGIN}/approve/${rid}`);
+      return { status: response.status, body: (await response.text()).replaceAll(rid, "R").replace(/nonce="[^"]+"/g, "") };
+    };
+    const real = await html(pending.rid);
+    expect(real.status).toBe(200);
+    expect(await html("A".repeat(22))).toEqual(real);
+    expect((await html("%22%3E%3Cscript%3E")).status).toBe(404);
   });
 
   it("refuses a wrong code_verifier, and the code is spent", async () => {

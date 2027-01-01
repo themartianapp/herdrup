@@ -10,7 +10,7 @@ import { x25519 } from "@noble/curves/ed25519.js";
 import { b64url, fromB64any, fromB64url, fromUtf8, randomBytes, utf8 } from "./bytes";
 import type { Env } from "./env";
 
-export type TokenType = "at" | "rt" | "code";
+export type TokenType = "at" | "rt" | "code" | "icode";
 
 const VERSION = "v1";
 const KID = /^[A-Za-z0-9_-]{1,32}$/;
