@@ -363,6 +363,30 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         return count
     }
 
+    /// herdr: `Terminal.replaceContents` for this view, in one step: the reader's offset
+    /// and a selection move with the rows they stand on, also during a drag or a flick.
+    public func replaceContents (_ bytes: ArraySlice<UInt8>) {
+        feedPrepare ()
+        let oldTop = terminal.displayBuffer.yDisp
+        let shift = terminal.replaceContents (bytes, tracking: selection.active)
+        if selection.active {
+            if let shift, min (selection.start.row, selection.end.row) >= shift {
+                if shift > 0 { selection.shiftRows (by: -shift) }
+            } else {
+                selection.selectNone ()
+            }
+        }
+        linkHighlightRange = nil
+        let wasUpdatingFromTerminal = updatingContentOffsetFromTerminal
+        updatingContentOffsetFromTerminal = true
+        defer { updatingContentOffsetFromTerminal = wasUpdatingFromTerminal }
+        contentSize.height = CGFloat (terminal.displayBuffer.lines.count) * cellDimension.height
+        let moved = CGFloat (terminal.displayBuffer.yDisp - oldTop) * cellDimension.height
+        contentOffset.y = min (max (contentOffset.y + moved, 0), maxContentOffsetY ())
+        updateScroller ()
+        feedFinish ()
+    }
+
     /// Last proposed grid plus the cell metrics it was computed from, so an
     /// unchanged layout does not re-propose, but a font change does.
     var requestedTerminalGrid: (cols: Int, rows: Int)? = nil
