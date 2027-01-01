@@ -88,6 +88,20 @@ describe("adding machines to a connection", () => {
     expect(await seen(tokens.access_token)).toEqual([one.hostId]);
   });
 
+  it("refuses a grant that already belongs to another host", async () => {
+    const [one, two, three] = [host(), host(), host()];
+    const { pending, appToken } = await connect(accounts, [one]);
+    const [first] = await grants(appToken);
+    // All or none: the other machine of a refused call is not added either.
+    expect(await refused(await add(appToken, pending.rid, [machineFor(three), { ...machineFor(two), grant_id: first! }]))).toEqual([409, "duplicate_grant"]);
+    expect(await grants(appToken)).toEqual([first]);
+
+    const second = machineFor(two);
+    expect((await add(appToken, pending.rid, [second])).status).toBe(200);
+    expect(await refused(await add(appToken, pending.rid, [{ ...second, grant_id: first!, replaces_grant_id: second.grant_id }]))).toEqual([409, "duplicate_grant"]);
+    expect(await grants(appToken)).toEqual([first, second.grant_id]);
+  });
+
   it("refuses more than 16 in total", async () => {
     const { pending, appToken } = await connect(accounts, [host()]);
     const many = Array.from({ length: 17 }, () => machineFor(fakeHost(() => "drop")));
