@@ -1893,38 +1893,33 @@ private struct TopicChat: View {
 
     /// ⋯: Show/Hide details and Close or Reopen.
     private var actionsMenu: some View {
-        Menu {
-            Button {
-                showDetails.toggle()
-            } label: {
-                Label(showDetails ? "Hide details" : "Show details",
-                      systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
-            }
-            .accessibilityIdentifier("chat-toggle-details")
-            Button {
-                foldAgentMessages.toggle()
-            } label: {
-                Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
-                      systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
-            }
-            .accessibilityIdentifier("chat-toggle-fold-agent-messages")
-            if closed {
-                Button {
-                    Task { actionNote = await model.reopen(client: client, topicID: topic.id) }
-                } label: { Label("Reopen", systemImage: "arrow.uturn.backward") }
-            } else {
-                Button {
-                    Task { actionNote = await model.close(client: client, topicID: topic.id) }
-                } label: { Label("Close", systemImage: "archivebox") }
-            }
-        } label: {
+        // The menu's button covers its label: at least 44 pt of it, in the round button's place.
+        let size = (DesignTokens.Size.control * Typography.scale).rounded()
+        let outset = max(0, (44 - size) / 2)
+        return StableActionsMenu(title: "Topic actions", identifier: "topic-actions",
+                                 items: { actionsMenuItems() }) { pressed in
             Image(systemName: "ellipsis")
+                .modifier(IconLook(variant: .plain, side: DesignTokens.Size.control, pressed: pressed))
+                .padding(outset)
         }
-        .menuStyle(.button)
-        .buttonStyle(.circle())
-        .accessibilityLabel("Topic actions")
+        .padding(-outset)
         .help("Topic actions")
-        .accessibilityIdentifier("topic-actions")
+    }
+
+    /// The ⋯ menu's entries, asked for each time it opens.
+    private func actionsMenuItems() -> [UIMenuElement] {
+        var items = PaneActionsMenuItems.chatEntries(showDetails: $showDetails,
+                                                     foldAgentMessages: $foldAgentMessages)
+        if closed {
+            items.append(UIAction.entry("Reopen", systemImage: "arrow.uturn.backward") {
+                Task { actionNote = await model.reopen(client: client, topicID: topic.id) }
+            })
+        } else {
+            items.append(UIAction.entry("Close", systemImage: "archivebox") {
+                Task { actionNote = await model.close(client: client, topicID: topic.id) }
+            })
+        }
+        return items
     }
 
     /// The Inbox's composer, piece for piece: the paperclip's sheet and pickers, pasted and

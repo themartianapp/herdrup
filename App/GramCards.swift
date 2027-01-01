@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 // Building blocks for Gram's final design (option D's iMessage layout and agent cards in
 // option C's herdr colours; spec gram-final-d-with-c-colours.html, round 3). Every colour
 // is a Palette or GramBubble token. These views draw their CONTENT only: the outer margins
-// the spec gives them (time separator 16 pt above, unread rule 12 pt above, the saved
+// the spec gives them (day separator 16 pt above, unread rule 12 pt above, the saved
 // badge's -17/-15 corner offset, 9 pt above an embedded file card) belong to the feed.
 
 /// Sizes shared by the Gram cards.
@@ -112,7 +112,8 @@ enum GramType {
     }
 }
 
-/// Day and time wording for the feed's separators and the sidebar rows, like Messages.
+/// Day and time wording for the feed's separators and messages and the sidebar rows, like
+/// Messages.
 enum GramDates {
     static func clockNow() -> Date {
         #if DEBUG
@@ -122,17 +123,19 @@ enum GramDates {
         #endif
     }
 
-    /// "Today" / "Yesterday" / a weekday within the last week / a date, plus the time.
-    static func separator(for date: Date, now: Date = GramDates.clockNow(), calendar: Calendar = .current) -> (day: String, time: String) {
-        let time = timeFormatter.string(from: date)
+    /// "Today" / "Yesterday" / a weekday within the last week / a date.
+    static func day(for date: Date, now: Date = GramDates.clockNow(), calendar: Calendar = .current) -> String {
         switch RelativeCalendarDay.classify(date, relativeTo: now, calendar: calendar) {
-        case .today: return ("Today", time)
-        case .yesterday: return ("Yesterday", time)
-        case .thisWeek: return (weekdayFormatter.string(from: date), time)
-        case .thisYear: return (dayMonthFormatter.string(from: date), time)
-        case .earlier: return (dayMonthYearFormatter.string(from: date), time)
+        case .today: return "Today"
+        case .yesterday: return "Yesterday"
+        case .thisWeek: return weekdayFormatter.string(from: date)
+        case .thisYear: return dayMonthFormatter.string(from: date)
+        case .earlier: return dayMonthYearFormatter.string(from: date)
         }
     }
+
+    /// A message's hour and minute, in the user's own format.
+    static func time(for date: Date) -> String { timeFormatter.string(from: date) }
 
     /// A sidebar row's time: the time today, then "Yesterday", a weekday, a short date.
     static func rowTime(for date: Date, now: Date = GramDates.clockNow(), calendar: Calendar = .current) -> String {
@@ -710,13 +713,15 @@ private struct GramFoldingMarkdown: View {
 /// (`GramTextPart`) in its side's fill with the tail, and the file as the inbox's file or
 /// expired card. Never grouped: each stands alone, so every agent message carries its avatar
 /// and every part that ends in text its tail. Your messages sit on the right, without an
-/// avatar, as in the inbox. `header` is the page's line above the bubble (who, when, and the
-/// page's own controls); `menu` is the bubble's long-press menu.
+/// avatar, as in the inbox. `date` draws as the time under the bubble. `header` is the page's
+/// line above the bubble (who, how long ago, and the page's own controls); `menu` is the
+/// bubble's long-press menu.
 struct GramLoneMessage<Header: View, Card: View>: View {
     let text: String
     /// The sender as `GramAvatar` takes it (a federated `<machine>/<name>` shows its name).
     let sender: String
     let mine: Bool
+    let date: Date
     let hasCard: Bool
     let menu: () -> [StableMenuItem]
     @ViewBuilder let header: () -> Header
@@ -744,6 +749,8 @@ struct GramLoneMessage<Header: View, Card: View>: View {
                         .gramBubbleWidth(incoming: !mine, sizeClass: sizeClass)
                 }
             }
+            GramMessageTime(date: date, mine: mine)
+                .padding(mine ? .trailing : .leading, mine ? 2 : GramBubble.groupIndent + 12)
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
@@ -1282,7 +1289,8 @@ private let dayChanges = NotificationCenter.default.publisher(for: UIApplication
     .merge(with: NotificationCenter.default.publisher(for: .NSCalendarDayChanged))
     .receive(on: DispatchQueue.main)
 
-/// Content that names a day relative to now ("Today"), made again when the day changes.
+/// Content that names a day relative to now ("Today") or a clock time, made again when the day,
+/// the clock or the time zone changes.
 struct RelativeDayView<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var changes = 0
@@ -1293,14 +1301,32 @@ struct RelativeDayView<Content: View>: View {
     }
 }
 
-/// A centred time mark between messages: "**Today** 14:32".
-struct GramTimeSeparator: View {
+/// The time under a message's bubble, sent and received alike: "14:32".
+struct GramMessageTime: View {
+    let date: Date
+    let mine: Bool
+
+    var body: some View {
+        RelativeDayView {
+            let time = GramDates.time(for: date)
+            Text(verbatim: time)
+                .font(Typography.app(11))
+                .foregroundStyle(Palette.textDim)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityLabel(Text(verbatim: "\(mine ? "Sent" : "Received") \(time)"))
+        }
+    }
+}
+
+/// A centred day mark between messages: "Today".
+struct GramDaySeparator: View {
     let date: Date
 
     var body: some View {
         RelativeDayView {
-            let parts = GramDates.separator(for: date)
-            (Text(parts.day).font(Typography.app(11, .semibold)) + Text(" \(parts.time)").font(Typography.app(11)))
+            Text(verbatim: GramDates.day(for: date))
+                .font(Typography.app(11, .semibold))
                 .foregroundStyle(Palette.textFaint)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)

@@ -5,7 +5,7 @@
 // connection that ends here stays listed (ended_ms) until the app has revoked them and deletes
 // it. Approving needs the human code the authorize page shows, which the owner types in the app.
 
-import { accountStub } from "./accounts";
+import { accountStub, type AddedMachine } from "./accounts";
 import { b64url, fromB64url, ID_PATTERN, randomId } from "./bytes";
 import { redirectHost } from "./clients";
 import { APP_ORIGIN, MAX_MACHINES, RELAY_ORIGINS, type Env } from "./env";
@@ -31,6 +31,7 @@ function parseHumanCode(value: unknown): string | null {
 
 const REQUEST_PATH = /^\/v1\/mcp\/requests\/([^/]+)(?:\/(approve|deny))?$/;
 const CONNECTION_PATH = /^\/v1\/mcp\/connections(?:\/([^/]+))?$/;
+const MACHINES_PATH = /^\/v1\/mcp\/connections\/([^/]+)\/machines(?:\/([^/]+))?$/;
 const INVITE_PATH = /^\/v1\/mcp\/invites(?:\/([^/]+))?$/;
 
 function cors(request: Request): Record<string, string> {
@@ -178,6 +179,47 @@ async function connectionRoute(request: Request, env: Env, account: string, cid:
   return json(405, { error: "method_not_allowed" }, { Allow: "PATCH, DELETE" });
 }
 
+/** The machines to add to a connection: as an approval's, each with a grant of its own and
+ *  optionally the grant whose place it takes. */
+function parseAddedMachines(value: unknown): AddedMachine[] | null {
+  const machines: AddedMachine[] | null = parseMachines(value);
+  if (machines === null || new Set(machines.map((machine) => machine.grant_id)).size !== machines.length) return null;
+  for (const [index, machine] of machines.entries()) {
+    const replaces = (value as Record<string, unknown>[])[index]!.replaces_grant_id;
+    if (replaces === undefined || replaces === null) continue;
+    if (typeof replaces !== "string" || !ID_PATTERN.test(replaces)) return null;
+    machine.replaces_grant_id = replaces;
+  }
+  return machines;
+}
+
+/** The machines of a live connection: the app adds some it created a grant on, or takes one off
+ *  whose grant it revoked. Open AI sessions see the change at their next call. */
+async function machinesRoute(request: Request, env: Env, account: string, cid: string, grantId: string | undefined): Promise<Response> {
+  const method = grantId === undefined ? "POST" : "DELETE";
+  if (request.method !== method) return json(405, { error: "method_not_allowed" }, { Allow: method });
+  if (!ID_PATTERN.test(cid) || (grantId !== undefined && !ID_PATTERN.test(grantId))) return json(404, { error: "not_found" });
+  const stub = accountStub(env, account);
+  let outcome: string;
+  if (grantId === undefined) {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonObject(request, MAX_BODY);
+    } catch (error) {
+      if (!(error instanceof BodyError)) throw error;
+      return json(400, { error: "invalid_body" });
+    }
+    const machines = parseAddedMachines(body.machines);
+    if (machines === null) return json(400, { error: "invalid_body" });
+    outcome = await stub.addMachines(cid, machines, Date.now());
+  } else {
+    outcome = await stub.removeMachine(cid, grantId, Date.now());
+  }
+  log("/v1/mcp", outcome === "ok" ? (grantId === undefined ? "machines_added" : "machine_removed") : outcome);
+  if (outcome === "ok") return json(200, { ok: true });
+  return json(outcome === "not_found" ? 404 : 409, { error: outcome });
+}
+
 /** An optional name: null when absent, undefined when present but not a valid label. */
 function optionalLabel(value: unknown): string | null | undefined {
   if (value === undefined || value === null) return null;
@@ -256,8 +298,9 @@ export async function handleApp(request: Request, env: Env, path: string): Promi
   if (!(await underLimit(env.APP_LIMIT, request))) return respond(json(429, { error: "rate_limited" }));
   const requestMatch = REQUEST_PATH.exec(path);
   const connectionMatch = requestMatch === null ? CONNECTION_PATH.exec(path) : null;
-  const inviteMatch = requestMatch === null && connectionMatch === null ? INVITE_PATH.exec(path) : null;
-  if (requestMatch === null && connectionMatch === null && inviteMatch === null) return respond(json(404, { error: "not_found" }));
+  const machinesMatch = requestMatch === null && connectionMatch === null ? MACHINES_PATH.exec(path) : null;
+  const inviteMatch = requestMatch === null && connectionMatch === null && machinesMatch === null ? INVITE_PATH.exec(path) : null;
+  if (requestMatch === null && connectionMatch === null && machinesMatch === null && inviteMatch === null) return respond(json(404, { error: "not_found" }));
   const account = await verifyAccount(env, request);
   if (account === "unavailable") {
     log("/v1/mcp", "accounts_unavailable");
@@ -265,6 +308,7 @@ export async function handleApp(request: Request, env: Env, path: string): Promi
   }
   if (account === null) return respond(json(401, { error: "invalid_token" }, { "WWW-Authenticate": "Bearer" }));
   if (requestMatch !== null) return respond(await requestRoute(request, env, account, requestMatch[1]!, requestMatch[2]));
+  if (machinesMatch !== null) return respond(await machinesRoute(request, env, account, machinesMatch[1]!, machinesMatch[2]));
   if (inviteMatch !== null) return respond(await inviteRoute(request, env, account, inviteMatch[1]));
   return respond(await connectionRoute(request, env, account, connectionMatch![1]));
 }

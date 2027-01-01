@@ -568,6 +568,10 @@ struct InteractivePageWebView: UIViewRepresentable {
     var sandboxConfig: InteractivePageSandboxConfig = .production
     /// Set where the page may outlive this view (`InteractivePageKeeper`).
     var keepKey: InteractivePageKeeper.Key? = nil
+    /// Inline mode inside a chat reply: avoids safe-area scroll insets and lets the outer chat scroll
+    /// smoothly over the page when the page fits within its height cap.
+    var isInline: Bool = false
+    var allowsScrolling: Bool = true
     var onStateChange: ((InteractivePageState) -> Void)? = nil
     var onContentHeightChange: ((CGFloat) -> Void)? = nil
     /// The kept page's file is another one now.
@@ -617,11 +621,20 @@ struct InteractivePageWebView: UIViewRepresentable {
             config.userContentController.addUserScript(script)
         }
 
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = PanelWebView(frame: .zero, configuration: config)
         web.navigationDelegate = coordinator
         web.uiDelegate = coordinator
         web.allowsLinkPreview = false
-        web.scrollView.contentInsetAdjustmentBehavior = .always
+        if isInline {
+            web.scrollView.contentInsetAdjustmentBehavior = .never
+            web.scrollView.isScrollEnabled = allowsScrolling
+            web.scrollView.bounces = false
+            web.scrollView.alwaysBounceVertical = false
+            web.isOpaque = false
+            web.backgroundColor = .clear
+        } else {
+            web.scrollView.contentInsetAdjustmentBehavior = .always
+        }
         #if DEBUG
         SnapshotStress.track(web)
         #endif
@@ -661,9 +674,17 @@ struct InteractivePageWebView: UIViewRepresentable {
         return web
     }
 
-    func updateUIView(_ web: WKWebView, context: Context) {}
+    func updateUIView(_ web: WKWebView, context: Context) {
+        context.coordinator.onStateChange = onStateChange
+        context.coordinator.onContentHeightChange = onContentHeightChange
+        (web as? PanelWebView)?.onEscape = context.environment.panelEscape
+        if isInline, web.scrollView.isScrollEnabled != allowsScrolling {
+            web.scrollView.isScrollEnabled = allowsScrolling
+        }
+    }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        (web as? PanelWebView)?.onEscape = nil
         if !InteractivePageKeeper.shared.keep(web, coordinator) {
             coordinator.teardown(webView: web)
         }
@@ -691,6 +712,7 @@ struct InteractivePageWebView: UIViewRepresentable {
         private(set) var blockedPopupCount = 0
         private(set) var blockedNavigationURLs: [URL] = []
         private var heartbeatTask: Task<Void, Never>?
+        private var heightFollowUpTask: Task<Void, Never>?
 
         init(
             token: String,
@@ -735,6 +757,8 @@ struct InteractivePageWebView: UIViewRepresentable {
         func suspend() {
             heartbeatTask?.cancel()
             heartbeatTask = nil
+            heightFollowUpTask?.cancel()
+            heightFollowUpTask = nil
             schemeHandler.loader = .closed
             onStateChange = nil
             onContentHeightChange = nil
@@ -755,6 +779,8 @@ struct InteractivePageWebView: UIViewRepresentable {
             isTornDown = true
             heartbeatTask?.cancel()
             heartbeatTask = nil
+            heightFollowUpTask?.cancel()
+            heightFollowUpTask = nil
             schemeHandler.cancelAll()
             webView.stopLoading()
             webView.navigationDelegate = nil
@@ -842,6 +868,7 @@ struct InteractivePageWebView: UIViewRepresentable {
             isLoaded = true
             onStateChange?(.ready)
             measureHeight(in: webView)
+            scheduleFollowUpHeightMeasure(on: webView)
             startHeartbeat(on: webView)
         }
 
@@ -872,8 +899,19 @@ struct InteractivePageWebView: UIViewRepresentable {
         }
 
         private func measureHeight(in webView: WKWebView) {
+            guard onContentHeightChange != nil else { return }
+            let script = """
+            (() => {
+              const b = document.body;
+              if (b) {
+                const rect = b.getBoundingClientRect ? b.getBoundingClientRect().height : 0;
+                return Math.ceil(Math.max(b.scrollHeight || 0, rect || 0));
+              }
+              return Math.ceil(document.documentElement ? document.documentElement.scrollHeight : 0);
+            })()
+            """
             webView.evaluateJavaScript(
-                "Math.ceil(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0))",
+                script,
                 in: nil,
                 in: .defaultClient
             ) { [weak self] result in
@@ -884,6 +922,16 @@ struct InteractivePageWebView: UIViewRepresentable {
                         self.onContentHeightChange?(CGFloat(clamped))
                     }
                 }
+            }
+        }
+
+        private func scheduleFollowUpHeightMeasure(on webView: WKWebView) {
+            guard onContentHeightChange != nil else { return }
+            heightFollowUpTask?.cancel()
+            heightFollowUpTask = Task { @MainActor [weak self, weak webView] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, let webView, !self.isTornDown, !Task.isCancelled else { return }
+                self.measureHeight(in: webView)
             }
         }
 
@@ -908,6 +956,8 @@ struct InteractivePageWebView: UIViewRepresentable {
                     } else if self.isUnresponsive {
                         self.isUnresponsive = false
                         self.onStateChange?(.ready)
+                    } else if self.onContentHeightChange != nil {
+                        self.measureHeight(in: webView)
                     }
                 }
             }
@@ -964,10 +1014,22 @@ struct InteractivePageView: View {
     @Binding var controls: [ViewerControl]
     var assetLoader: InteractivePageAssetLoader? = nil
     var agentWorkingDirectory: String? = nil
-    var sandboxConfig: InteractivePageSandboxConfig = .production
+    var sandboxConfig: InteractivePageSandboxConfig = InteractivePageView.defaultSandboxConfig
     var reloadTrigger: Int = 0
     var keepKey: InteractivePageKeeper.Key? = nil
     var onSave: (() -> Void)? = nil
+
+    private static var defaultSandboxConfig: InteractivePageSandboxConfig {
+        #if DEBUG
+        if UITestConfig.environment["HERDR_ATTACK_FAST_WATCHDOG"] == "1" {
+            var fast = InteractivePageSandboxConfig.production
+            fast.heartbeatInterval = .milliseconds(300)
+            fast.heartbeatTimeout = .milliseconds(400)
+            return fast
+        }
+        #endif
+        return .production
+    }
 
     /// The page on screen, so that Reload and Stop end it for good.
     @MainActor private final class Shown { weak var coordinator: InteractivePageWebView.Coordinator? }
@@ -1114,6 +1176,7 @@ struct InteractivePageView: View {
             RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
                 .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("interactive-page-unresponsive-banner")
     }
 
@@ -1234,26 +1297,32 @@ struct InteractivePageView: View {
     }
 }
 
-/// Compact inline interactive page card for chat replies (`herdrup#1552`).
+/// Inline interactive page runner shown directly under a reply's `ChatFileCard` (`herdrup#1552`).
 ///
-/// Renders inside a neutral `Palette.surface` + `Palette.hairline` frame with a capped height
-/// and a single primary action to open the page in the side panel.
+/// Uses the exact same isolated `InteractivePageWebView` sandbox as the side panel (non-persistent
+/// store, per-token `WKContentRuleList`, pinned `WKURLSchemeHandler`, hardening script, and
+/// heartbeat/crash handling). Never keeps pages in `InteractivePageKeeper`: hiding, leaving the
+/// chat, switching agents, or removing the reply tears the web view down immediately.
 struct InteractivePageInlineCard: View {
     let file: ChatFile
     let assetLoader: InteractivePageAssetLoader
-    let onOpenInPanel: () -> Void
     var agentWorkingDirectory: String? = nil
+    var chatHeight: CGFloat = 0
     var sandboxConfig: InteractivePageSandboxConfig = .production
-    var reloadTrigger: Int = 0
-    var onSave: (() -> Void)? = nil
+    var onHeightChange: (() -> Void)? = nil
 
     @State private var token = InteractivePageToken.generate()
     @State private var state: InteractivePageState = .loading
-    @State private var contentHeight: CGFloat = 240
+    @State private var measuredHeight: Double? = nil
+    @State private var stopped = false
     @State private var reloadNonce = UUID()
 
-    private static let minInlineHeight: CGFloat = 180
-    private static let maxInlineHeight: CGFloat = 420
+    private var sizing: InlinePageLayout.Sizing {
+        InlinePageLayout.clampedHeight(
+            contentHeight: measuredHeight,
+            chatHeight: Double(chatHeight)
+        )
+    }
 
     private var resolvedEntry: (rootDirectory: String, entryName: String, entryURL: URL, asset: InteractivePageAssetRequest)? {
         guard let split = InteractivePagePolicy.splitEntryPath(
@@ -1272,52 +1341,64 @@ struct InteractivePageInlineCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: DesignTokens.Space.stackMedium) {
-                Text(file.title)
-                    .font(Typography.app(DesignTokens.Text.CardTitle.size, .semibold))
-                    .foregroundStyle(Palette.text)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button("Open", action: onOpenInPanel)
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
-                    .foregroundStyle(Palette.brand)
-                    .accessibilityIdentifier("interactive-page-inline-open")
-            }
-            .padding(.horizontal, DesignTokens.Space.screenInset)
-            .padding(.vertical, DesignTokens.Space.stackLarge)
-
-            Rectangle()
-                .fill(Palette.hairlineQuiet)
-                .frame(height: DesignTokens.Size.hairline)
-
-            if case .crashed = state {
+        let layout = sizing
+        ZStack(alignment: .top) {
+            if stopped {
+                inlineNotice(message: "This page was stopped.", canReload: true)
+            } else if case .crashed = state {
                 inlineNotice(message: "This page stopped working.", canReload: true)
             } else if case .failedClosed(let message) = state {
                 inlineNotice(message: message, canReload: false)
             } else if case .loadError(let message) = state {
                 inlineNotice(message: message, canReload: true)
             } else if let entry = resolvedEntry {
-                InteractivePageWebView(
-                    token: token,
-                    rootDirectory: entry.rootDirectory,
-                    entryURL: entry.entryURL,
-                    loader: assetLoader,
-                    agentWorkingDirectory: agentWorkingDirectory,
-                    sandboxConfig: sandboxConfig,
-                    onStateChange: { state = $0 },
-                    onContentHeightChange: { measured in
-                        contentHeight = min(max(measured, Self.minInlineHeight), Self.maxInlineHeight)
+                ZStack {
+                    InteractivePageWebView(
+                        token: token,
+                        rootDirectory: entry.rootDirectory,
+                        entryURL: entry.entryURL,
+                        loader: assetLoader,
+                        agentWorkingDirectory: agentWorkingDirectory,
+                        sandboxConfig: sandboxConfig,
+                        keepKey: nil,
+                        isInline: true,
+                        allowsScrolling: layout.scrollsInternally,
+                        onStateChange: { state = $0 },
+                        onContentHeightChange: { measured in
+                            let next = InlinePageLayout.clampedHeight(
+                                contentHeight: Double(measured),
+                                chatHeight: Double(chatHeight)
+                            )
+                            if measuredHeight == nil
+                                || layout.scrollsInternally != next.scrollsInternally
+                                || InlinePageLayout.heightChangedSignificantly(from: layout.height, to: next.height) {
+                                if InlinePageLayout.heightChangedSignificantly(from: layout.height, to: next.height) {
+                                    onHeightChange?()
+                                }
+                                measuredHeight = Double(measured)
+                            }
+                        }
+                    )
+                    .id(reloadNonce)
+                    .frame(height: CGFloat(layout.height))
+                    .accessibilityIdentifier("interactive-page-inline-webview")
+
+                    if state == .loading {
+                        ProgressView()
+                            .tint(Palette.brand)
+                            .allowsHitTesting(false)
                     }
-                )
-                .id(reloadNonce)
-                .frame(height: contentHeight)
+                }
             } else {
                 inlineNotice(
                     message: "This page is in a folder that can't be opened here.",
                     canReload: false
                 )
+            }
+
+            if state == .unresponsive && !stopped {
+                unresponsiveBanner
+                    .padding(DesignTokens.Space.stackLarge)
             }
         }
         .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
@@ -1326,7 +1407,45 @@ struct InteractivePageInlineCard: View {
                 .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
         )
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("interactive-page-inline-card")
+    }
+
+    private func reload() {
+        stopped = false
+        state = .loading
+        token = InteractivePageToken.generate()
+        reloadNonce = UUID()
+    }
+
+    private var unresponsiveBanner: some View {
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            Text("This page is not responding.")
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                .foregroundStyle(Palette.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("Stop") {
+                stopped = true
+            }
+            .buttonStyle(.capsule(.plain, .compact))
+            .accessibilityIdentifier("interactive-page-stop")
+
+            Button("Reload") {
+                reload()
+            }
+            .buttonStyle(.capsule(.secondary, .compact))
+            .accessibilityIdentifier("interactive-page-reload-banner")
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("interactive-page-unresponsive-banner")
     }
 
     private func inlineNotice(message: String, canReload: Bool) -> some View {
@@ -1337,20 +1456,13 @@ struct InteractivePageInlineCard: View {
                 .multilineTextAlignment(.center)
             if canReload {
                 Button("Reload") {
-                    state = .loading
-                    token = InteractivePageToken.generate()
-                    reloadNonce = UUID()
+                    reload()
                 }
-                .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
-                .foregroundStyle(Palette.brand)
-            } else if let onSave {
-                Button("Save", action: onSave)
-                    .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
-                    .foregroundStyle(Palette.brand)
-                    .accessibilityIdentifier("interactive-page-inline-save")
+                .buttonStyle(.capsule(.filled, .compact))
+                .accessibilityIdentifier("interactive-page-status-action")
             }
         }
         .padding(DesignTokens.Space.screenInset)
-        .frame(maxWidth: .infinity, minHeight: Self.minInlineHeight)
+        .frame(maxWidth: .infinity, minHeight: CGFloat(InlinePageLayout.minHeight))
     }
 }

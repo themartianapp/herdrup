@@ -1851,6 +1851,7 @@ struct ChatView: View {
     @AppStorage(ChatPreference.foldAgentMessagesKey) private var foldAgentMessages = ChatPreference.defaultFoldAgentMessages
     private var textScale: CGFloat { CGFloat(chatFontSize / ChatTextSize.defaultPoints) }
     @State private var expanded: Set<String> = []
+    @State private var inlinePage = InlinePageController()
     @State private var statusBoardOpen = false
     @State private var chatHeight: CGFloat = 0
     @State private var statusLineHeight: CGFloat = 44
@@ -2055,6 +2056,7 @@ struct ChatView: View {
         .accessibilityValue("turns=\(model.turns.count)")
         .onDisappear {
             model.noteLeft()
+            inlinePage.hide()
             cancelPromptNavigation(clearPending: false)
             highlightClearTask?.cancel()
             highlightClearTask = nil
@@ -2065,7 +2067,10 @@ struct ChatView: View {
         }
         .overlay(alignment: .top) { refreshFailureNotice.padding(.top, topInset) }
         .onChange(of: landed) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
-        .onChange(of: isActive) { _, _ in if reportsSeenReplies { publishSeenReplies() } }
+        .onChange(of: isActive) { _, active in
+            if !active { inlinePage.hide() }
+            if reportsSeenReplies { publishSeenReplies() }
+        }
         .task(id: [isActive, live]) {
             guard isActive else {
                 model.noteLeft()
@@ -2111,6 +2116,10 @@ struct ChatView: View {
         }
         .onChange(of: model.rowsRevision) { _, _ in
             syncOpenGroups()
+            pruneInlinePageIfMissing()
+        }
+        .onChange(of: drawWindow) { _, _ in
+            pruneInlinePageIfMissing()
         }
         .environment(\.chatTextScale, textScale)
         .environment(\.chatSearchQuery, findRequest?.term ?? "")
@@ -2843,6 +2852,10 @@ struct ChatView: View {
                 }
             }
         }
+        let activeInlineFileID: String? = {
+            guard case .item(.reply(let replyID, _, _)) = row else { return nil }
+            return inlinePage.activeFileID(in: replyID)
+        }()
         return ChatRowView(
             row: row, viewer: viewer, client: client, live: live, showDetails: rowShowDetails,
             working: rowWorking,
@@ -2859,12 +2872,25 @@ struct ChatView: View {
             formsSupported: model.formsSupported, formDraft: formDraft,
             replyImageContext: replyImageContext,
             showsListenButton: showsListenButton,
+            activeInlineFileID: activeInlineFileID,
+            inlineChatHeight: activeInlineFileID != nil ? chatHeight : 0,
             hits: hits, query: hits.isEmpty ? "" : searchKey.query,
             selectedHitID: hits.isEmpty ? nil : selectedSearchHit,
             highlighted: highlightedRowID == row.id,
             arrivalOrder: model.arrivalOrder(for: row.id),
             arrivedPartOrders: model.arrivedPartOrders(for: row.id),
             actions: actions)
+    }
+
+    private func pruneInlinePageIfMissing() {
+        guard inlinePage.active != nil else { return }
+        let start = drawnStart
+        guard start < model.rows.count else {
+            inlinePage.hide()
+            return
+        }
+        let visibleReplyIDs = Set(model.rows[start...].compactMap(\.replyEntryID))
+        inlinePage.hideIfMissing(validReplyIDs: visibleReplyIDs)
     }
 
     private var rowActions: ChatRowActions {
@@ -2976,6 +3002,15 @@ struct ChatView: View {
             openTopic: onOpenTopic,
             listen: { replyID, text in
                 ReplyListener.shared.listen(id: replyID, text: text)
+            },
+            toggleInlinePage: { replyID, fileID in
+                let key = InlinePageKey(replyID: replyID, fileID: fileID)
+                let opening = !inlinePage.isShowing(key)
+                holdChatForBubbleResize(opening: opening, settle: true)
+                inlinePage.toggle(key)
+            },
+            inlinePageHeightChanged: {
+                holdChatForBubbleResize(opening: true, settle: true)
             })
     }
 
@@ -4915,6 +4950,10 @@ private struct ChatRowActions {
     let openTopic: ((String) -> Void)?
     /// Speaks an agent reply aloud via `ReplyListener`.
     let listen: (_ replyID: String, _ text: String) -> Void
+    /// Shows or hides an interactive agent page inline under its reply card.
+    let toggleInlinePage: (_ replyID: String, _ fileID: String) -> Void
+    /// Keeps the chat scroll position steady when a running inline page changes height.
+    let inlinePageHeightChanged: () -> Void
 }
 
 /// The widest a message of the owner gets.
@@ -4968,6 +5007,10 @@ private struct ChatRowView: View, Equatable {
     let replyImageContext: ChatReplyImageContext?
     /// True on the final assistant `.reply` row of a turn to show the compact Listen button.
     let showsListenButton: Bool
+    /// File ID currently running inline under this reply row, or `nil`.
+    let activeInlineFileID: String?
+    /// Chat viewport height, populated only on the row showing an inline page.
+    let inlineChatHeight: CGFloat
     /// The search's excerpts under the row. Without a hit the query and selection are left
     /// out too, so a search touches only the rows it finds.
     let hits: [TranscriptSearchHit]
@@ -5014,6 +5057,8 @@ private struct ChatRowView: View, Equatable {
             && lhs.formDraft === rhs.formDraft
             && lhs.replyImageContext == rhs.replyImageContext
             && lhs.showsListenButton == rhs.showsListenButton
+            && lhs.activeInlineFileID == rhs.activeInlineFileID
+            && lhs.inlineChatHeight == rhs.inlineChatHeight
             && lhs.hits == rhs.hits
             && lhs.query == rhs.query
             && lhs.selectedHitID == rhs.selectedHitID
@@ -5091,8 +5136,16 @@ private struct ChatRowView: View, Equatable {
                         hostId: ""
                     )
                     if !replyFiles.isEmpty {
-                        ChatFileCardsList(files: replyFiles)
-                            .padding(.top, DesignTokens.Space.stackTight)
+                        ChatFileCardsList(
+                            files: replyFiles,
+                            activeInlineFileID: activeInlineFileID,
+                            chatHeight: inlineChatHeight,
+                            onToggleInline: { file in
+                                actions.toggleInlinePage(replyID, file.id)
+                            },
+                            onInlineHeightChange: actions.inlinePageHeightChanged
+                        )
+                        .padding(.top, DesignTokens.Space.stackTight)
                     }
                 }
                 if showsListenButton {

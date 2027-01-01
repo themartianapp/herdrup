@@ -11,7 +11,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { constantTimeEqual, randomId, sha256b64 } from "./bytes";
-import type { Env } from "./env";
+import { MAX_MACHINES, type Env } from "./env";
 import { DRAFT_TTL_MS, INVITE_TTL_MS, MAX_INVITE_ATTEMPTS, MAX_OPEN_INVITES, type InviteAttempt } from "./invites";
 import { connectionMachines, proofMismatch, type ApprovedMachine, type RedemptionProof } from "./requests";
 
@@ -22,6 +22,19 @@ export interface ConnectionMachine {
   grant_id: string;
   agent_count: number;
 }
+
+/** A machine of a connection as its row keeps it. One approved with the connection is reached by
+ *  what the tokens say; one added later is in no token, so the row carries its route. */
+export type StoredMachine = ConnectionMachine | ApprovedMachine;
+
+/** A machine to add. `replaces_grant_id` names the dead grant the connection still has for the
+ *  same host, whose place this one takes. */
+export interface AddedMachine extends ApprovedMachine {
+  replaces_grant_id?: string;
+}
+
+export type AddMachinesOutcome = "ok" | "not_found" | "connection_ended" | "duplicate_host" | "duplicate_grant" | "too_many_machines";
+export type RemoveMachineOutcome = "ok" | "not_found" | "connection_ended" | "last_machine";
 
 /** Why a connection ended without the app removing it. */
 export type EndReason =
@@ -42,6 +55,11 @@ export interface Connection {
   /** Set once the connection ended; the app then revokes its grants and deletes it. */
   ended_ms: number | null;
   end_reason: EndReason | null;
+  /** The connection's public Noise key, which a grant on another machine must name. Null until
+   *  the client's first call. */
+  device_pub: string | null;
+  /** Whether machines can be added and removed. Also how an app knows this gateway can. */
+  can_edit_machines: boolean;
 }
 
 /** What a connection is made from: the approval of one request. */
@@ -130,6 +148,7 @@ interface ConnectionRow extends Record<string, SqlStorageValue> {
   gen: number;
   ended_ms: number | null;
   end_reason: string | null;
+  device_pub: string | null;
 }
 
 export class McpAccount extends DurableObject<Env> {
@@ -148,8 +167,13 @@ export class McpAccount extends DurableObject<Env> {
       last_used_ms INTEGER NOT NULL,
       gen INTEGER NOT NULL,
       ended_ms INTEGER,
-      end_reason TEXT
+      end_reason TEXT,
+      device_pub TEXT
     )`);
+    // Accounts from before device_pub.
+    if (!this.#sql.exec("SELECT * FROM connection LIMIT 0").columnNames.includes("device_pub")) {
+      this.#sql.exec("ALTER TABLE connection ADD COLUMN device_pub TEXT");
+    }
     this.#sql.exec(`CREATE TABLE IF NOT EXISTS turn (
       cid TEXT NOT NULL,
       turn_key TEXT NOT NULL,
@@ -372,12 +396,57 @@ export class McpAccount extends DurableObject<Env> {
     this.#insert(cid, input, now, reason);
   }
 
-  /** Whether `cid` is live, touching its last use (coalesced to once a minute). */
-  use(cid: string, now: number): boolean {
-    const row = this.#sql.exec<{ last_used_ms: number }>("SELECT last_used_ms FROM connection WHERE cid = ? AND ended_ms IS NULL", cid).toArray()[0];
-    if (row === undefined) return false;
+  /** The machines `cid` reaches now and its public key if known, touching its last use (coalesced
+   *  to once a minute). Null unless it is live. */
+  use(cid: string, now: number): { machines: StoredMachine[]; device_pub: string | null } | null {
+    const row = this.#sql
+      .exec<{ last_used_ms: number; machines: string; device_pub: string | null }>("SELECT last_used_ms, machines, device_pub FROM connection WHERE cid = ? AND ended_ms IS NULL", cid)
+      .toArray()[0];
+    if (row === undefined) return null;
     if (now - row.last_used_ms >= TOUCH_INTERVAL_MS) this.#sql.exec("UPDATE connection SET last_used_ms = ? WHERE cid = ?", now, cid);
-    return true;
+    return { machines: JSON.parse(row.machines) as StoredMachine[], device_pub: row.device_pub };
+  }
+
+  /** Keeps the public key a client's token showed, for the app to create more grants with. */
+  setDevicePub(cid: string, devicePub: string): void {
+    this.#sql.exec("UPDATE connection SET device_pub = ? WHERE cid = ?", devicePub, cid);
+  }
+
+  /** Adds all of `added` to a live connection or none. A machine it already has under the same
+   *  grant is kept, so a call whose answer was lost can be repeated. */
+  addMachines(cid: string, added: AddedMachine[], now: number): AddMachinesOutcome {
+    const machines = this.#editable(cid, now);
+    if (typeof machines === "string") return machines;
+    for (const { replaces_grant_id, ...machine } of added) {
+      if (machines.some((known) => known.grant_id === machine.grant_id && known.host_id !== machine.host_id)) return "duplicate_grant";
+      const at = machines.findIndex((known) => known.host_id === machine.host_id);
+      if (at === -1) machines.push(machine);
+      else if (machines[at]!.grant_id === replaces_grant_id) machines[at] = machine;
+      else if (machines[at]!.grant_id !== machine.grant_id) return "duplicate_host";
+    }
+    if (machines.length > MAX_MACHINES) return "too_many_machines";
+    this.#sql.exec("UPDATE connection SET machines = ? WHERE cid = ?", JSON.stringify(machines), cid);
+    return "ok";
+  }
+
+  /** Takes the machine with `grantId` off a live connection; fine when it is already gone. The
+   *  last one stays: a connection that should reach nothing is one to delete. */
+  removeMachine(cid: string, grantId: string, now: number): RemoveMachineOutcome {
+    const machines = this.#editable(cid, now);
+    if (typeof machines === "string") return machines;
+    const kept = machines.filter((machine) => machine.grant_id !== grantId);
+    if (kept.length === machines.length) return "ok";
+    if (kept.length === 0) return "last_machine";
+    this.#sql.exec("UPDATE connection SET machines = ? WHERE cid = ?", JSON.stringify(kept), cid);
+    return "ok";
+  }
+
+  /** The machines of `cid` to change, or why they cannot be. */
+  #editable(cid: string, now: number): StoredMachine[] | "not_found" | "connection_ended" {
+    this.#prune(now);
+    const row = this.#sql.exec<{ machines: string; ended_ms: number | null }>("SELECT machines, ended_ms FROM connection WHERE cid = ?", cid).toArray()[0];
+    if (row === undefined) return "not_found";
+    return row.ended_ms === null ? (JSON.parse(row.machines) as StoredMachine[]) : "connection_ended";
   }
 
   /** Refresh by the client `clientHash` names: it must be the one the connection was issued to
@@ -423,11 +492,13 @@ export class McpAccount extends DurableObject<Env> {
         cid: row.cid,
         label: row.label,
         client_name: row.client_name,
-        machines: JSON.parse(row.machines) as ConnectionMachine[],
+        machines: connectionMachines(JSON.parse(row.machines) as StoredMachine[]),
         created_ms: row.created_ms,
         last_used_ms: row.last_used_ms,
         ended_ms: row.ended_ms,
         end_reason: row.end_reason as EndReason | null,
+        device_pub: row.device_pub,
+        can_edit_machines: row.ended_ms === null,
       }));
   }
 

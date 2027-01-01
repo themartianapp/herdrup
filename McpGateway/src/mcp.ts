@@ -3,12 +3,13 @@
 
 import type { Env } from "./env";
 import { RESOURCE_METADATA_URL } from "./env";
-import { accountStub } from "./accounts";
+import { accountStub, type StoredMachine } from "./accounts";
+import { b64url, fromB64url } from "./bytes";
 import { inviteIdOf } from "./invites";
 import { BodyError, bearer, isRecord, json, log, readText, underLimit } from "./http";
-import { ConfigError, Keyring } from "./seal";
+import { ConfigError, Keyring, noisePublic } from "./seal";
 import { callTool, realClock, TOOLS, type Clock } from "./tools";
-import type { AccessToken } from "./tokens";
+import type { AccessToken, TokenMachine } from "./tokens";
 
 export const PROTOCOL_VERSIONS: readonly string[] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const LATEST = PROTOCOL_VERSIONS[0]!;
@@ -80,6 +81,14 @@ async function dispatch(message: RpcMessage, token: AccessToken, env: Env, clock
   }
 }
 
+/** What a call may reach: the machines the connection has now. The token knows the route of those
+ *  it was approved with, the row that of those added since. */
+function reachable(machines: StoredMachine[], token: AccessToken): TokenMachine[] {
+  return machines.flatMap((machine) =>
+    "node_pub" in machine ? machine : token.machines.filter((known) => known.host_id === machine.host_id && known.grant_id === machine.grant_id),
+  );
+}
+
 /** Called at /mcp, or at one of an invite's addresses: then `invite` carries its secret and the
  *  resource metadata of the address called. */
 export async function handleMcp(request: Request, env: Env, invite?: { secret: string; metadata: string }, clock: Clock = realClock): Promise<Response> {
@@ -120,10 +129,14 @@ export async function handleMcp(request: Request, env: Env, invite?: { secret: s
     log("/mcp", "wrong_resource");
     return unauthorized(true, metadata);
   }
-  if (!(await accountStub(env, token.acct).use(token.cid, now))) {
+  const account = accountStub(env, token.acct);
+  const connection = await account.use(token.cid, now);
+  if (connection === null) {
     log("/mcp", "revoked");
     return unauthorized(true, metadata);
   }
+  if (connection.device_pub === null) await account.setDevicePub(token.cid, b64url(noisePublic(fromB64url(token.priv)!)));
+  token.machines = reachable(connection.machines, token);
 
   let body: unknown;
   try {
