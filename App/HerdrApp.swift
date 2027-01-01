@@ -192,7 +192,9 @@ struct RootView: View {
         return Group {
             #if DEBUG
             if let mock = ScreenshotMock.mode {
-                if UITestConfig.environment["HERDR_DESKTOPREF_CAPTURE"] == "1" {
+                if UITestConfig.environment["HERDR_AX_ACTION_MEASURE"] == "1" {
+                    ActionMeasurementView()
+                } else if UITestConfig.environment["HERDR_DESKTOPREF_CAPTURE"] == "1" {
                     let _ = DesktopReferenceMock.prepared
                     mockView(mock)
                         .transaction { $0.disablesAnimations = true; $0.animation = nil }
