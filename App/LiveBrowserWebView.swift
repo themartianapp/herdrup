@@ -154,7 +154,72 @@ final class LiveBrowserWebViewController {
     /// coordinates `(point.x, point.y)` using a one-time `nonce`. Never trusts page-supplied
     /// coordinates without validating them against OUR tap point.
     func lookupLocator(at point: CGPoint, nonce: String) async -> String? {
-        guard let webView else { return nil }
+        await webView?.commentLocator(at: point, nonce: nonce)
+    }
+
+    /// Re-measures an already-picked element's bounding rect in `WKWebView` coordinates so the
+    /// highlight stays pinned to the exact element after scrolling, reload, and rotation.
+    func measureElementRect(selector: String) async -> CGRect? {
+        guard let webView, !selector.isEmpty else { return nil }
+        guard let selectorJSON = try? JSONEncoder().encode(selector),
+              let selectorLiteral = String(data: selectorJSON, encoding: .utf8)
+        else { return nil }
+        let script = """
+        (function() {
+          try {
+            var el = document.querySelector(\(selectorLiteral));
+            if (!el || !el.getBoundingClientRect) return null;
+            var r = el.getBoundingClientRect();
+            return [r.left, r.top, r.width, r.height];
+          } catch (_) {
+            return null;
+          }
+        })()
+        """
+        do {
+            guard let coords = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient) as? [NSNumber],
+                  coords.count == 4
+            else { return nil }
+            let x = CGFloat(coords[0].doubleValue)
+            let y = CGFloat(coords[1].doubleValue)
+            let w = CGFloat(coords[2].doubleValue)
+            let h = CGFloat(coords[3].doubleValue)
+            guard x.isFinite, y.isFinite, w.isFinite, h.isFinite, w >= 4, h >= 4 else { return nil }
+            return CGRect(x: x, y: y, width: w, height: h)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Captures a native screenshot cropped around OUR overlay rectangle (`SPEC-step3-4` §9.8).
+    /// Never uses page-supplied canvas data or page-supplied coordinates.
+    func captureNativeCrop(rect: CGRect) async -> Data? {
+        guard let webView, webView.bounds.width > 0, webView.bounds.height > 0 else { return nil }
+        let clamped = rect.intersection(webView.bounds)
+        guard !clamped.isNull, clamped.width >= 8, clamped.height >= 8 else { return nil }
+        let config = WKSnapshotConfiguration()
+        config.rect = clamped
+        config.afterScreenUpdates = false
+        let image: UIImage? = await withCheckedContinuation { continuation in
+            webView.takeSnapshot(with: config) { image, _ in
+                continuation.resume(returning: image)
+            }
+        }
+        return image?.pngData()
+    }
+
+    var viewportSize: [Int] {
+        guard let bounds = webView?.bounds, bounds.width > 0, bounds.height > 0 else {
+            return [390, 844]
+        }
+        return [Int(bounds.width.rounded()), Int(bounds.height.rounded())]
+    }
+}
+
+extension WKWebView {
+    /// What the page has at `point` (in its own coordinates), as JSON for `CommentPickPayload.accept`.
+    /// Runs apart from the page's own scripts. A page that hangs never answers.
+    func commentLocator(at point: CGPoint, nonce: String) async -> String? {
         let x = Double(point.x)
         let y = Double(point.y)
         let escapedNonce = nonce.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
@@ -225,69 +290,11 @@ final class LiveBrowserWebViewController {
         })()
         """
         do {
-            let result = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+            let result = try await evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
             return result as? String
         } catch {
             return nil
         }
-    }
-
-    /// Re-measures an already-picked element's bounding rect in `WKWebView` coordinates so the
-    /// highlight stays pinned to the exact element after scrolling, reload, and rotation.
-    func measureElementRect(selector: String) async -> CGRect? {
-        guard let webView, !selector.isEmpty else { return nil }
-        guard let selectorJSON = try? JSONEncoder().encode(selector),
-              let selectorLiteral = String(data: selectorJSON, encoding: .utf8)
-        else { return nil }
-        let script = """
-        (function() {
-          try {
-            var el = document.querySelector(\(selectorLiteral));
-            if (!el || !el.getBoundingClientRect) return null;
-            var r = el.getBoundingClientRect();
-            return [r.left, r.top, r.width, r.height];
-          } catch (_) {
-            return null;
-          }
-        })()
-        """
-        do {
-            guard let coords = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient) as? [NSNumber],
-                  coords.count == 4
-            else { return nil }
-            let x = CGFloat(coords[0].doubleValue)
-            let y = CGFloat(coords[1].doubleValue)
-            let w = CGFloat(coords[2].doubleValue)
-            let h = CGFloat(coords[3].doubleValue)
-            guard x.isFinite, y.isFinite, w.isFinite, h.isFinite, w >= 4, h >= 4 else { return nil }
-            return CGRect(x: x, y: y, width: w, height: h)
-        } catch {
-            return nil
-        }
-    }
-
-    /// Captures a native screenshot cropped around OUR overlay rectangle (`SPEC-step3-4` §9.8).
-    /// Never uses page-supplied canvas data or page-supplied coordinates.
-    func captureNativeCrop(rect: CGRect) async -> Data? {
-        guard let webView, webView.bounds.width > 0, webView.bounds.height > 0 else { return nil }
-        let clamped = rect.intersection(webView.bounds)
-        guard !clamped.isNull, clamped.width >= 8, clamped.height >= 8 else { return nil }
-        let config = WKSnapshotConfiguration()
-        config.rect = clamped
-        config.afterScreenUpdates = false
-        let image: UIImage? = await withCheckedContinuation { continuation in
-            webView.takeSnapshot(with: config) { image, _ in
-                continuation.resume(returning: image)
-            }
-        }
-        return image?.pngData()
-    }
-
-    var viewportSize: [Int] {
-        guard let bounds = webView?.bounds, bounds.width > 0, bounds.height > 0 else {
-            return [390, 844]
-        }
-        return [Int(bounds.width.rounded()), Int(bounds.height.rounded())]
     }
 }
 

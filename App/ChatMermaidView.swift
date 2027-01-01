@@ -121,8 +121,7 @@ struct ChatMermaidView: View {
                     .padding(.bottom, Self.inset)
             }
         }
-        .background(Palette.surface, in: Self.shape)
-        .overlay(Self.shape.strokeBorder(Palette.hairlineQuiet, lineWidth: 1))
+        .chatBlockCard(Self.shape, line: Palette.hairlineQuiet)
     }
 
     private var header: some View {

@@ -78,31 +78,21 @@ struct PaneHeaderCapsule<Content: View>: View {
 }
 
 /// Refresh the active surface; terminal callers reconnect, chat callers retain loaded history.
+/// The arrow turns while a refresh runs: that is the only sign of one (Jerry, 31 Dec).
 struct PaneHeaderRefreshButton: View {
     let identifier: String
     var refreshing = false
     let action: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
             AppHaptics.impact(.light)
             action()
         } label: {
-            ZStack {
-                if refreshing {
-                    Spinner()
-                        .transition(AppMotion.opacityTransition)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .medium))
-                        .transition(AppMotion.opacityTransition)
-                }
-            }
-            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: refreshing)
-            .foregroundStyle(Palette.text)
-            .frame(width: 40, height: 44)
-            .contentShape(Rectangle())
+            TurningRefreshArrow(turning: refreshing)
+                .foregroundStyle(Palette.text)
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.barIcon)
         .hoverEffect(.highlight)
@@ -110,6 +100,33 @@ struct PaneHeaderRefreshButton: View {
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(refreshing ? "Refreshing" : "Refresh")
         .help("Refresh")
+    }
+}
+
+/// The refresh arrow, at `Spinner`'s pace while `turning`. It goes one whole turn at a time, so
+/// it always comes to rest upright, and a refresh that is over at once still shows one turn.
+private struct TurningRefreshArrow: View {
+    let turning: Bool
+    @State private var turns = 0
+    @Environment(\.statusMotion) private var statusMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let period = Spinner.period(reduceMotion: reduceMotion)
+        let moves = turning && Spinner.turns(statusMotion: statusMotion, testsHoldStill: UITestMotion.off)
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: 15, weight: .medium))
+            .animation(.linear(duration: period)) {
+                $0.rotationEffect(.degrees(Double(turns) * 360))
+            }
+            .geometryGroup()
+            .task(id: moves) {
+                guard moves else { return }
+                repeat {
+                    turns += 1
+                    try? await Task.sleep(for: .seconds(period))
+                } while !Task.isCancelled
+            }
     }
 }
 

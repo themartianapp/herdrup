@@ -458,11 +458,11 @@ public struct SidePanelMemoryStore: Equatable, Sendable {
 
     public var count: Int { entries.count }
 
-    /// The files open in a tab of any remembered panel.
-    public var fileTabs: some Sequence<ChatFile> {
-        entries.values.lazy.flatMap(\.tabs).compactMap { tab in
-            if case .file(let file) = tab { file } else { nil }
-        }
+    /// Whether the remembered panel of `key` has the file at `path` open in a tab.
+    public func hasFileTab(_ path: String, for key: ChatToolsAgentKey) -> Bool {
+        entries[key]?.tabs.contains { tab in
+            if case .file(let file) = tab { file.path == path } else { false }
+        } ?? false
     }
 
     public func state(for key: ChatToolsAgentKey) -> SidePanelState? {

@@ -360,6 +360,7 @@ struct GuestPaneView: View {
         .equatable()
         .environment(\.openChatFile, guestOpenChatFile)
         .environment(\.chatFileSourceProvider, guestChatFileSource)
+        .modifier(FileRefusalAlert(tools: tools))
         .onAppear {
             topicsModel.connect(inboxChat: chatModel)
             // A started topic that ended before its first turn (gone from the
@@ -813,7 +814,7 @@ struct GuestPaneView: View {
     }
 
     private func openChatFile(_ path: String) {
-        guard guestToolsCapable else { return }
+        guard guestToolsCapable, !tools.refuses(path, cwd: matchedAgent?.cwd) else { return }
         if showingTopics { tab = .chat }
         showTool(.preview)
         tools.open(path, agent: matchedAgent, client: client, isGuest: true)
@@ -1031,16 +1032,12 @@ struct GuestPaneView: View {
                     }
                 }
                 PaneHeaderRefreshButton(identifier: "guest-refresh",
-                                        refreshing: showingChat && chatModel.manualRefreshing) {
+                                        refreshing: (showingChat && chatModel.manualRefreshing)
+                                            || (showingTopics && topicsModel.manualRefreshing)) {
                     if showingChat {
                         Task { await chatModel.manualRefresh(client: client) }
                     } else if showingTopics {
-                        Task {
-                            await topicsModel.refresh(client: client)
-                            if let topic = topicsModel.selectedTopicID {
-                                await topicsModel.chatModel(for: topic).manualRefresh(client: client)
-                            }
-                        }
+                        Task { await topicsModel.manualRefresh(client: client) }
                     } else {
                         streamGen += 1
                         Task { await refresh() }

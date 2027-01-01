@@ -116,7 +116,7 @@ final class GuestShellTests: XCTestCase {
         for hidden in ["settings-machine-card", "settings-suggestion-update", "settings-suggestion-exhausted"] {
             XCTAssertFalse(app.buttons[hidden].exists, "a guest's Settings must not show \(hidden)")
         }
-        for hidden in ["YOUR HERD", "Accounts", "Shared access", "Notifications", "Typing latency"] {
+        for hidden in ["YOUR HERD", "Accounts", "Shared", "Notifications", "Typing latency"] {
             XCTAssertFalse(app.staticTexts[hidden].exists, "a guest's Settings must not show \(hidden)")
         }
         XCTAssertFalse(app.buttons["guest-leave"].exists, "Leave sits behind the share's card")

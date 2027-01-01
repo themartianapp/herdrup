@@ -3704,13 +3704,10 @@ struct LiveTerminalView: UIViewRepresentable {
         }
 
         private func applyPolledRead(_ text: String, into view: ReadOnlyTerminalView) {
-            let normalized = normalizePaneReadForTerminal(text)
-            view.feed(byteArray: Self.clearSequence[...])
-            if !normalized.isEmpty {
-                let clean = graphicsFilter.filter(normalized[...])
-                if !clean.isEmpty { view.feed(byteArray: clean[...]) }
-            }
-            view.feed(byteArray: [UInt8]("\u{1b}[0m".utf8)[...])
+            // Each read holds all recent rows, so it replaces the history too: cleared from
+            // the screen only, the overlap was added again on every read (#1612).
+            let clean = graphicsFilter.filter(normalizePaneReadForTerminal(text)[...])
+            view.replaceContents(clean[...])
         }
 
         // MARK: geometry

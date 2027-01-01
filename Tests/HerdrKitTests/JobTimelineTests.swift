@@ -289,7 +289,7 @@ final class JobTimelineTests: XCTestCase {
         XCTAssertEqual(items([web, api, both], working: true).map(\.id), ["a", "b"])
         XCTAssertEqual(items([web, both], working: true).map(\.id), ["a", "z"])
         if case .note(let whole) = both.kind {
-            XCTAssertEqual(HelperTeam.noticeWords(whole), "2 supervised processes ended, 1 failed")
+            XCTAssertEqual(whole.heading, "2 supervised processes ended, 1 failed")
         }
     }
 
@@ -335,6 +335,14 @@ final class JobTimelineTests: XCTestCase {
             names([loop, told("a", at: 2, "job-1", "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone")]),
             ["Counting to three"]
         )
+        // omp leaves a leading "cd dir &&" out of the title. A step that runs more than that is another command.
+        for dir in ["/work/app", "\"/work/my app\"", "/work/my\\ app"] {
+            let step = bashStep("s1", at: 1, "Testing the app", "cd \(dir) && bun run test")
+            XCTAssertEqual(names([step, told("a", at: 2)]), ["Testing the app"], dir)
+        }
+        for more in ["cd /work/app && bun run test && git push", "cd /work/app || bun run test", "cd /work/app && make && bun run test"] {
+            XCTAssertEqual(names([bashStep("s1", at: 1, "Something else", more), told("a", at: 2)]), ["job-1"], more)
+        }
         // Two commands that begin alike, and the title is cut before they differ: no guess.
         let long = "/usr/local/bin/fleet-job auto --spare 300s -- env PATH=/opt/swift/usr/bin swift test"
         let relay = bashStep("s1", at: 1, "Testing the relay", "\(long) --filter Relay")
@@ -365,6 +373,30 @@ final class JobTimelineTests: XCTestCase {
                 bashStep("s2", at: 20, "Second run", "bun run test"), told("b", at: 21, "job-1"), told("c", at: 22, "job-2"),
             ]),
             ["First run", "First run", "Second run"]
+        )
+        // A title cuts a long command where the job's label leaves it room: the same command all the same.
+        let many = "bun run test " + String(repeating: "--only one/two.test.ts ", count: 8)
+        func cut(_ id: String, at minutes: UInt64, _ label: String, room: Int) -> TranscriptEntry {
+            TranscriptEntry(
+                id: id, tsMs: minutes * minMs,
+                kind: .note(TranscriptNote(
+                    source: .other, title: "Background job \(label) (\(many.prefix(room))…", body: "built")))
+        }
+        XCTAssertEqual(
+            names([
+                bashStep("s1", at: 1, "First run", many), cut("a", at: 2, "job-9", room: 90),
+                bashStep("s2", at: 20, "", many), cut("b", at: 21, "job-10", room: 89),
+            ]),
+            ["First run", "job-10"]
+        )
+        // A command that ends in a backslash, on many continued lines, is read at once.
+        let listing = #"find . -exec ls {} \;"#
+        XCTAssertEqual(
+            names([
+                bashStep("s1", at: 1, "Listing", listing + String(repeating: "\\\n", count: 60) + "echo done"),
+                told("a", at: 2, "job-1", listing),
+            ]),
+            ["job-1"]
         )
         // The same command in the foreground of a later script started no job.
         let foreground = bashStep("s2", at: 20, "Committing", "cd /work\nbun run test\ngit commit -m done")
@@ -697,6 +729,17 @@ final class JobTimelineTests: XCTestCase {
         reloaded[0].toggleFold(in: &expanded)
         JobTimelineRow.syncFoldKeys(of: jobs(entries), in: &expanded)
         XCTAssertFalse(jobs(entries)[0].isFoldOpen(in: expanded))
+    }
+
+    func testAFoldOpenedAfterAReloadStaysOpenWhenOlderReportsLoad() {
+        let entries = (1..<11).map { report("r\($0)", at: UInt64($0), body: "line \($0)") }
+        var expanded = Set<String>()
+        jobs(entries)[0].setFoldOpen(false, in: &expanded)
+        let reloaded = jobs(Array(entries.dropFirst(2)))
+        JobTimelineRow.syncFoldKeys(of: reloaded, in: &expanded)
+        reloaded[0].toggleFold(in: &expanded)
+        JobTimelineRow.syncFoldKeys(of: jobs(entries), in: &expanded)
+        XCTAssertTrue(jobs(entries)[0].isFoldOpen(in: expanded))
     }
 
     func testEndLineAndFoldedSearchMatch() {

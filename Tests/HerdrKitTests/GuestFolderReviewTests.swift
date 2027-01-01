@@ -239,7 +239,7 @@ final class GuestFolderReviewTests: XCTestCase {
     // MARK: - F8: the share sheet counts only what the guest will see
 
     /// Share Research while api is live and bench is archived but still filed there.
-    func testGuestVisibleMembersExcludeArchivedRemoteDeadAndMovingAgents() throws {
+    func testGuestVisibleAgentsExcludeArchivedRemoteDeadAndMovingAgents() throws {
         let api = try Self.agent(["pane_id": "w1:p1", "terminal_id": "t-api", "name": "api"])
         let bench = try Self.agent(["terminal_id": "t-bench", "name": "bench", "archived": ["at": "2026-12-01T00:00:00Z"]])
         let peer = try Self.agent(["pane_id": "studio/w1:p2", "terminal_id": "t-peer", "name": "peer",
@@ -259,12 +259,9 @@ final class GuestFolderReviewTests: XCTestCase {
         let rows = AgentList(agents: [api, bench, peer, moving, gone], livePaneIDs: ["w1:p1", "studio/w1:p2", "w1:p3"])
         let summaryMembers = rows.rows + rows.archived
 
-        let visible = folder.guestVisibleMembers(in: summaryMembers)
-        XCTAssertEqual(visible, ["api"], "count and names come from one snapshot")
-        XCTAssertEqual(visible.count, 1)
-        XCTAssertFalse(visible.contains("bench"), "archived bench is not live access")
-
-        XCTAssertEqual(folder.guestVisibleMembers(in: [AgentRow(info: bench, isLive: true)]), [],
+        XCTAssertEqual(folder.guestVisibleAgents(in: summaryMembers).map(\.terminalID), ["t-api"],
+                       "only api is live access")
+        XCTAssertEqual(folder.guestVisibleAgents(in: [AgentRow(info: bench, isLive: true)]), [],
                        "archived is excluded even when a row reports it live")
     }
 }

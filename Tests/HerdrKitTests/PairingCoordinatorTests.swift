@@ -194,7 +194,7 @@ final class PairingCoordinatorTests: XCTestCase {
             }
             XCTAssertEqual(recorder.events, ["pin"], "\(name): no save after an unproven ok")
             XCTAssertNil(recorder.savedKeyPEM, name)
-            XCTAssertTrue(failure?.userFacingMessage.contains("herdr pair") == true, name)
+            XCTAssertTrue(failure?.userFacingMessage.contains("pairing command") == true, name)
         }
     }
 
@@ -304,7 +304,7 @@ final class PairingCoordinatorTests: XCTestCase {
         }
         // The message the user sees must come from the pairing error, which explains that
         // codes are single-use.
-        XCTAssertTrue(failure?.userFacingMessage.contains("herdr pair") == true)
+        XCTAssertTrue(failure?.userFacingMessage.contains("pairing command") == true)
         XCTAssertEqual(recorder.events, ["pin", "redeem"], "no save after a refusal")
     }
 
@@ -331,7 +331,7 @@ final class PairingCoordinatorTests: XCTestCase {
             let message = failure.userFacingMessage
             XCTAssertFalse(message.isEmpty)
             XCTAssertTrue(
-                message.contains("herdr pair") || message.contains("Try again")
+                message.contains("pairing command") || message.contains("Try again")
                     || message.contains("authorized_keys"),
                 "\(failure) gives no next step: \(message)")
         }

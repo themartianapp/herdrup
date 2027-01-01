@@ -122,20 +122,4 @@ public enum HelperTeam {
             in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "")
         return (String(note.title[name]), text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-
-    /// What a notice only the agent needed says in a line: omp's own words, without the end that
-    /// leads to the text under them.
-    public static func noticeWords(_ note: TranscriptNote) -> String {
-        let services = AgentMessages.serviceEnds(note: note)
-        if services.count > 1 {
-            let failed = services.filter { AgentMessages.serviceEnd(title: $0.title)?.end == "failed" }.count
-            return "\(services.count) supervised processes ended" + (failed > 0 ? ", \(failed) failed" : "")
-        }
-        var title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.hasPrefix("Late LSP diagnostics") { return "Code check finished" }
-        if title.hasSuffix(":") { title.removeLast() }
-        if title.isEmpty { title = "Notice" }
-        guard let from = note.from, !from.isEmpty else { return title }
-        return "\(title) · from \(from)"
-    }
 }

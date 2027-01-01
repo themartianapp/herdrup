@@ -495,6 +495,49 @@ final class InteractivePageSandboxTests: XCTestCase {
         XCTAssertEqual(tcpSink.hits, [])
     }
 
+    /// A comment on an agent's page names the element under the finger, in the shipping sandbox (herdrup#1555).
+    func testCommentLocatorNamesTheTappedElementOfAnAgentPage() async throws {
+        let staged = try stageFixtures(httpSinkPort: 9, udpSinkPort: 9)
+        defer { staged.cleanup() }
+        let page = try mountPage(
+            entryFile: "sample-calculator.html",
+            pageDir: staged.pageDir,
+            sandboxConfig: .production
+        )
+        defer { page.teardown() }
+        let ready = await waitUntilAsync(timeout: 8) { page.states.contains(.ready) }
+        XCTAssertTrue(ready, "sample calculator must finish loading (states: \(page.states))")
+
+        let web = try XCTUnwrap(page.webView)
+        let center = try await web.evaluateJavaScript(
+            """
+            (function () {
+              var r = document.querySelector('[data-key="7"]').getBoundingClientRect();
+              return [r.left + r.width / 2, r.top + r.height / 2];
+            })()
+            """,
+            in: nil,
+            contentWorld: .defaultClient
+        )
+        let xy = try XCTUnwrap(center as? [NSNumber])
+        let tap = CommentPickNonce.Point(x: xy[0].doubleValue, y: xy[1].doubleValue)
+        var tracker = CommentPickNonce()
+        let nonce = tracker.issue(at: tap)
+        let answer = await web.commentLocator(at: CGPoint(x: tap.x, y: tap.y), nonce: nonce)
+        let picked = try XCTUnwrap(CommentPickPayload.accept(
+            rawJSON: try XCTUnwrap(answer), commentModeActive: true, nonceTracker: &tracker
+        ))
+        XCTAssertEqual(picked.payload.label, "7")
+        XCTAssertEqual(picked.payload.role, "button")
+        XCTAssertFalse((picked.payload.selector ?? "").isEmpty)
+        XCTAssertNotNil(CommentPickPayload.validatedHighlightRect(
+            elementRect: picked.payload.elementRect,
+            tapPoint: tap,
+            viewportWidth: Double(web.bounds.width),
+            viewportHeight: Double(web.bounds.height)
+        ))
+    }
+
     // MARK: - 9. Scheme Handler Concurrency & Pre-Flight Byte Budget Cap (Finding 8)
 
     private func waitUntilAsync(timeout: TimeInterval = 2, _ condition: () -> Bool) async -> Bool {
@@ -504,6 +547,89 @@ final class InteractivePageSandboxTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
+    }
+
+    /// A loaded page as `InteractivePageView` hands it to the keeper.
+    private func loadedPage(
+        _ key: InteractivePageKeeper.Key,
+        loader: InteractivePageAssetLoader = .closed
+    ) throws -> (web: WKWebView, coordinator: InteractivePageWebView.Coordinator) {
+        let token = InteractivePageToken.generate()
+        let coordinator = InteractivePageWebView.Coordinator(
+            token: token,
+            rootDirectory: "",
+            entryURL: try XCTUnwrap(InteractivePagePolicy.pageURL(token: token, relativePath: key.path)),
+            loader: loader,
+            sandboxConfig: .production,
+            onStateChange: nil,
+            onContentHeightChange: nil
+        )
+        coordinator.keepKey = key
+        let web = WKWebView()
+        coordinator.webView(web, didFinish: nil)
+        return (web, coordinator)
+    }
+
+    private func rememberTab(_ path: String, for agents: [ChatToolsAgentKey]) {
+        for agent in agents {
+            var panel = SidePanelState()
+            panel.openFile(ChatFile(
+                id: path, title: path, path: path, kind: .fromWire("", path: path, mime: "text/html"),
+                mime: "text/html", paneId: "", hostId: ""
+            ))
+            SidePanelMemory.store.save(panel, for: agent)
+        }
+    }
+
+    func testAKeptPageGoesBackOnlyToItsOwnAgent() throws {
+        defer { SidePanelMemory.resetForUITest() }
+        let first = ChatToolsAgentKey(machine: "one", paneID: "w1:p1")
+        let second = ChatToolsAgentKey(machine: "two", paneID: "w1:p1")
+        rememberTab("report.html", for: [first, second])
+        let keeper = InteractivePageKeeper.shared
+        let page = try loadedPage(.init(agent: first, path: "report.html"))
+        XCTAssertTrue(keeper.keep(page.web, page.coordinator))
+
+        XCTAssertNil(keeper.take(.init(agent: second, path: "report.html")))
+        XCTAssertTrue(keeper.take(.init(agent: first, path: "report.html")) === page.coordinator)
+    }
+
+    func testAKeptPageThatIsReloadedOrDiedDoesNotComeBack() throws {
+        defer { SidePanelMemory.resetForUITest() }
+        let agent = ChatToolsAgentKey(machine: "one", paneID: "w1:p1")
+        rememberTab("report.html", for: [agent])
+        let key = InteractivePageKeeper.Key(agent: agent, path: "report.html")
+        let keeper = InteractivePageKeeper.shared
+
+        let reloaded = try loadedPage(key)
+        XCTAssertTrue(keeper.keep(reloaded.web, reloaded.coordinator))
+        keeper.end(key)
+        XCTAssertNil(keeper.take(key))
+        XCTAssertTrue(reloaded.coordinator.isTornDown)
+
+        let died = try loadedPage(key)
+        XCTAssertTrue(keeper.keep(died.web, died.coordinator))
+        died.coordinator.webViewWebContentProcessDidTerminate(died.web)
+        XCTAssertNil(keeper.take(key))
+        XCTAssertTrue(died.coordinator.isTornDown)
+    }
+
+    func testAReadInFlightStillAnswersAPageThatIsSetAside() async throws {
+        let gate = LoaderBarrier()
+        let agent = ChatToolsAgentKey(machine: "one", paneID: "w1:p1")
+        let page = try loadedPage(.init(agent: agent, path: "report.html"), loader: InteractivePageAssetLoader { _, _ in
+            await gate.wait()
+            return Data("{}".utf8)
+        })
+        let url = try XCTUnwrap(InteractivePagePolicy.pageURL(token: page.coordinator.token, relativePath: "data.json"))
+        let request = RecordingURLSchemeTask(url: url)
+        page.coordinator.schemeHandler.webView(page.web, start: request)
+        page.coordinator.suspend()
+        gate.release()
+        let answered = await waitUntilAsync(timeout: 2) { request.didComplete }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(request.statusCode, 200)
+        page.coordinator.teardown(webView: page.web)
     }
 
     func testSchemeHandlerCapsConcurrencyAndReservesByteBudget() async throws {

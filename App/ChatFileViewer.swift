@@ -49,6 +49,8 @@ struct ChatFileViewer: View {
     var preloadedData: Data? = nil
     var pageAssetLoader: InteractivePageAssetLoader? = nil
     var agentWorkingDirectory: String? = nil
+    /// The agent whose panel shows the file; an interactive page is kept running for it.
+    var keptFor: ChatToolsAgentKey? = nil
     var limits: ChatFileLimits = .default
     var reloadTrigger: Int = 0
     var saveTrigger: Int = 0
@@ -215,7 +217,7 @@ struct ChatFileViewer: View {
                 assetLoader: effectivePageAssetLoader,
                 agentWorkingDirectory: agentWorkingDirectory,
                 reloadTrigger: reloadTrigger,
-                keepKey: InteractivePageKeeper.key(for: file),
+                keepKey: keptFor.map { InteractivePageKeeper.Key(agent: $0, path: file.path) },
                 onSave: (state.rawBytes != nil || effectiveSource != nil) ? { triggerSave() } : nil
             )
 

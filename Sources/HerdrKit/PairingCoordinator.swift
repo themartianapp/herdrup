@@ -57,7 +57,7 @@ public struct PairingCoordinator {
             case .noHostKeyToPin:
                 return "That computer couldn't identify itself, so connecting to it "
                     + "wouldn't be safe. Make sure SSH is enabled on it, then run "
-                    + "`herdr pair` again."
+                    + "the pairing command again."
             case .couldNotPinHostKey:
                 return "Couldn't save that computer's identity on this device. Try again."
             case .pairing(let error):

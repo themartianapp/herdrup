@@ -363,7 +363,7 @@ struct PairApprovalSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(model.failureReason(failed) == "timed out" ? "\(failed.label) didn’t answer." : "\(failed.label) didn’t take the key.")
                     .font(Typography.app(14)).foregroundStyle(Palette.text)
-                Text("Try again from here later, or use herdr pair there.")
+                Text("Try again from here later, or pair with a code there.")
                     .font(Typography.app(13)).foregroundStyle(Palette.textFaint)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
