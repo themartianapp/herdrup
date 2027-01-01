@@ -82,11 +82,15 @@ final class McpSettingsModel: ObservableObject {
     }
 
     func loadEditState(for connection: McpConnection) async -> [McpMachineGrantEditState] {
-        await backend.loadGrantEditState(machines: connection.machines)
+        await backend.loadEditState(of: connection)
     }
 
-    func saveAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
-        try await backend.updateGrantAgents(grantID: grantID, machineID: machineID, targets: targets)
+    func saveEdits(
+        of connection: McpConnection,
+        states: [McpMachineGrantEditState],
+        selections: [String: Set<String>]
+    ) async -> (states: [McpMachineGrantEditState], error: Error?) {
+        await backend.saveEdits(of: connection, states: states, selections: selections)
     }
 }
 
@@ -471,8 +475,8 @@ struct McpSettingsView: View {
     }
 }
 
-/// Sheet for changing which agents an existing MCP connection can access on its machines
-/// (`mcp.grant.list` -> edit -> `mcp.grant.update` in place on `herdr`).
+/// Sheet for changing which agents an existing MCP connection can access: on its machines,
+/// and on the owner's other ones where the gateway can add them.
 struct McpEditAgentsSheet: View {
     let connection: McpConnection
     let model: McpSettingsModel
@@ -490,13 +494,23 @@ struct McpEditAgentsSheet: View {
         states.reduce(0) { $0 + $1.agents.count }
     }
 
-    private var editableStates: [McpMachineGrantEditState] {
-        states.filter { $0.machineID != nil && $0.error == nil }
+    private var filteredStates: [McpMachineGrantEditState] {
+        McpConnectModel.filterMachines(states, query: searchQuery)
     }
 
-    private var canSave: Bool {
-        guard !loading && !saving && !editableStates.isEmpty else { return false }
-        return editableStates.allSatisfy { !(selections[$0.id]?.isEmpty ?? true) }
+    private var selectionCanBeSaved: Bool {
+        McpConnectModel.canSaveEdits(
+            states, selections: selections, canEditMachines: connection.canEditMachines)
+    }
+
+    private var canSave: Bool { !loading && !saving && selectionCanBeSaved }
+
+    /// Why Save is disabled.
+    private var selectionHint: String? {
+        guard !selectionCanBeSaved, states.contains(where: \.isEditable) else { return nil }
+        return connection.canEditMachines
+            ? "Select at least one agent, or revoke this connection instead."
+            : "Keep at least one agent on each machine, or revoke this connection instead."
     }
 
     var body: some View {
@@ -530,17 +544,21 @@ struct McpEditAgentsSheet: View {
                     LazyVStack(alignment: .leading, spacing: DesignTokens.Space.stackLarge) {
                         if totalAgentCount > 8 {
                             InlineSearchField(
-                                placeholder: "Search agents",
+                                placeholder: "Search agents or machines",
                                 text: $searchQuery,
                                 focus: $searchFocused,
                                 identifierPrefix: "mcp-edit-search"
                             )
                         }
-                        ForEach(states) { state in
+                        ForEach(filteredStates) { state in
                             machineEditCard(state)
                         }
-                        if let errorMessage {
-                            FieldErrorLine(errorMessage)
+                        if filteredStates.isEmpty, !states.isEmpty {
+                            Text("No agents match \"\(searchQuery)\".")
+                                .font(Typography.app(13))
+                                .foregroundStyle(Palette.textFaint)
+                                .frame(maxWidth: .infinity)
+                                .padding(DesignTokens.Space.stackLarge)
                         }
                     }
                     .padding(DesignTokens.Space.rowLead)
@@ -548,6 +566,19 @@ struct McpEditAgentsSheet: View {
                 .scrollDismissesKeyboard(.interactively)
 
                 Divider().overlay(Palette.hairline)
+                // Beside Save: below a long list of machines nobody would see it.
+                Group {
+                    if let errorMessage {
+                        FieldErrorLine(errorMessage)
+                    } else if let selectionHint {
+                        Text(selectionHint)
+                            .font(Typography.app(13))
+                            .foregroundStyle(Palette.textFaint)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.horizontal, DesignTokens.Space.rowLead)
+                .padding(.top, DesignTokens.Space.stackMedium)
                 HStack(spacing: DesignTokens.Space.stackMedium) {
                     Button("Cancel") { onDone() }
                         .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
@@ -577,13 +608,8 @@ struct McpEditAgentsSheet: View {
         }
     }
 
-    private func filteredAgents(for state: McpMachineGrantEditState) -> [McpConnectAgent] {
-        state.agents.filter { $0.matches(query: searchQuery) }
-    }
-
     private func machineEditCard(_ state: McpMachineGrantEditState) -> some View {
-        let agents = filteredAgents(for: state)
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             HStack {
                 Text(state.machineLabel)
                     .font(Typography.app(13, .medium))
@@ -599,57 +625,44 @@ struct McpEditAgentsSheet: View {
             .padding(.horizontal, DesignTokens.Space.stackLarge)
             .padding(.vertical, DesignTokens.Space.stackMedium)
 
-            if let err = state.error {
+            ForEach(state.agents) { agent in
                 Divider().overlay(Palette.hairlineQuiet)
-                Text(err)
-                    .font(Typography.app(13))
-                    .foregroundStyle(Palette.textFaint)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(DesignTokens.Space.stackLarge)
-            } else if agents.isEmpty {
-                Divider().overlay(Palette.hairlineQuiet)
-                Text(state.agents.isEmpty ? "No active agents on this machine." : "No matching agents.")
-                    .font(Typography.app(13))
-                    .foregroundStyle(Palette.textFaint)
-                    .frame(maxWidth: .infinity)
-                    .padding(DesignTokens.Space.stackLarge)
-            } else {
-                ForEach(agents) { agent in
-                    Divider().overlay(Palette.hairlineQuiet)
-                    let checked = selections[state.id]?.contains(agent.terminalID) == true
-                    Button {
-                        var set = selections[state.id] ?? []
-                        if set.contains(agent.terminalID) { set.remove(agent.terminalID) }
-                        else { set.insert(agent.terminalID) }
-                        selections[state.id] = set
-                    } label: {
-                        HStack(spacing: DesignTokens.Space.stackMedium) {
-                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: DesignTokens.Size.check))
-                                .foregroundStyle(checked ? Palette.brand : Palette.textFaint)
-                            VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
-                                Text(agent.name)
-                                    .font(Typography.app(14))
-                                    .foregroundStyle(Palette.text)
+                let checked = selections[state.id]?.contains(agent.terminalID) == true
+                Button {
+                    var set = selections[state.id] ?? []
+                    if set.contains(agent.terminalID) { set.remove(agent.terminalID) }
+                    else { set.insert(agent.terminalID) }
+                    selections[state.id] = set
+                } label: {
+                    HStack(spacing: DesignTokens.Space.stackMedium) {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: DesignTokens.Size.check))
+                            .foregroundStyle(checked ? Palette.brand : Palette.textFaint)
+                        VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
+                            Text(agent.name)
+                                .font(Typography.app(14))
+                                .foregroundStyle(Palette.text)
+                                .lineLimit(1)
+                            if !agent.subtitle.isEmpty {
+                                Text(agent.subtitle)
+                                    .font(Typography.app(12))
+                                    .foregroundStyle(Palette.textFaint)
                                     .lineLimit(1)
-                                if !agent.subtitle.isEmpty {
-                                    Text(agent.subtitle)
-                                        .font(Typography.app(12))
-                                        .foregroundStyle(Palette.textFaint)
-                                        .lineLimit(1)
-                                }
                             }
-                            Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, DesignTokens.Space.stackLarge)
-                        .padding(.vertical, DesignTokens.Space.stackMedium)
-                        .frame(minHeight: DesignTokens.Size.topBarRow, alignment: .leading)
-                        .contentShape(Rectangle())
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(saving)
+                    .padding(.horizontal, DesignTokens.Space.stackLarge)
+                    .padding(.vertical, DesignTokens.Space.stackMedium)
+                    .frame(minHeight: DesignTokens.Size.topBarRow, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(saving)
+                .accessibilityIdentifier("mcp-edit-agent-\(state.machineID ?? "")-\(agent.terminalID)")
+                .accessibilityValue(checked ? "selected" : "unselected")
             }
+            McpMachineNote(unavailable: state.error, hasAgents: !state.agents.isEmpty, asleep: state.asleepNote)
         }
         .background(Palette.ground, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
         .overlay(
@@ -661,13 +674,7 @@ struct McpEditAgentsSheet: View {
     private func save() async {
         saving = true
         errorMessage = nil
-        let model = self.model
-        let result = await McpConnectModel.saveGrantEdits(
-            states: states,
-            selections: selections
-        ) { grantID, machineID, targets in
-            try await model.saveAgents(grantID: grantID, machineID: machineID, targets: targets)
-        }
+        let result = await model.saveEdits(of: connection, states: states, selections: selections)
         states = result.states
         saving = false
         if let error = result.error {

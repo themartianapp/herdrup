@@ -91,7 +91,8 @@ final class McpConnectRouter: ObservableObject {
             self.mockShares = ShareLinkMock.fromEnvironment()
         }
         #endif
-        self.coordinator = McpConnectCoordinator()
+        self.coordinator = McpConnectCoordinator(
+            pendingAdds: (try? FileMcpPendingAddStore.standard()) ?? InMemoryMcpPendingAddStore())
     }
 
     /// True for any `herdrup://mcp-connect` URL (including Windows-style `herdrup://mcp-connect/?...`).
@@ -296,8 +297,12 @@ protocol McpConnectBackend: Sendable {
     func listConnections() async throws -> [McpConnection]
     func renameConnection(cid: String, label: String) async throws
     func revokeConnection(cid: String, machines: [McpConnectionMachine]) async throws
-    func loadGrantEditState(machines: [McpConnectionMachine]) async -> [McpMachineGrantEditState]
-    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo
+    func loadEditState(of connection: McpConnection) async -> [McpMachineGrantEditState]
+    func saveEdits(
+        of connection: McpConnection,
+        states: [McpMachineGrantEditState],
+        selections: [String: Set<String>]
+    ) async -> (states: [McpMachineGrantEditState], error: Error?)
 }
 
 /// Production backend talking to `McpConnectCoordinator` + `SavedHostsStore` + `HerdrUpAccount`.
@@ -340,7 +345,8 @@ struct LiveMcpConnectBackend: McpConnectBackend {
     }
 
     func listConnections() async throws -> [McpConnection] {
-        try await coordinator.gateway.listConnections(session: session)
+        try await coordinator.listConnections(
+            savedMachines: { await McpConnectMachines.current() }, session: session)
     }
 
     func renameConnection(cid: String, label: String) async throws {
@@ -357,19 +363,19 @@ struct LiveMcpConnectBackend: McpConnectBackend {
         )
     }
 
-    func loadGrantEditState(machines: [McpConnectionMachine]) async -> [McpMachineGrantEditState] {
+    func loadEditState(of connection: McpConnection) async -> [McpMachineGrantEditState] {
         let saved = await McpConnectMachines.current()
-        return await coordinator.loadGrantEditState(connectionMachines: machines, savedMachines: saved)
+        return await coordinator.loadEditState(of: connection, savedMachines: saved)
     }
 
-    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
+    func saveEdits(
+        of connection: McpConnection,
+        states: [McpMachineGrantEditState],
+        selections: [String: Set<String>]
+    ) async -> (states: [McpMachineGrantEditState], error: Error?) {
         let saved = await McpConnectMachines.current()
-        return try await coordinator.updateGrantTargets(
-            grantID: grantID,
-            machineID: machineID,
-            targets: targets,
-            savedMachines: saved
-        )
+        return await coordinator.saveEdits(
+            of: connection, states: states, selections: selections, savedMachines: saved, session: session)
     }
 }
 
@@ -382,6 +388,8 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
     private var attemptsLeft = 5
     private var approvedRecords: [(label: String, selections: [McpConnectSelection])] = []
     private var connections: [McpConnection]
+    /// Shared terminal IDs by grant.
+    private var granted: [String: Set<String>] = ["grant-1": ["term-1", "term-2"]]
 
     init(agentCount: Int, expectedCode: String = "ABCD2345") {
         self.agentCount = agentCount
@@ -396,10 +404,14 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
                     McpConnectionMachine(hostID: "host-m1", machineLabel: "Work Mac", grantID: "grant-1", agentCount: 2)
                 ],
                 createdMs: nowMs - 86_400_000,
-                lastUsedMs: nowMs - 300_000
+                lastUsedMs: nowMs - 300_000,
+                canEditMachines: true,
+                devicePub: Self.devicePub
             )
         ]
     }
+
+    private static let devicePub = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
     static func fromEnvironment() -> McpConnectMockAPI? {
         guard let raw = UITestConfig.environment["HERDR_MOCK_MCP_CONNECT"], !raw.isEmpty else {
@@ -415,7 +427,7 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
             requestID: requestID,
             clientName: "Claude",
             redirectHost: "claude.ai",
-            devicePub: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            devicePub: Self.devicePub,
             expiresMs: Int64(Date().timeIntervalSince1970 * 1000) + 600_000
         )
     }
@@ -437,7 +449,8 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
             McpConnectMachineAgents(
                 machineID: McpMachineID.encode(hub: "m1", inner: "garden-pi"),
                 machineLabel: "Garden Pi",
-                agents: [McpConnectAgent(terminalID: "term-1", name: "Sprinkler", title: "Watering plan", agent: "omp")]
+                agents: [McpConnectAgent(terminalID: "term-1", name: "Sprinkler", title: "Watering plan", agent: "omp")],
+                asleep: 2
             ),
         ]
         if secondHalf > 0 {
@@ -475,10 +488,12 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         approvedRecords.append((label: label, selections: selections))
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let connMachines = selections.map { sel in
-            McpConnectionMachine(
+            let grantID = "grant-\(sel.machineID)-\(approvedRecords.count)"
+            granted[grantID] = Set(sel.agents)
+            return McpConnectionMachine(
                 hostID: "host-\(sel.machineID)",
                 machineLabel: Self.label(of: sel.machineID),
-                grantID: "grant-\(sel.machineID)-\(approvedRecords.count)",
+                grantID: grantID,
                 agentCount: sel.agents.count
             )
         }
@@ -488,7 +503,9 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
             clientName: "Claude",
             machines: connMachines,
             createdMs: nowMs,
-            lastUsedMs: nowMs
+            lastUsedMs: nowMs,
+            canEditMachines: true,
+            devicePub: devicePub
         ), at: 0)
         return McpConnectApproveResult(approved: true)
     }
@@ -501,13 +518,18 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
     }
 
     func renameConnection(cid: String, label: String) async throws {
-        lock.lock(); defer { lock.unlock() }
+        lock.withLock { replaceConnection(cid, label: label) }
+    }
+
+    /// Call with the lock held.
+    private func replaceConnection(_ cid: String, label: String? = nil, machines: [McpConnectionMachine]? = nil) {
         connections = connections.map { conn in
             guard conn.cid == cid else { return conn }
             return McpConnection(
-                cid: conn.cid, label: label, clientName: conn.clientName,
-                machines: conn.machines, createdMs: conn.createdMs,
-                lastUsedMs: conn.lastUsedMs, endedMs: conn.endedMs, endReason: conn.endReason
+                cid: conn.cid, label: label ?? conn.label, clientName: conn.clientName,
+                machines: machines ?? conn.machines, createdMs: conn.createdMs,
+                lastUsedMs: conn.lastUsedMs, endedMs: conn.endedMs, endReason: conn.endReason,
+                canEditMachines: conn.canEditMachines, devicePub: conn.devicePub
             )
         }
     }
@@ -517,20 +539,23 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         connections.removeAll { $0.cid == cid }
     }
 
-    func loadGrantEditState(machines: [McpConnectionMachine]) async -> [McpMachineGrantEditState] {
+    func loadEditState(of connection: McpConnection) async -> [McpMachineGrantEditState] {
         let all = await listAgents()
-        return machines.map { gm in
-            let mach = all.first ?? McpConnectMachineAgents(machineID: "m1", machineLabel: gm.machineLabel, agents: [])
-            let granted = Set(mach.agents.prefix(max(1, gm.agentCount)).map(\.terminalID))
+        let granted = lock.withLock { self.granted }
+        let own = connection.machines.compactMap { gm -> McpMachineGrantEditState? in
+            guard let entry = all.first(where: { "host-\($0.machineID)" == gm.hostID }) else { return nil }
             return McpMachineGrantEditState(
                 hostID: gm.hostID,
                 grantID: gm.grantID,
-                machineID: mach.machineID,
+                machineID: entry.machineID,
                 machineLabel: gm.machineLabel,
-                agents: mach.agents,
-                grantedTerminalIDs: granted
+                agents: entry.agents,
+                grantedTerminalIDs: (granted[gm.grantID] ?? []).intersection(entry.agents.map(\.terminalID)),
+                asleep: entry.asleep
             )
         }
+        return own + all.filter { entry in !own.contains { $0.machineID == entry.machineID } }
+            .map { McpMachineGrantEditState(offering: $0, devicePub: Self.devicePub) }
     }
 
     private static func label(of machineID: String) -> String {
@@ -538,17 +563,23 @@ final class McpConnectMockAPI: McpConnectBackend, @unchecked Sendable {
         return machineID == "m1" ? "Work Mac" : "Linux Box"
     }
 
-    func updateGrantAgents(grantID: String, machineID: String, targets: [McpAgentTarget]) async throws -> McpGrantInfo {
-        McpGrantInfo(
-            grantID: grantID,
-            label: "Claude",
-            devicePub: "",
-            fingerprint: "",
-            machineLabel: Self.label(of: machineID),
-            agents: targets,
-            createdMs: 0,
-            revoked: false
-        )
+    func saveEdits(
+        of connection: McpConnection,
+        states: [McpMachineGrantEditState],
+        selections: [String: Set<String>]
+    ) async -> (states: [McpMachineGrantEditState], error: Error?) {
+        lock.withLock {
+            let machines = states.compactMap { state -> McpConnectionMachine? in
+                guard let machineID = state.machineID, let agents = selections[state.id], !agents.isEmpty else { return nil }
+                let grantID = state.isOffer ? "grant-\(machineID)" : state.grantID
+                granted[grantID] = agents
+                return McpConnectionMachine(
+                    hostID: "host-\(machineID)", machineLabel: state.machineLabel,
+                    grantID: grantID, agentCount: agents.count)
+            }
+            replaceConnection(connection.cid, machines: machines)
+        }
+        return (states, nil)
     }
 }
 #endif

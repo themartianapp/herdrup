@@ -108,19 +108,40 @@ struct FileShareRecordStore: ShareRecordStore {
         return FileShareRecordStore(url: sync.deletingLastPathComponent().appendingPathComponent("share-links.json"))
     }
 
-    func loadShareRecords() throws -> [ShareRecord] {
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return []
-        }
-        return try JSONDecoder().decode([ShareRecord].self, from: data)
-    }
+    func loadShareRecords() throws -> [ShareRecord] { try loadAccountRecords(at: url) }
 
     func saveShareRecords(_ records: [ShareRecord]) throws {
         try JSONEncoder().encode(records).writeAccountFile(to: url)
     }
+}
+
+/// The machines being added to AI app connections, as one JSON file beside `share-links.json`
+/// and kept like it.
+struct FileMcpPendingAddStore: McpPendingAddStore {
+    let url: URL
+
+    static func standard() throws -> FileMcpPendingAddStore {
+        let sync = try FileSyncStateStore.standard().url
+        return FileMcpPendingAddStore(
+            url: sync.deletingLastPathComponent().appendingPathComponent("mcp-pending-adds.json"))
+    }
+
+    func loadPendingAdds() throws -> [McpPendingAdd] { try loadAccountRecords(at: url) }
+
+    func savePendingAdds(_ records: [McpPendingAdd]) throws {
+        try JSONEncoder().encode(records).writeAccountFile(to: url)
+    }
+}
+
+/// The records in a file of the account's folder; none before it was first written.
+private func loadAccountRecords<Record: Decodable>(at url: URL) throws -> [Record] {
+    let data: Data
+    do {
+        data = try Data(contentsOf: url)
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        return []
+    }
+    return try JSONDecoder().decode([Record].self, from: data)
 }
 
 extension Data {
