@@ -472,6 +472,7 @@ public actor ShareLinks {
 
         var links: [SharedLink] = []
         var over: [(id: String, machines: [McpConnectionMachine])] = []
+        var ended: [ShareRecord] = []
         var listed: Set<String> = []
         for connection in connections {
             listed.insert(connection.cid)
@@ -485,6 +486,8 @@ public actor ShareLinks {
                     createdMs: connection.createdMs, lastUsedMs: connection.lastUsedMs))
             } else if connection.endReason == Self.expiredInvite, connection.clientName.isEmpty {
                 over.append((connection.cid, connection.machines))
+            } else if let record = byID[connection.cid] {
+                ended.append(record)
             }
         }
         for invite in invites where listed.insert(invite.inviteID).inserted {
@@ -500,12 +503,17 @@ public actor ShareLinks {
             || (!listed.contains(record.id) && record.createdMs < settled) {
             over.append((record.id, []))
         }
-        if !over.isEmpty, cleaning == nil {
-            let work = over
+        if !over.isEmpty || !ended.isEmpty, cleaning == nil {
+            let work = over, used = ended
             cleaning = Task {
                 // The grants have no end of their own: herdr would end the connection made
                 // from the link with it. A machine out of reach is tried with the next list.
                 for share in work { try? await stop(id: share.id, machines: share.machines) }
+                // Used and then ended at the gateway, which keeps them for their app's name.
+                for record in used {
+                    let left = await revoke(record.grants) { _ in "" }
+                    if left.isEmpty { try? drop(record.id) }
+                }
                 cleaning = nil
             }
         }
@@ -643,6 +651,10 @@ public struct UnopenedLink: Identifiable, Sendable {
     public var expiresMs: UInt64? { invite?.invite.expiresMs ?? app?.expiresMs.map { UInt64(clamping: $0) } }
     public var createdMs: UInt64 { invite?.invite.createdMs ?? UInt64(clamping: app?.createdMs ?? 0) }
     public var state: String {
+        if app?.recorded == true {
+            return "Link not opened in the browser yet. Sign in to the HerdrUp account you shared it with "
+                + "to see if an AI app uses it"
+        }
         guard halfUsed else { return "Link not opened yet" }
         if chatUnchecked { return "Link not opened in an AI app yet. Its chat part couldn't be checked" }
         return invite == nil ? "Link not opened in an AI app yet" : "Link not opened in the browser yet"
@@ -692,10 +704,13 @@ public struct Sharer: Identifiable, Sendable {
         var waiting = links.filter { link in
             link.open && link.expiresMs.map { UInt64(clamping: $0) > nowMs } ?? true
         }
+        // A recorded link may be unopened as well: with an unopened chat part, cancelling ends both.
+        var cancelled: Set<String> = []
         for invite in invites {
             let link = links.first { $0.guestInviteID == invite.invite.inviteID }
-            let app = link.flatMap { link in waiting.first { $0.id == link.id } }
+            let app = link.flatMap { link in link.recorded ? link : waiting.first { $0.id == link.id } }
             waiting.removeAll { $0.id == app?.id }
+            if let app { cancelled.insert(app.id) }
             add(invite.invite.name) {
                 $0.unopened.append(UnopenedLink(invite: invite, app: app, halfUsed: link?.open == false))
             }
@@ -706,7 +721,9 @@ public struct Sharer: Identifiable, Sendable {
                                                 chatUnchecked: link.guestInviteID != nil && !complete))
             }
         }
-        for link in links where !link.open && link.known { add(link.name) { $0.apps.append(link) } }
+        for link in links where !link.open && link.known && !cancelled.contains(link.id) {
+            add(link.name) { $0.apps.append(link) }
+        }
         for link in links where !link.open && !link.known && byName[link.name] != nil {
             add(link.name) { $0.apps.append(link) }
         }
@@ -723,16 +740,34 @@ public struct ShareEnding: Sendable {
         case app(SharedLink)
         case invite(SharedInvite)
         case chat(SharedChat)
+        /// Something that couldn't be looked for, and why: it is said to be left.
+        case unchecked(String)
     }
 
     public let target: Target
     /// "Couldn't stop <what>".
     public let what: String
 
+    /// What couldn't be looked for, and why: the AI apps, or the chats of some machine.
+    public struct Missed: Sendable {
+        public let apps: String?
+        public let chats: String?
+
+        public init(apps: String? = nil, chats: String? = nil) {
+            self.apps = apps
+            self.chats = chats
+        }
+    }
+
     /// Both halves of a link nobody opened: the AI app part, then the chat link.
-    public static func of(_ link: UnopenedLink) -> [ShareEnding] {
-        [link.app.map { ShareEnding(target: .app($0), what: "the AI app part") },
-         link.invite.map { ShareEnding(target: .invite($0), what: "the chat link") }].compactMap { $0 }
+    public static func of(_ link: UnopenedLink, missed: Missed = Missed()) -> [ShareEnding] {
+        let app = link.app.map { ShareEnding(target: .app($0), what: "the AI app part") }
+            ?? missed.apps.map { ShareEnding(target: .unchecked($0), what: "its AI app part, if it has one") }
+        let chat = link.invite.map { ShareEnding(target: .invite($0), what: "the chat link") }
+            ?? (link.app?.guestInviteID == nil ? nil : missed.chats).map {
+                ShareEnding(target: .unchecked($0), what: "its chat part, if it is still open")
+            }
+        return [app, chat].compactMap { $0 }
     }
 
     public static func of(_ app: SharedLink) -> ShareEnding {
@@ -741,8 +776,8 @@ public struct ShareEnding: Sendable {
 
     /// Everything of one person, links first so that nobody opens one meanwhile. An AI app
     /// that may be the owner's own only when it is in `ticked`.
-    public static func all(of sharer: Sharer, ticked: Set<String> = []) -> [ShareEnding] {
-        sharer.unopened.flatMap { of($0) }
+    public static func all(of sharer: Sharer, ticked: Set<String> = [], missed: Missed = Missed()) -> [ShareEnding] {
+        sharer.unopened.flatMap { of($0, missed: missed) }
             + sharer.apps.filter { $0.known || ticked.contains($0.id) }.map { of($0) }
             + sharer.chats.map { ShareEnding(target: .chat($0), what: "chat on \($0.machine.label)") }
     }

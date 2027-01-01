@@ -143,9 +143,14 @@ struct GuestStopSheet: View {
     }
 
     private func stop() async {
+        // The machines changed while this was open: the list confirmed may lack a part.
+        guard model.allLoaded else {
+            failures = ["What you share with \(person.name) is being loaded again. Nothing was stopped."]
+            return
+        }
         busy = true
         failures = []
-        failures = await model.stop(ShareEnding.all(of: person, ticked: ticked), client: client)
+        failures = await model.stop(ShareEnding.all(of: person, ticked: ticked, missed: model.missed), client: client)
         busy = false
         if failures.isEmpty { dismiss() }
     }

@@ -184,11 +184,11 @@ struct GuestPersonPage: View {
         }
         .task {
             // The list's own load ends with the list, which this page covers on iPhone.
-            if !model.linksLoaded { await reload() }
+            if !model.allLoaded { await reload() }
         }
         .task(id: model.revision) {
             guard let live = model.sharer(name: name), live.hasAccess else {
-                if model.loaded, model.linksLoaded, shown != nil, stopping == nil { dismiss() }
+                if model.allLoaded, shown != nil, stopping == nil { dismiss() }
                 return
             }
             shown = live
@@ -231,7 +231,7 @@ struct GuestPersonPage: View {
                 stopping = person
             }
             .buttonStyle(.capsule(.secondary, .large, fullWidth: true))
-            .disabled(working || !model.linksLoaded)
+            .disabled(working || !model.allLoaded)
             .padding(.horizontal, 16).padding(.top, 24)
             .accessibilityIdentifier("guest-person-remove")
             Text("Ends everything you share with \(person.name).")
@@ -268,8 +268,8 @@ struct GuestPersonPage: View {
         GuestStyle.card {
             ForEach(Array(person.unopened.enumerated()), id: \.element.id) { index, link in
                 if index > 0 { GuestStyle.divider }
-                GuestLinkRow(link: link, title: nil, busy: working, enabled: model.linksLoaded) {
-                    Task { await stop(ShareEnding.of(link)) }
+                GuestLinkRow(link: link, title: nil, busy: working, enabled: model.allLoaded) {
+                    Task { await stop(ShareEnding.of(link, missed: model.missed)) }
                 }
                 .padding(.horizontal, DesignTokens.Space.screenInset).padding(.vertical, 14)
             }

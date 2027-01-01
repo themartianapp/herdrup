@@ -41,8 +41,10 @@ final class GuestAccessModel: ObservableObject {
     let shareGramSender = LatestValueSender<String, Bool>()
     private var invites: [SharedInvite] = []
     private var links: [SharedLink] = []
-    /// The AI apps were asked for, whatever came back.
-    @Published private(set) var linksLoaded = false
+    /// The chats and the links shown are of one load, of all machines. Before that a link's
+    /// state can be wrong, and ending a share would leave a part of it out.
+    @Published private(set) var allLoaded = false
+    private var loadedMachines: [GuestMachine] = []
     /// Why the AI apps are as last loaded, or not known at all.
     @Published private(set) var linksError: String?
     @Published private(set) var log: [LogLine] = []
@@ -108,6 +110,7 @@ final class GuestAccessModel: ObservableObject {
     func load(client: HerdrClient, machines: [GuestMachine], savedMachinesFailure: Failure?) async {
         generation += 1
         let mine = generation
+        if machines != loadedMachines { allLoaded = false }
         let shares = McpConnectRouter.shared.shares
         async let sharedLinks = Self.links(from: shares)
         let results = await withTaskGroup(of: (Int, MachineResult).self) { group in
@@ -134,8 +137,8 @@ final class GuestAccessModel: ObservableObject {
             return out.sorted { $0.0 < $1.0 }.map(\.1)
         }
         guard mine == generation else { return }
-        apply(results, savedMachinesFailure: savedMachinesFailure)
-        // The people show without waiting for the gateway.
+        // At first the people show without waiting for the gateway.
+        if !loaded { apply(results, savedMachinesFailure: savedMachinesFailure) }
         let answer = await sharedLinks
         guard mine == generation, !Task.isCancelled else { return }
         switch answer {
@@ -146,8 +149,15 @@ final class GuestAccessModel: ObservableObject {
         case .failure(let error):
             linksError = Self.describe(error)
         }
-        linksLoaded = true
-        regroup()
+        loadedMachines = machines
+        allLoaded = true
+        apply(results, savedMachinesFailure: savedMachinesFailure)
+    }
+
+    /// What couldn't be looked for, for the endings of a link.
+    var missed: ShareEnding.Missed {
+        ShareEnding.Missed(apps: linksError,
+                           chats: failures.isEmpty ? nil : failures.map(\.text).joined(separator: "; "))
     }
 
     private nonisolated static func links(from shares: any ShareBackend) async -> Result<[SharedLink], Error> {
@@ -156,7 +166,7 @@ final class GuestAccessModel: ObservableObject {
 
     private func regroup() {
         sharers = Sharer.group(chats: people, invites: invites, links: links,
-                               nowMs: UInt64(Date().timeIntervalSince1970 * 1000), complete: failures.isEmpty)
+                               nowMs: UInt64(Date().timeIntervalSince1970 * 1000), complete: allLoaded && failures.isEmpty)
         revision &+= 1
     }
 
@@ -174,6 +184,8 @@ final class GuestAccessModel: ObservableObject {
             switch target {
             case .app(let link):
                 try await shares.stop(id: link.id, machines: link.machines)
+            case .unchecked(let reason):
+                throw McpGatewayError.message(reason)
             case .invite(let item):
                 try await Self.ending {
                     try await client.guestCancelInvite(item.invite.inviteID, machine: item.machine.alias)
@@ -344,7 +356,7 @@ struct GuestAccessSection: View {
         Group {
             if model.sharers.isEmpty {
                 GuestStyle.card {
-                    Text(model.loaded && model.linksLoaded ? "Nobody has access. Share an agent from its ••• menu, or long-press a folder."
+                    Text(model.allLoaded ? "Nobody has access. Share an agent from its ••• menu, or long-press a folder."
                                       : "Loading…")
                         .font(Typography.app(14)).foregroundStyle(Palette.textFaint)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -365,7 +377,7 @@ struct GuestAccessSection: View {
                 .transition(AppMotion.opacityTransition)
             }
         }
-        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.loaded && model.linksLoaded)
+        .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.allLoaded)
         .animation(AppMotion.fade(reduceMotion: reduceMotion), value: model.sharers.map(\.id))
     }
 
@@ -414,7 +426,7 @@ struct GuestAccessSection: View {
         HStack(spacing: DesignTokens.Space.stackLarge) {
             GuestInitialTile(name: name, size: 36)
             GuestLinkRow(link: link, title: name, busy: cancelling.contains(link.id),
-                         enabled: model.linksLoaded) {
+                         enabled: model.allLoaded) {
                 Task { await cancel(link) }
             }
         }
@@ -424,7 +436,7 @@ struct GuestAccessSection: View {
     private func cancel(_ link: UnopenedLink) async {
         guard cancelling.insert(link.id).inserted else { return }
         defer { cancelling.remove(link.id) }
-        let failures = await model.stop(ShareEnding.of(link), client: client)
+        let failures = await model.stop(ShareEnding.of(link, missed: model.missed), client: client)
         await reload()
         if !failures.isEmpty { actionError = failures.joined(separator: "\n") }
     }

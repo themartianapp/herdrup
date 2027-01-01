@@ -384,6 +384,44 @@ final class ShareLinkTests: XCTestCase {
         XCTAssertEqual(state(false), "Link not opened in an AI app yet. Its chat part couldn't be checked")
     }
 
+    func testAnAIAppEndedAtTheGatewayIsForgottenHere() async throws {
+        let world = World()
+        _ = try await world.create()
+        var ended = Self.connection("inv-ai-1", label: "Nike")
+        ended["ended_ms"] = 2
+        ended["end_reason"] = "idle"
+        world.setConnections([ended])
+        let listed = try await world.links.list()
+        XCTAssertEqual(listed, [])
+        await world.links.cleaning?.value
+        try assertNothingLeft(world)
+        XCTAssertFalse(world.steps.contains { $0.hasPrefix("remove connection") }, "it names its app in the chat")
+        let signedOut = try await world.signedOutLinks().list()
+        XCTAssertEqual(signedOut, [])
+    }
+
+    func testCancellingARecordedLinkNobodyOpenedEndsBothParts() {
+        let link = SharedLink(id: "l1", name: "Ada", open: false, known: true, guestInviteID: "i1", recorded: true)
+        let sharers = Sharer.group(chats: [], invites: [Self.invite("i1", "Ada")], links: [link], nowMs: 10)
+        XCTAssertEqual(sharers.map(\.hasAccess), [false])
+        XCTAssertEqual(ShareEnding.of(sharers[0].unopened[0]).map(\.what), ["the AI app part", "the chat link"])
+        XCTAssertTrue(sharers[0].unopened[0].state.hasPrefix("Link not opened in the browser yet. Sign in"))
+    }
+
+    func testAPartThatCouldNotBeLookedForIsSaidToBeLeft() async {
+        let missed = ShareEnding.Missed(apps: "gateway down", chats: "Work Mac: offline")
+        let chatOnly = UnopenedLink(invite: Self.invite("i1", "Ada"), app: nil, halfUsed: false)
+        let appOnly = UnopenedLink(invite: nil, app: Self.link("l1", "Ada", open: true, chat: "i1"), halfUsed: true)
+        for (link, left) in [(chatOnly, "Couldn't stop its AI app part, if it has one: gateway down"),
+                             (appOnly, "Couldn't stop its chat part, if it is still open: Work Mac: offline")] {
+            let failures = await ShareEnding.run(ShareEnding.of(link, missed: missed), describe: McpConnectModel.describeError) {
+                if case .unchecked(let reason) = $0 { throw McpGatewayError.message(reason) }
+            }
+            XCTAssertEqual(failures, [left])
+            XCTAssertEqual(ShareEnding.of(link).count, 1, "nothing missed, nothing said")
+        }
+    }
+
     func testListIsEmptyWithoutAnAccountOrOnAnOlderGateway() async throws {
         let signedOut = try await World(signedIn: false).links.list()
         XCTAssertEqual(signedOut, [])
@@ -479,6 +517,7 @@ final class ShareLinkTests: XCTestCase {
                 if app.id == "a1" { throw URLError(.timedOut) }
             case .invite(let invite): ended.append(invite.invite.inviteID)
             case .chat(let chat): ended.append(chat.machine.label)
+            case .unchecked(let reason): ended.append(reason)
             }
         }
         XCTAssertEqual(ended, ["i1", "a1", "a2", "Work Mac"])
