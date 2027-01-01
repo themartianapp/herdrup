@@ -329,10 +329,19 @@ public struct AccountLocalSync {
         edits.settings.formUnion(Set(local.settings.keys).union(now.settings.keys).filter {
             local.settings[$0] != now.settings[$0]
         })
-        // Another device can recreate the item before we even stage the restore.
-        // There is then no push conflict to tell the user why the account copy won.
+        var knownHosts = knownHosts
+        var knownPrompts = knownPrompts
         if let marked = afterState.editedAfterRemoval {
-            for item in afterState.items where marked.contains(item.key) && !item.deleted {
+            for item in afterState.items where marked.contains(item.key) {
+                // A push can discover the deletion of a confirmed upload during
+                // this run. Its later edit needs restoring, not deleting locally.
+                if item.deleted {
+                    if item.key.collection == .hosts { knownHosts.remove(item.key.id) }
+                    if item.key.collection == .prompts { knownPrompts.remove(item.key.id) }
+                    continue
+                }
+                // A recreation before the restore was staged had no push conflict
+                // to tell the user why the account copy won.
                 guard let id = UUID(uuidString: item.key.id),
                       !afterState.pending.contains(where: { $0.key == item.key }) else { continue }
                 switch item.body {

@@ -601,16 +601,9 @@ public actor SyncEngine {
             guard let change = changes.first(where: { $0.key == conflict.key }) else { continue }
             let isCorrection = corrections?.contains(change.key) == true
             if let server = conflict.server {
-                let hadLiveBase = state.items.contains { $0.key == change.key && !$0.deleted }
+                let restore = server.deleted && !isCorrection && editedAfterUnansweredSend(change)
                 store(server, force: true)
-                // A create or restore may have landed unanswered, then been deleted
-                // elsewhere. Preserve a later edit to that same queued upload across
-                // a failed pull, without overriding a concurrent recreation.
-                if server.deleted, !isCorrection, !hadLiveBase, let base = change.baseRev, let body = change.body,
-                   change.key.collection == .hosts || change.key.collection == .prompts,
-                   state.itemSends?.contains(where: {
-                       $0.change.key == change.key && $0.change.baseRev == base && $0.change.body != body
-                   }) == true {
+                if restore {
                     if state.editedAfterRemoval == nil { state.editedAfterRemoval = [] }
                     state.editedAfterRemoval?.insert(change.key)
                     dropPending(change)
@@ -655,6 +648,24 @@ public actor SyncEngine {
         return retry
     }
 
+    /// A later edit can outlive a deletion whether the unanswered upload is still
+    /// in the journal or a pull has already confirmed its exact revision.
+    private func editedAfterUnansweredSend(_ change: SyncChange) -> Bool {
+        guard let base = change.baseRev, let body = change.body else { return false }
+        let landed: Int?
+        switch change.key.collection {
+        case .hosts: landed = state.landedMachines?[change.key.id]
+        case .prompts: landed = state.landedPrompts?[change.key.id]?.rev
+        default: return false
+        }
+        if let item = state.items.first(where: { $0.key == change.key && !$0.deleted }) {
+            return landed == base && item.rev == base && item.body != body
+        }
+        return state.itemSends?.contains {
+            $0.change.key == change.key && $0.change.baseRev == base && $0.change.body != body
+        } == true
+    }
+
     /// Unqueues `change`, unless it was replaced by a newer edit while its push ran.
     private func dropPending(_ change: SyncChange) {
         guard let index = state.pending.firstIndex(of: change) else { return }
@@ -668,8 +679,21 @@ public actor SyncEngine {
         serviceClock = nowMs.map { ($0, .now) }
     }
 
+    /// A quota refusal can leave this device's own confirmed upload in the queue.
+    /// Retire it, or move an edit of that upload onto the revision it actually wrote.
+    private func settlePending(_ sent: SyncChange, at rev: Int) throws {
+        guard let index = state.pending.firstIndex(where: { $0.key == sent.key }) else { return }
+        let queued = state.pending[index]
+        if queued == sent {
+            state.pending.remove(at: index)
+            state.clearAuthCorrection(sent.key)
+        } else if let base = queued.baseRev, base == sent.baseRev, let body = queued.body {
+            state.pending[index] = try .upsert(queued.key, body, baseRev: rev)
+        }
+    }
+
     /// Ends the sends that the account's copy, complete up to `nowMs`, decides.
-    private func settleSends(asOf nowMs: Int?) {
+    private func settleSends(asOf nowMs: Int?) throws {
         // Pulls without outstanding sends can also supersede or delete a landed item.
         defer {
             if state.landedMachines != nil {
@@ -691,9 +715,11 @@ public actor SyncEngine {
                 case .setting(let value)?:
                     state.setAgreed(key.id, AgreedSetting(value: value))
                 case .prompt?:
+                    try settlePending(sends[landed].change, at: item.rev)
                     if state.landedPrompts == nil { state.landedPrompts = [:] }
                     state.landedPrompts?[key.id] = LandedPrompt(rev: item.rev)
                 default:
+                    try settlePending(sends[landed].change, at: item.rev)
                     state.landedMachines = (state.landedMachines ?? [:]).merging([key.id: item.rev]) { $1 }
                 }
                 sends.remove(at: landed)
@@ -727,7 +753,7 @@ public actor SyncEngine {
                 }
                 for item in items { store(item, force: false) }
                 state.since = rev
-                settleSends(asOf: nowMs)
+                try settleSends(asOf: nowMs)
                 return
             } catch AccountError.refused(410, "reset_required", _, _, _) where resets < Self.maxResets {
                 try ensureCurrent(started)
