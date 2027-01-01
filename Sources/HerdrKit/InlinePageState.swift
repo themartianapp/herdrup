@@ -76,8 +76,11 @@ public enum InlinePagePolicy {
 
 /// The height an inline page asks for, from what the page measures in its frame.
 ///
-/// A page can be as tall as its frame plus something (`100vh` and a margin), so asking for its
-/// content's height each time would never end: every step is checked against the page's answer.
+/// One rule: the card gets the height of the page's content. When the page answers that new frame
+/// with yet another height, it may have changed by itself (a picture came in), so it gets that one
+/// too. When it does so again, it follows its frame (`vh`), and asking for its content's height each
+/// time would go on step by step: it gets the height at which it just fits, or rests where it is
+/// when none fits.
 public struct InlinePageFit: Equatable, Sendable {
     /// One measurement of the page, in points.
     public struct Sample: Equatable, Sendable {
@@ -106,8 +109,10 @@ public struct InlinePageFit: Equatable, Sendable {
     public var content: Double? { last?.content }
 
     private var last: Sample?
-    /// The page grows and shrinks with its frame, pixel for pixel.
+    /// The page rests in a frame it follows; asking for its content's height would never end.
     private var following = false
+    /// The page has answered a new frame with another height before.
+    private var answeredBefore = false
 
     public init() {}
 
@@ -120,6 +125,7 @@ public struct InlinePageFit: Equatable, Sendable {
         guard let previous, let asked = height, previous.width == sample.width else {
             height = sample.content
             following = false
+            answeredBefore = false
             return before != (height, content)
         }
 
@@ -133,21 +139,30 @@ public struct InlinePageFit: Equatable, Sendable {
 
         // The frame has another height: what did the page make of it?
         let share = moved / step
-        following = false
         if abs(moved) < 1 || abs(share) <= 0.05 {
             height = sample.content
-        } else if abs(moved - step) <= max(2, abs(step) / 20) {
-            // It moved along, as with 100vh plus a margin: no height shows all of it.
-            following = true
-        } else if share < 0 {
-            // Taller in a smaller frame: it gets the room back, or it would go to and fro.
-            if step < 0 { height = max(sample.content, previous.frame) }
-        } else if share > 1 {
-            height = sample.content
+            following = false
+            answeredBefore = false
+            return before != (height, content)
+        }
+        let again = answeredBefore || following
+        answeredBefore = true
+
+        // 100vh plus a margin moves along, and 120vh stays the same multiple of its frame: seen at once.
+        let movedAlong = abs(moved - step) <= max(2, abs(step) / 20)
+        let isMultiple = abs(sample.content - previous.content * sample.frame / previous.frame) <= 2
+        // Taller than its frame in every frame. Below the line through zero it only grew by itself.
+        let outgrows = share >= 1 && sample.content >= share * sample.frame
+        following = movedAlong || isMultiple || (again && outgrows)
+        if following { return before != (height, content) }
+
+        if again, share > 0, share < 1 {
+            // A part follows the frame (50vh): the height at which the page just fits.
+            height = (sample.frame + (sample.content - sample.frame) / (1 - share)).rounded(.up)
+        } else if again, share < 0, sample.content <= sample.frame {
+            // Taller in a smaller frame: it keeps the room, or it would go to and fro.
         } else {
-            // A part follows the frame (50vh): the height at which the page just fits. When the
-            // page only changed in the same moment, the next reading corrects it.
-            height = ((sample.content - share * sample.frame) / (1 - share)).rounded(.up)
+            height = sample.content
         }
         return before != (height, content)
     }

@@ -1078,7 +1078,7 @@ struct InteractivePageView: View {
                 .background(Palette.ground)
 
             if state == .unresponsive && !stopped && !showSource {
-                unresponsiveBanner
+                InteractivePageUnresponsiveBanner(onStop: { stop() }, onReload: { reload() })
                     .padding(DesignTokens.Space.screenInset)
             }
         }
@@ -1159,38 +1159,6 @@ struct InteractivePageView: View {
                 action: onSave
             )
         }
-    }
-
-    private var unresponsiveBanner: some View {
-        HStack(spacing: DesignTokens.Space.stackLarge) {
-            Text("This page is not responding.")
-                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
-                .foregroundStyle(Palette.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button("Stop") {
-                stop()
-            }
-            .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
-            .foregroundStyle(Palette.textDim)
-            .accessibilityIdentifier("interactive-page-stop")
-
-            Button("Reload") {
-                reload()
-            }
-            .font(Typography.app(DesignTokens.Text.PillDetail.size, .semibold))
-            .foregroundStyle(Palette.brand)
-            .accessibilityIdentifier("interactive-page-reload-banner")
-        }
-        .padding(.horizontal, DesignTokens.Space.screenInset)
-        .padding(.vertical, DesignTokens.Space.stackLarge)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("interactive-page-unresponsive-banner")
     }
 
     private func statusCard(message: String, actionTitle: String?, action: (() -> Void)?) -> some View {
@@ -1310,6 +1278,38 @@ struct InteractivePageView: View {
     }
 }
 
+/// Says that a page hangs, over the page in the side panel and inside a reply.
+private struct InteractivePageUnresponsiveBanner: View {
+    let onStop: () -> Void
+    let onReload: () -> Void
+
+    var body: some View {
+        HStack(spacing: DesignTokens.Space.stackLarge) {
+            Text("This page is not responding.")
+                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
+                .foregroundStyle(Palette.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("Stop", action: onStop)
+                .buttonStyle(.capsule(.plain, .compact))
+                .accessibilityIdentifier("interactive-page-stop")
+
+            Button("Reload", action: onReload)
+                .buttonStyle(.capsule(.secondary, .compact))
+                .accessibilityIdentifier("interactive-page-reload-banner")
+        }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.vertical, DesignTokens.Space.stackLarge)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("interactive-page-unresponsive-banner")
+    }
+}
+
 /// Inline interactive page runner shown directly under a reply's `ChatFileCard` (`herdrup#1552`).
 ///
 /// Uses the exact same isolated `InteractivePageWebView` sandbox as the side panel (non-persistent
@@ -1400,7 +1400,7 @@ struct InteractivePageInlineCard: View {
             }
 
             if state == .unresponsive && !stopped {
-                unresponsiveBanner
+                InteractivePageUnresponsiveBanner(onStop: { stopped = true }, onReload: { reload() })
                     .padding(DesignTokens.Space.stackLarge)
             }
         }
@@ -1420,36 +1420,6 @@ struct InteractivePageInlineCard: View {
         fit = InlinePageFit()
         token = InteractivePageToken.generate()
         reloadNonce = UUID()
-    }
-
-    private var unresponsiveBanner: some View {
-        HStack(spacing: DesignTokens.Space.stackLarge) {
-            Text("This page is not responding.")
-                .font(Typography.app(DesignTokens.Text.PillDetail.size, .medium))
-                .foregroundStyle(Palette.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button("Stop") {
-                stopped = true
-            }
-            .buttonStyle(.capsule(.plain, .compact))
-            .accessibilityIdentifier("interactive-page-stop")
-
-            Button("Reload") {
-                reload()
-            }
-            .buttonStyle(.capsule(.secondary, .compact))
-            .accessibilityIdentifier("interactive-page-reload-banner")
-        }
-        .padding(.horizontal, DesignTokens.Space.screenInset)
-        .padding(.vertical, DesignTokens.Space.stackLarge)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline)
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("interactive-page-unresponsive-banner")
     }
 
     private func inlineNotice(message: String, canReload: Bool) -> some View {
