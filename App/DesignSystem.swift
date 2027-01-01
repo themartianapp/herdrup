@@ -783,7 +783,7 @@ struct BarIconButtonStyle: ButtonStyle {
     }
 }
 
-private struct BarIconPressLook: ViewModifier {
+struct BarIconPressLook: ViewModifier {
     let pressed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

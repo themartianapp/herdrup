@@ -12,6 +12,32 @@ extension XCUIApplication {
     func menuEntry(_ identifier: String, label: String) -> XCUIElement {
         buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, label)).firstMatch
     }
+
+    /// Scrolls the open menu the way a person does, with drags inside it, until the entry
+    /// identified `identifier` can be tapped. At the largest text size the agent page's ⋯ menu is
+    /// longer than the screen. XCTest's own scrolling in `tap()` is an accessibility action, so
+    /// it does not show that a finger gets there.
+    func scrollMenu(to identifier: String, maxDrags: Int = 6) -> Bool {
+        let entry = buttons[identifier].firstMatch
+        let menu = collectionViews.containing(.button, identifier: identifier).firstMatch
+        guard menu.exists(within: 5) else { return false }
+        menu.waitForSettledFrame()
+        for _ in 0..<maxDrags where !entry.isHittableOnScreen {
+            // The list's frame runs on below the menu's visible part (874 pt against 520 on an
+            // iPhone 18 Pro), so the drag stays in its upper half.
+            let window = frame
+            let list = menu.frame.intersection(window)
+            guard !list.isEmpty else { return false }
+            let origin = coordinate(withNormalizedOffset: .zero)
+            func point(_ part: CGFloat) -> XCUICoordinate {
+                origin.withOffset(CGVector(dx: list.midX - window.minX,
+                                           dy: list.minY + list.height * part - window.minY))
+            }
+            point(0.45).press(forDuration: 0.05, thenDragTo: point(0.1),
+                              withVelocity: .default, thenHoldForDuration: 0.2)
+        }
+        return entry.isHittableOnScreen
+    }
 }
 
 /// The container an open menu adds, tracked by count: the app's collection views are counted

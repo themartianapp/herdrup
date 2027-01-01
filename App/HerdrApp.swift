@@ -9059,95 +9059,10 @@ struct TerminalPaneContent: View {
     /// per-agent actions. When muted, the button shows a struck bell so the state reads
     /// at a glance without opening the menu.
     private var agentActionsMenu: some View {
-        Menu {
-            TerminalCopyMenuSection(client: client, paneID: paneID)
-            TerminalTextSizeMenuSection(
-                increaseID: "terminal-font-increase", decreaseID: "terminal-font-decrease",
-                onIncrease: {
-                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: 1) }
-                    else { terminalFontSize = min(terminalFontSize + 1, 24) }
-                },
-                onDecrease: {
-                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: -1) }
-                    else { terminalFontSize = max(terminalFontSize - 1, 9) }
-                },
-                onReset: {
-                    if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
-                    else { terminalFontSize = 12.5 }
-                })
-            if coversTerminal {
-                Button {
-                    showDetails.toggle()
-                } label: {
-                    Label(showDetails ? "Hide details" : "Show details",
-                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
-                }
-                .accessibilityIdentifier("chat-toggle-details")
-                Button {
-                    foldAgentMessages.toggle()
-                } label: {
-                    Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
-                          systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
-                }
-                .accessibilityIdentifier("chat-toggle-fold-agent-messages")
-            }
-            if promptHistoryAvailability.offersMenuFallback(
-                rightToolbarReachable: shownMode == .chat,
-                showingTopicChat: showingTopicChat
-            ) {
-                Button {
-                    showingPromptHistory = true
-                } label: { Label("Agent prompt history", systemImage: "clock.arrow.circlepath") }
-                .accessibilityIdentifier("terminal-agent-prompts")
-            }
-            if canCreateMenuTerminal {
-                Button {
-                    guard !creatingMenuTerminal, let sessionTerminals else { return }
-                    creatingMenuTerminal = true
-                    Task {
-                        defer { creatingMenuTerminal = false }
-                        do {
-                            let terminal = try await sessionTerminals.createTerminal(
-                                client: client, cwd: agent?.cwd, focus: true
-                            )
-                            onOpenTerminal?(terminal)
-                        } catch {
-                            setActionNote("couldn't open a terminal: \(error)")
-                        }
-                    }
-                } label: { Label("New terminal", systemImage: "terminal") }
-                .disabled(creatingMenuTerminal)
-                .accessibilityIdentifier("terminal-new-shell")
-            }
-            if agent != nil, !ordinaryHerdr {
-                Button {
-                    guestShare.isSharing = true
-                } label: { Label("Share with someone", systemImage: "person.badge.plus") }
-                .accessibilityIdentifier("terminal-share")
-            }
-            if agent != nil, avatars?.canEdit == true {
-                AgentAvatarMenuButton { editingAvatar = true }
-            }
-            if !ordinaryHerdr {
-                Button {
-                    mute.toggle(paneID)
-                } label: {
-                    Label(mute.isMuted(paneID) ? "Unmute notifications" : "Mute notifications",
-                          systemImage: mute.isMuted(paneID) ? "bell" : "bell.slash")
-                }
-            }
-            Button(role: .destructive) {
-                Task {
-                    try? await client.closePane(paneID: paneID)
-                    onClose()   // the pane is gone → back to the agents list
-                }
-            } label: {
-                Label("Close agent", systemImage: "xmark.circle")
-            }
-        } label: {
-            PaneActionsMenuLabel(notificationsOff: mute.isMuted(paneID))
+        StableActionsMenu(title: "More actions", identifier: "terminal-actions",
+                          items: { agentActionsMenuItems() }) { pressed in
+            PaneActionsMenuLabel(notificationsOff: mute.isMuted(paneID), pressed: pressed)
         }
-        .accessibilityIdentifier("terminal-actions")
         .sheet(isPresented: $editingAvatar) {
             if let agent {
                 AgentAvatarSheet(agent: agent, name: title,
@@ -9174,6 +9089,76 @@ struct TerminalPaneContent: View {
             .presentationDetents([.medium, .large])
         }
         .coversChat(editingAvatar)
+    }
+
+    /// The ⋯ menu's entries, asked for each time it opens.
+    private func agentActionsMenuItems() -> [UIMenuElement] {
+        var items: [UIMenuElement] = [
+            PaneActionsMenuItems.copySection(client: client, paneID: paneID),
+            PaneActionsMenuItems.textSizeSection(
+                increaseID: "terminal-font-increase", decreaseID: "terminal-font-decrease",
+                onIncrease: {
+                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: 1) }
+                    else { terminalFontSize = min(terminalFontSize + 1, 24) }
+                },
+                onDecrease: {
+                    if coversTerminal { chatFontSize = ChatTextSize.stepped(chatFontSize, by: -1) }
+                    else { terminalFontSize = max(terminalFontSize - 1, 9) }
+                },
+                onReset: {
+                    if coversTerminal { chatFontSize = ChatTextSize.defaultPoints }
+                    else { terminalFontSize = 12.5 }
+                }),
+        ]
+        if coversTerminal {
+            items += PaneActionsMenuItems.chatEntries(showDetails: $showDetails,
+                                                      foldAgentMessages: $foldAgentMessages)
+        }
+        if promptHistoryAvailability.offersMenuFallback(
+            rightToolbarReachable: shownMode == .chat,
+            showingTopicChat: showingTopicChat
+        ) {
+            items.append(UIAction.entry("Agent prompt history", systemImage: "clock.arrow.circlepath",
+                                        identifier: "terminal-agent-prompts") { showingPromptHistory = true })
+        }
+        if canCreateMenuTerminal {
+            items.append(UIAction.entry("New terminal", systemImage: "terminal", identifier: "terminal-new-shell",
+                                        attributes: creatingMenuTerminal ? .disabled : []) {
+                guard !creatingMenuTerminal, let sessionTerminals else { return }
+                creatingMenuTerminal = true
+                Task {
+                    defer { creatingMenuTerminal = false }
+                    do {
+                        let terminal = try await sessionTerminals.createTerminal(
+                            client: client, cwd: agent?.cwd, focus: true
+                        )
+                        onOpenTerminal?(terminal)
+                    } catch {
+                        setActionNote("couldn't open a terminal: \(error)")
+                    }
+                }
+            })
+        }
+        if agent != nil, !ordinaryHerdr {
+            items.append(UIAction.entry("Share with someone", systemImage: "person.badge.plus",
+                                        identifier: "terminal-share") { guestShare.isSharing = true })
+        }
+        if agent != nil, avatars?.canEdit == true {
+            items.append(UIAction.entry("Avatar…", systemImage: "person.crop.circle",
+                                        identifier: "agent-avatar-edit") { editingAvatar = true })
+        }
+        if !ordinaryHerdr {
+            let muted = mute.isMuted(paneID)
+            items.append(UIAction.entry(muted ? "Unmute notifications" : "Mute notifications",
+                                        systemImage: muted ? "bell" : "bell.slash") { mute.toggle(paneID) })
+        }
+        items.append(UIAction.entry("Close agent", systemImage: "xmark.circle", attributes: .destructive) {
+            Task {
+                try? await client.closePane(paneID: paneID)
+                onClose()   // the pane is gone → back to the agents list
+            }
+        })
+        return items
     }
 
     /// Tells prompt history whether the owner sees this pane's chat (`chatSeen`).

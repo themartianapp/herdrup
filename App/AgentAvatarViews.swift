@@ -334,15 +334,6 @@ enum AgentMascotArt {
 
 // MARK: - Editing
 
-/// Opens the avatar sheet; owner only, on a server that supports avatars.
-struct AgentAvatarMenuButton: View {
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) { Label("Avatar…", systemImage: "person.crop.circle") }
-            .accessibilityIdentifier("agent-avatar-edit")
-    }
-}
-
 /// The avatar sheet: the default (the agent's initial tile), the twelve mascots, and a photo
 /// from the library cropped to a circle. Every choice applies at once and is shared with the
 /// owner's other devices and the agent's guests.

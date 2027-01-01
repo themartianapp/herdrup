@@ -75,6 +75,7 @@ final class ChatSimpleViewStepChecksTests: XCTestCase {
         menu.tap()
         let toggle = app.buttons["chat-toggle-details"].firstMatch
         XCTAssertTrue(toggle.exists(within: 5), "chat menu should offer Show details")
+        XCTAssertTrue(app.scrollMenu(to: "chat-toggle-details"), "scrolling the menu must reach Show details")
         toggle.tap()
 
         let detailSteps = app.buttons["chat-steps"].firstMatch
@@ -107,6 +108,16 @@ final class ChatSimpleViewStepChecksTests: XCTestCase {
         relaunchedMenu.tap()
         let hideDetails = relaunched.buttons["chat-toggle-details"].firstMatch
         XCTAssertTrue(hideDetails.exists(within: 5))
+        XCTAssertTrue(relaunched.scrollMenu(to: "chat-toggle-details"), "scrolling the menu must reach Hide details")
+        // The chat behind the menu keeps updating. That must not put the menu back at its top,
+        // or nobody has the time to read and choose a lower entry.
+        hideDetails.waitForSettledFrame()
+        let reached = hideDetails.frame
+        let moved = poll(4, every: 0.3) {
+            !hideDetails.isHittableOnScreen || abs(hideDetails.frame.minY - reached.minY) > 2
+        }
+        XCTAssertFalse(moved, "the scrolled menu must stay where it is while it is open")
+        attach(relaunched, "step1-1549-menu-scrolled-largest-\(device)")
         hideDetails.tap()
         XCTAssertTrue(
             relaunched.buttons["chat-work-simple"].firstMatch.exists(within: 6),
