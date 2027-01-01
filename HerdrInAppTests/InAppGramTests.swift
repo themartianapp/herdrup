@@ -7,6 +7,86 @@ import XCTest
 @MainActor
 final class InAppGramTests: InAppTestCase {
 
+    private func resultObject(_ json: String) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    }
+
+    func testMockGramUnreadPagesAfterRepeatedMark() async throws {
+        try await launch(mock: "list")
+        let fixture = try XCTUnwrap(try resultObject(MockWireFixtures.gramList)["result"] as? [String: Any])
+        let data = try JSONSerialization.data(withJSONObject: ["gram.list": fixture])
+        let served = try XCTUnwrap(DesktopReferenceMock.Served(String(decoding: data, as: UTF8.self)))
+        let desktop = DesktopReferenceMockTransport(served: served)
+        let app = MockTransport()
+        let paths: [(String) async throws -> String] = [app.roundTrip, desktop.roundTrip]
+        let cases = [
+            (#"{"unread_only":true,"limit":1}"#, ["g3"], true),
+            (#"{ "limit" : 1, "unread_only" : true }"#, ["g3"], true),
+            (#"{"unread_only":true,"limit":2}"#, ["g3", "g4"], false),
+            (#"{"unread_only":true}"#, ["g3", "g4"], false),
+        ]
+        for answer in paths {
+            for _ in 0..<2 {
+                _ = try await answer(#"{"method":"gram.mark_read","params":{"id":"g2"}}"#)
+            }
+            for (params, ids, hasMore) in cases {
+                let json = try await answer(#"{"method":"gram.list","params":\#(params)}"#)
+                let result = try XCTUnwrap(try resultObject(json)["result"] as? [String: Any])
+                let rows = try XCTUnwrap(result["messages"] as? [[String: Any]])
+                XCTAssertEqual(rows.compactMap { $0["id"] as? String }, ids, params)
+                XCTAssertEqual(result["unread_count"] as? Int, 2, params)
+                XCTAssertEqual(result["has_more"] as? Bool, hasMore, params)
+            }
+            let json = try await answer(#"{"method":"gram.list","params":{"limit":0}}"#)
+            let error = try XCTUnwrap(try resultObject(json)["error"] as? [String: Any])
+            XCTAssertEqual(error["code"] as? String, "invalid_params")
+        }
+    }
+
+    func testMockGramHeadAndForkProbeClassification() {
+        let cases: [([String: Any], Bool, Bool)] = [
+            ([:], true, false),
+            (["limit": 1], true, true),
+            (["limit": 1, "unread_only": false], true, true),
+            (["limit": 1, "unread_only": false, "only_queue": false], true, true),
+            (["limit": 1, "only_queue": true], true, false),
+            (["limit": 1, "if_unchanged_digest": "abc"], true, false),
+            (["limit": 1, "caller_pane_id": "pane"], true, false),
+            (["limit": 1, "unread_only": true], false, false),
+            (["limit": 1, "before_id": "g9"], false, false),
+        ]
+        for (params, head, fork) in cases {
+            let query = MockGramListQuery(params)
+            XCTAssertEqual(query.isHeadPoll, head)
+            XCTAssertEqual(query.isForkProbe, fork)
+        }
+    }
+
+    func testMockGramLimitCapAndUnboundedDefault() async throws {
+        let messages: [[String: Any]] = (0..<501).map {
+            ["id": String($0), "direction": "agent_to_owner", "read_by_owner": false]
+        }
+        let fixture = ["messages": messages]
+        let servedData = try JSONSerialization.data(withJSONObject: ["gram.list": fixture])
+        let served = try XCTUnwrap(DesktopReferenceMock.Served(String(decoding: servedData, as: UTF8.self)))
+        let desktop = DesktopReferenceMockTransport(served: served)
+        let appData = try JSONSerialization.data(withJSONObject: ["result": fixture])
+        let list = String(decoding: appData, as: UTF8.self)
+        for (limit, count) in [(nil as Int?, 501), (999, 500)] {
+            var params: [String: Any] = ["unread_only": true]
+            if let limit { params["limit"] = limit }
+            let request = try JSONSerialization.data(withJSONObject: ["method": "gram.list", "params": params])
+            let desktopPage = try await desktop.roundTrip(String(decoding: request, as: UTF8.self))
+            let appPage = MockTransport.applyingOwnerReads([], to: list, query: MockGramListQuery(params))
+            for json in [desktopPage, appPage] {
+                let result = try XCTUnwrap(try resultObject(json)["result"] as? [String: Any])
+                XCTAssertEqual((result["messages"] as? [[String: Any]])?.count, count)
+                XCTAssertEqual(result["unread_count"] as? Int, 501)
+                XCTAssertEqual(result["has_more"] as? Bool, count < 501)
+            }
+        }
+    }
+
     private func launchGram(environment: [String: String] = [:]) async throws {
         try await launch(mock: "list", environment: environment)
         let tab = try require(await waitForLabel("Gram", traits: .button, timeout: 10))

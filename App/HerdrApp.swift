@@ -13658,6 +13658,54 @@ struct SessionsMockTransport: SessionListingTransport {
     }
 }
 
+struct MockGramListQuery {
+    let beforeID: String?
+    let unreadOnly: Bool
+    let onlyQueue: Bool
+    let digest: String?
+    let agentView: Bool
+    let limit: Int?
+    let isForkProbe: Bool
+
+    init(_ params: [String: Any]) {
+        beforeID = params["before_id"] as? String
+        unreadOnly = params["unread_only"] as? Bool == true
+        onlyQueue = params["only_queue"] as? Bool == true
+        digest = params["if_unchanged_digest"] as? String
+        agentView = params["caller_pane_id"] is String
+        let requestedLimit = params["limit"] as? Int
+        limit = requestedLimit.map { min($0, 500) }
+        isForkProbe = requestedLimit == 1 && beforeID == nil && !unreadOnly && !onlyQueue
+            && digest == nil && !agentView
+    }
+
+    var isHeadPoll: Bool { beforeID == nil && !unreadOnly }
+    var validLimit: Bool { (limit ?? 1) > 0 }
+
+    static func unread(_ row: [String: Any]) -> Bool {
+        row["direction"] as? String == "agent_to_owner" && row["read_by_owner"] as? Bool == false
+    }
+
+    static func applyMarks(_ ids: Set<String>, to rows: inout [[String: Any]]) -> Int {
+        var newlyRead = 0
+        for index in rows.indices {
+            guard let id = rows[index]["id"] as? String, ids.contains(id), unread(rows[index]) else { continue }
+            rows[index]["read_by_owner"] = true
+            newlyRead += 1
+        }
+        return newlyRead
+    }
+
+    func eligible(_ rows: [[String: Any]]) -> [[String: Any]] {
+        unreadOnly ? rows.filter(Self.unread) : rows
+    }
+
+    func page(_ rows: [[String: Any]]) -> (messages: [[String: Any]], hasMore: Bool) {
+        let size = limit ?? rows.count
+        return (Array(rows.prefix(size)), rows.count > size)
+    }
+}
+
 /// Canned-response transport for the screenshot mock. Its wire answers are
 /// `MockWireFixtures` (Tests/HerdrKitTests/MockWireFixtures.swift, compiled into this
 /// target too), which MockWireFixtureTests decodes through the real HerdrClient path
@@ -13752,19 +13800,24 @@ struct MockTransport: HerdrTransport {
             return #"{"id":"mock","result":{}}"#
         }
         if requestLine.contains("gram.list") {
-            if Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine),
+            let request = (try? JSONSerialization.jsonObject(with: Data(requestLine.utf8))) as? [String: Any]
+            let query = MockGramListQuery(request?["params"] as? [String: Any] ?? [:])
+            guard query.validLimit else {
+                return #"{"id":"mock","error":{"code":"invalid_params","message":"limit must be positive"}}"#
+            }
+            if query.isHeadPoll, !query.isForkProbe,
                Self.gramListFailures.shouldRefuse() {
                 return Self.gramListRefused
             }
             // Read state as of when the request arrived, as the daemon computes it.
             let reads = Self.gramOwnerReads.ids
             let list: String
-            if Self.gramPaged { list = Self.gramPagedList(requestLine) }
+            if Self.gramPaged { list = Self.gramPagedList(query) }
             else if Self.gramImageCount > 0 { list = Self.gramListWithImages }
             else if Self.gramExpiresSaved { list = await Self.gramListExpiringSaved() }
             else if Self.gramHtml { list = Self.gramListWithHtml }
             else if Self.gramQuote { list = Self.gramListWithQuote }
-            else if Self.gramWarmArrival.isEnabled, Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine) {
+            else if Self.gramWarmArrival.isEnabled, query.isHeadPoll, !query.isForkProbe {
                 let stage = Self.gramWarmArrival.nextStage()
                 if stage == .delayedArrival {
                     try? await Task.sleep(nanoseconds: 400_000_000)
@@ -13773,7 +13826,7 @@ struct MockTransport: HerdrTransport {
                     ? Self.markingAllRead(MockWireFixtures.gramList)
                     : Self.gramListWithWarmArrivalUnread
             }
-            else if Self.gramBottomArrival.isEnabled, Self.isGramHeadPoll(requestLine), !Self.isForkProbe(requestLine) {
+            else if Self.gramBottomArrival.isEnabled, query.isHeadPoll, !query.isForkProbe {
                 let arrived = Self.gramBottomArrival.nextPollHasArrivals()
                 list = arrived
                     ? Self.gramListWithBottomArrivalCaptionFiles
@@ -13781,8 +13834,8 @@ struct MockTransport: HerdrTransport {
             }
             else { list = Self.gramNewer ? Self.gramListWithNewer : MockWireFixtures.gramList }
             let answer = Self.applyingOwnerReads(reads, to: Self.gramAllRead ? Self.markingAllRead(list) : list,
-                                                 request: requestLine)
-            if Self.gramHoldsPollAcrossRead, Self.isGramHeadPoll(requestLine) {
+                                                 query: query)
+            if Self.gramHoldsPollAcrossRead, query.isHeadPoll {
                 await Self.gramOwnerReads.holdPastNextRead()
             }
             return answer
@@ -14025,12 +14078,12 @@ struct MockTransport: HerdrTransport {
         UITestConfig.environment["HERDR_MOCK_GRAM_PAGED"] == "1"
     }
 
-    static func gramPagedList(_ requestLine: String) -> String {
-        if requestLine.contains(#""before_id":"g9""#) {
+    static func gramPagedList(_ query: MockGramListQuery) -> String {
+        if query.beforeID == "g9" {
             GramPagingMock.shared.served(1)
             return MockWireFixtures.gramListAnswer(rows: [MockWireFixtures.gramOlderRows], hasMore: true)
         }
-        if requestLine.contains(#""before_id":"go24""#) {
+        if query.beforeID == "go24" {
             GramPagingMock.shared.served(2)
             return MockWireFixtures.gramListAnswer(rows: [MockWireFixtures.gramOldestRows], hasMore: false)
         }
@@ -14185,32 +14238,19 @@ struct MockTransport: HerdrTransport {
         #"{"id":"mock","error":{"code":"internal","message":"The gram store is unreachable."}}"#
 
     /// Count unread rows after applying marks but before limiting the sidebar's one-row probe.
-    private static func applyingOwnerReads(_ reads: Set<String>, to list: String, request: String) -> String {
-        let unreadOnly = request.contains("\"unread_only\":true")
-        guard unreadOnly || !reads.isEmpty,
+    static func applyingOwnerReads(_ reads: Set<String>, to list: String, query: MockGramListQuery) -> String {
+        guard query.unreadOnly || !reads.isEmpty,
               var object = (try? JSONSerialization.jsonObject(with: Data(list.utf8))) as? [String: Any],
               var result = object["result"] as? [String: Any],
               var messages = result["messages"] as? [[String: Any]]
         else { return list }
-        func unread(_ message: [String: Any]) -> Bool {
-            message["direction"] as? String == "agent_to_owner" && message["read_by_owner"] as? Bool == false
-        }
-        var newlyRead = 0
-        if !reads.isEmpty {
-            for index in messages.indices {
-                guard let id = messages[index]["id"] as? String, reads.contains(id), unread(messages[index]) else { continue }
-                messages[index]["read_by_owner"] = true
-                newlyRead += 1
-            }
-        }
-        if unreadOnly {
-            let query = (try? JSONSerialization.jsonObject(with: Data(request.utf8))) as? [String: Any]
-            let params = query?["params"] as? [String: Any]
-            let rows = messages.filter(unread)
-            let limit = max(0, params?["limit"] as? Int ?? rows.count)
-            result["unread_count"] = rows.count
-            result["has_more"] = rows.count > limit
-            result["messages"] = Array(rows.prefix(limit))
+        let newlyRead = MockGramListQuery.applyMarks(reads, to: &messages)
+        if query.unreadOnly {
+            let unread = query.eligible(messages)
+            let page = query.page(unread)
+            result["unread_count"] = unread.count
+            result["has_more"] = page.hasMore
+            result["messages"] = page.messages
         } else {
             result["messages"] = messages
             if let count = result["unread_count"] as? Int { result["unread_count"] = max(0, count - newlyRead) }
@@ -14227,17 +14267,6 @@ struct MockTransport: HerdrTransport {
     /// round trip can.
     static var gramHoldsPollAcrossRead: Bool {
         UITestConfig.environment["HERDR_MOCK_GRAM_HOLD_POLL"] == "1"
-    }
-
-    /// The page's own refresh: not Read all's `unread_only` fetch, not an older page.
-    private static func isGramHeadPoll(_ requestLine: String) -> Bool {
-        !requestLine.contains("\"unread_only\":true") && !requestLine.contains("\"before_id\"")
-    }
-
-    /// `HerdrClient.probeFork()`'s `gram.list` on home open: `limit` 1 and nothing else. The page
-    /// always asks for at least a full page, so the probe can't be mistaken for its load.
-    private static func isForkProbe(_ requestLine: String) -> Bool {
-        requestLine.range(of: #""limit":1[,}]"#, options: .regularExpression) != nil
     }
 
     /// `HERDR_MOCK_GRAM_FILE_DELAY=g3=10`: seconds `gram.get_file` waits before answering
