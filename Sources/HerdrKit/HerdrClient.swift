@@ -3295,6 +3295,16 @@ public actor HerdrClient {
                            as: OkAck.self)
     }
 
+    /// Cancel a chat link and end the chat of whoever opened it since the list was read: herdr
+    /// deletes a used invite without touching the guest it became, and says it is done.
+    public func guestCancelInvite(_ id: String, machine: String? = nil) async throws {
+        let invite = try await guestList(machine: machine).invites.first { $0.inviteID == id }
+        if let guest = invite?.usedBy {
+            try await guestRevoke(.guest(guest), machine: machine)
+        }
+        try await guestRevoke(.invite(id), machine: machine)
+    }
+
     /// Remove one device, by fingerprint, from an account-bound share (`guest.remove_device`):
     /// its live sessions close and herdr refuses it for good, while the person's other devices
     /// keep the share. A plain share answers `guest_not_account_bound` (revoke it instead).

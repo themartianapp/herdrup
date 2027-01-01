@@ -40,7 +40,7 @@ final class ShareLinkMaker: ObservableObject {
                     return
                 }
                 _ = await shares.discard(link) { id in
-                    try await client.guestRevoke(.invite(id), machine: machine)
+                    try await client.guestCancelInvite(id, machine: machine)
                 }
             } catch {
                 let refused = error as? ShareLinkFailure

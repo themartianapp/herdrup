@@ -175,10 +175,12 @@ final class GuestAccessModel: ObservableObject {
             case .app(let link):
                 try await shares.stop(id: link.id, machines: link.machines)
             case .invite(let item):
-                try await Self.revoke(.invite(item.invite.inviteID), on: item.machine, client: client)
+                try await Self.ending {
+                    try await client.guestCancelInvite(item.invite.inviteID, machine: item.machine.alias)
+                }
             case .chat(let item):
                 for target in item.person.revokeTargets {
-                    try await Self.revoke(target, on: item.machine, client: client)
+                    try await Self.ending { try await client.guestRevoke(target, machine: item.machine.alias) }
                 }
             }
         }
@@ -187,10 +189,9 @@ final class GuestAccessModel: ObservableObject {
         return failures
     }
 
-    private nonisolated static func revoke(_ target: GuestRevokeTarget, on machine: GuestMachine,
-                                           client: HerdrClient) async throws {
+    private nonisolated static func ending(_ end: () async throws -> Void) async throws {
         do {
-            try await client.guestRevoke(target, machine: machine.alias)
+            try await end()
         } catch let api as APIError where api.code == "guest_not_found" {
             return
         }
