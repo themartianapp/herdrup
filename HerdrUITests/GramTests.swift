@@ -953,11 +953,10 @@ final class GramTests: XCTestCase {
 
         let readMore = app.buttons["gram-read-more"].firstMatch
         let showLess = app.buttons["gram-show-less"].firstMatch
-        XCTAssertTrue(readMore.exists(within: 5), "a long report should fold with Read more")
+        // The report exists below the viewport before the feed scrolls to the first unread
+        // message. Swiping down here can move it farther away or interrupt that opening scroll.
+        XCTAssertTrue(readMore.waitForHittable(timeout: 5), "Read more should be reachable on the first unread report")
         XCTAssertFalse(showLess.exists, "a folded report offers Read more, not Show less")
-        // The feed opens at the first unread message, which is this report.
-        for _ in 0..<3 where !readMore.isHittableOnScreen { app.swipeDown() }
-        XCTAssertTrue(readMore.isHittableOnScreen, "Read more should be reachable")
 
         // The report is exposed ONCE: the fold measures it with hidden copies, which must
         // not reach VoiceOver (they did once, and read the report three times).
