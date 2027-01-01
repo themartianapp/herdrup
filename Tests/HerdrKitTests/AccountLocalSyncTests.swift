@@ -1001,6 +1001,112 @@ final class AccountLocalSyncTests: XCTestCase {
         }
     }
 
+    func testAuthKindCorrectionKeepsANewerAccountRenameAfterRefusedRestore() async throws {
+        let id = localID.uuidString.lowercased()
+        let key = SyncKey(.hosts, id)
+        for loseCorrection in [false, true] {
+            useNewAccount()
+            let service = self.service!
+            let states = InMemorySyncStateStore()
+            let engine = try SyncEngine(session: makeStubSession(), store: states)
+            let store = FakeLocalStore(machines: [machine("sent")], keys: [localID])
+            accountHost(localID, authKind: "key")
+            service.write("hosts", id, body: nil)
+            _ = try await engine.sync()
+            let sent = try XCTUnwrap(AccountLocalSync.syncBody(machine("sent"), label: nil))
+            try await engine.stage(.upsert(key, .host(sent), baseRev: await engine.serverRev(key)))
+            accountHost(localID, host: "pi.local", nickname: "web", authKind: "password")
+            let sync = AccountLocalSync(engine: engine, store: store)
+            if loseCorrection {
+                AccountServiceStub.handler = { request in
+                    if request.method == "GET", request.path == "/v1/sync" { return .error(503, "unavailable") }
+                    return service.handle(request)
+                }
+                do {
+                    _ = try await sync.run()
+                    XCTFail("expected the pull after the conflict to fail")
+                } catch AccountError.refused(503, _, _, _, _) {}
+                await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+                accountHost(localID, host: "pi.local", nickname: "newer", authKind: "password")
+                AccountServiceStub.handler = { service.handle($0) }
+            } else {
+                // Rename just before the correction, not before the original restore.
+                AccountServiceStub.handler = { request in
+                    if request.method == "POST", request.path == "/v1/sync",
+                       let changes = request.json["changes"] as? [[String: Any]],
+                       let host = changes.first?["body"] as? [String: Any], host["nickname"] as? String == "web" {
+                        service.write("hosts", id, body: ["host": "pi.local", "username": "jerry",
+                                                          "nickname": "newer", "auth_kind": "password"])
+                    }
+                    return service.handle(request)
+                }
+            }
+            let retry = try SyncEngine(session: makeStubSession(), store: states)
+            let resumed = AccountLocalSync(engine: retry, store: store)
+            let result = try await resumed.run()
+            XCTAssertGreaterThan(result.conflicts, 0)
+            XCTAssertEqual(accountNickname, "newer")
+            XCTAssertEqual(store.machines, [machine("newer")])
+            _ = try await resumed.run()
+            XCTAssertEqual(accountNickname, "newer")
+            XCTAssertEqual(serverAuthKind(localID), "key")
+            XCTAssertTrue(store.hasSecret(localID, kind: .key))
+        }
+    }
+
+    func testEditAfterUnansweredMachineCreateSurvivesDeletionButNotRecreation() async throws {
+        let id = localID.uuidString.lowercased()
+        enum Action { case unchanged, edit, failedPull, recreate }
+        let cases: [(Action, String?, Int)] = [
+            (.unchanged, nil, 1), (.edit, "later", 0), (.failedPull, "later", 0), (.recreate, "web", 1),
+        ]
+        for (action, expected, conflicts) in cases {
+            useNewAccount()
+            let service = self.service!
+            let states = InMemorySyncStateStore()
+            let store = FakeLocalStore(machines: [machine("first")], keys: [localID])
+            func relaunched() throws -> AccountLocalSync {
+                try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+            }
+            let initial = try relaunched()
+            await syncWithFailedPush(initial, .networkConnectionLost, landing: true)
+            XCTAssertEqual(accountNickname, "first")
+            service.write("hosts", id, body: nil)
+            let deleted = try XCTUnwrap(service.rev("hosts", id))
+            if action != .unchanged { store.putMachine(machine("later")) }
+            if action == .failedPull {
+                AccountServiceStub.handler = { request in
+                    if request.method == "GET", request.path == "/v1/sync" { return .error(503, "unavailable") }
+                    return service.handle(request)
+                }
+                do {
+                    _ = try await initial.run()
+                    XCTFail("expected the pull after the deletion to fail")
+                } catch AccountError.refused(503, _, _, _, _) {}
+                AccountServiceStub.handler = { service.handle($0) }
+            }
+            if action == .recreate {
+                AccountServiceStub.handler = { request in
+                    if request.method == "POST", request.path == "/v1/sync",
+                       let changes = request.json["changes"] as? [[String: Any]],
+                       changes.first?["base_rev"] as? Int == deleted {
+                        service.write("hosts", id, body: ["host": "pi.local", "username": "jerry",
+                                                          "nickname": "web", "auth_kind": "key"])
+                    }
+                    return service.handle(request)
+                }
+            }
+            let summary = try await relaunched().run()
+            XCTAssertEqual(accountNickname, expected, "\(action)")
+            XCTAssertEqual(store.machines, expected.map { [machine($0)] } ?? [], "\(action)")
+            XCTAssertEqual(store.hasSecret(localID, kind: .key), action != .unchanged, "\(action)")
+            XCTAssertEqual(summary.conflicts, conflicts, "\(action)")
+            let settled = try await relaunched().run()
+            XCTAssertNil(settled.problems)
+            XCTAssertEqual(accountNickname, expected)
+        }
+    }
+
     func testConflictNoticeSurvivesFailedSecondPush() async throws {
         let service = self.service!
         let states = InMemorySyncStateStore()

@@ -673,9 +673,11 @@ The server orders writes per item; this is better than trusting device clocks:
   each other. That is the "or better" over whole-document last-writer-wins.
 - An optional `base_rev` lets the editing UI (host editor, prompt editor) detect a concurrent
   edit. A mismatch lands in `conflicts[]` with the server copy unless the requested value is
-  already there. On iOS, background prompt creates and edits also send `base_rev` and keep
-  the account's copy on conflict. Prompt deletes remain unconditional. A machine edited
-  during a pull that deletes it is recreated against the tombstone's revision.
+  already there. On iOS, background sync checks machine and prompt creates, prompt edits
+  and corrections to a machine's authentication method. Ordinary machine edits and deletes
+  are unconditional. Editing a queued create keeps its revision check. If a machine's first
+  upload went unanswered and another device deleted it, a later local edit restores it
+  against the deletion revision. A concurrent recreation wins.
 - A delete leaves a tombstone (`deleted = 1`, body null), kept 90 days, so offline devices learn
   of it.
 

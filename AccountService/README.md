@@ -202,8 +202,10 @@ travel in.
 - **Conflicts:** a change with `base_rev` is written only while the item is still at that
   revision (`0` = create only). An identical value counts as applied; otherwise a mismatch is
   listed in `conflicts[]` with the server's copy. Background sync on iOS sends `base_rev` for
-  prompt creates and edits, not prompt deletes. It also checks the deletion revision when
-  restoring a machine edited locally during the pull that removed it.
+  machine and prompt creates, prompt edits and corrections to a machine's authentication
+  method. Ordinary machine edits and deletes are unconditional. Editing a queued create
+  keeps its revision check. Restoring an edited machine after a deletion checks the deletion
+  revision so a concurrent recreation wins.
 - **Deletes** leave a tombstone (`deleted: true`, `body: null`). The hourly cron prunes
   tombstones after 90 days, and a push keeps the newest 2,000 per account. A pull that may have
   missed a pruned delete, or whose cursor is newer than the account, gets `410 reset_required`.

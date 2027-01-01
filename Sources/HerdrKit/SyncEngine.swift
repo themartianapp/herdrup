@@ -183,8 +183,9 @@ public struct SyncRejection: Equatable, Sendable {
 ///
 /// - **Order.** The service orders writes: each takes the account's next revision, and the last
 ///   write to reach it wins, per item. Settings are one item per key, so two devices changing
-///   different settings don't clobber each other. A queued edit wins here until it lands,
-///   except that prompt creates and edits use `baseRev`: on conflict the account's copy wins.
+///   different settings don't clobber each other. Machine and prompt creates, prompt edits
+///   and machine auth-kind corrections use `baseRev`. Ordinary machine edits and deletes
+///   are unconditional. A later edit to an unanswered create keeps its revision guard.
 /// - **Push.** `stage` queues a change, which `SyncChange` has already checked against the
 ///   service's schema and `SyncSecretScan`. `sync` pushes the queue (≤ 100 changes and 256 KB a
 ///   push), then pulls. A change with `baseRev` that the service refuses comes back in
@@ -566,6 +567,19 @@ public actor SyncEngine {
             guard let change = changes.first(where: { $0.key == conflict.key }) else { continue }
             if let server = conflict.server {
                 store(server, force: true)
+                // A first create may have landed without its answer, then been deleted
+                // elsewhere. Only a *later* local edit should survive that deletion.
+                // Let the merge restore it against the latest tombstone, or adopt a
+                // concurrent recreation. Persist the distinction if the pull fails.
+                if server.deleted, change.baseRev == 0, case .host? = change.body,
+                   state.itemSends?.contains(where: {
+                       $0.change.key == change.key && $0.change.baseRev == 0 && $0.change.body != change.body
+                   }) == true {
+                    if state.editedAfterRemoval == nil { state.editedAfterRemoval = [] }
+                    state.editedAfterRemoval?.insert(change.key)
+                    dropPending(change)
+                    continue
+                }
             } else {
                 state.items.removeAll { $0.key == conflict.key }
                 // A pruned tombstone has no revision. Retry this restore once as a

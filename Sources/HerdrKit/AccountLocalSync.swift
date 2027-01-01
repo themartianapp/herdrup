@@ -380,7 +380,11 @@ public struct AccountLocalSync {
             else { edits.refuse(key) }
         }
         for (key, body) in changes {
-            if try await stage(key, body, into: &summary) { staged = true }
+            // An auth-kind correction carries the other fields from the pull. Never
+            // write them back over a newer account copy, even on a later retry.
+            let base = key.collection == .hosts && body != nil
+                ? (afterState.items.first { $0.key == key }?.rev ?? 0) : nil
+            if try await stage(key, body, baseRev: base, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
 
