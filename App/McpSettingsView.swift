@@ -144,6 +144,8 @@ struct McpSettingsView: View {
                 connectionsSection
             }
         }
+        .padding(.horizontal, DesignTokens.Space.screenInset)
+        .padding(.top, DesignTokens.Space.stackMedium)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-mcp-view")
         .task {
