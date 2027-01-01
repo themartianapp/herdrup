@@ -148,7 +148,7 @@ final class ChatSignInTests: XCTestCase {
         shot(app, "signin-claude-wrong-code")
 
         tap(app, "signin-open")
-        XCTAssertTrue(poll(10, every: 0.3) { !app.buttons["signin-open"].isHittable }, "the page covers the card")
+        XCTAssertTrue(app.buttons["signin-open"].firstMatch.waitForNotHittable(timeout: 10), "the page covers the card")
         shot(app, "signin-claude-page")
         XCTAssertTrue(comeBack(to: port), "the page's last step reaches the app")
 
