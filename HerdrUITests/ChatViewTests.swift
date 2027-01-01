@@ -660,9 +660,12 @@ final class ChatViewTests: XCTestCase {
         let senders = app.descendants(matching: .any).matching(identifier: "chat-guest-sender")
         XCTAssertTrue(senders.matching(NSPredicate(format: "label BEGINSWITH 'Noor, via AI app, '"))
             .firstMatch.exists(within: 8), app.debugDescription)
-        // Right after the page opens, the tree lists each name twice though one is on screen.
-        XCTAssertTrue(poll(6, every: 0.3) { senders.count == 2 },
-                      "the reader's own message has no name over it: \(senders.count)\n\(app.debugDescription)")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "chat-user-bubble")
+            .matching(NSPredicate(format: "label CONTAINS 'Looks good on my phone'")).firstMatch.exists,
+                      "the reader's own message is on the right")
+        // The owner wrote several messages; how many are drawn depends on the screen.
+        XCTAssertEqual(senders.matching(NSPredicate(format: "NOT (label BEGINSWITH 'Jerry, ' OR label BEGINSWITH 'Noor, ')")).count, 0,
+                       "the reader's own message has no name over it\n\(app.debugDescription)")
         XCTAssertEqual(senders.matching(NSPredicate(format: "label CONTAINS 'via'")).count, 1,
                        "the owner has a name and a time only")
         attach(app, "guest-messages-as-a-guest")
@@ -1938,6 +1941,14 @@ final class ChatViewTests: XCTestCase {
         XCTAssertEqual(probe(app).label, "none", "precondition: the drag crossed the open part within the dwell")
         func behindBoard() -> Bool {
             replySpan().map { $0.minY >= board.frame.minY && $0.maxY <= status.frame.maxY } ?? false
+        }
+        // The chat can keep the quick drag's speed and carry the reply questions past the board. From
+        // below it comes back up behind the board without crossing the open part.
+        for _ in 0..<16 where !behindBoard() {
+            guard let span = replySpan(), span.maxY > status.frame.maxY else { break }
+            let up = (span.minY + span.maxY - board.frame.minY - status.frame.maxY) / 2
+            dragRows(down: -max(4, min(up, chat.frame.height * 0.4)))
+            waitForSettledReplySpan()
         }
         XCTAssertTrue(behindBoard(), "precondition: the reply lies behind the board (reply \(replyFrameProbe.label), board \(board.frame))")
         attach(app, "chat-reply-behind-board")
