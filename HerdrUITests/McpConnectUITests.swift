@@ -89,6 +89,7 @@ final class McpConnectUITests: XCTestCase {
         app.launchEnvironment["HERDR_SCREENSHOT_MOCK"] = "account"
         app.launchEnvironment["HERDR_MOCK_ACCOUNT_SIGNED_IN"] = "1"
         app.launchEnvironment["HERDR_MOCK_MCP_CONNECT"] = "10"
+        app.launchEnvironment["HERDR_MOCK_ACCOUNT_FEATURES"] = "native_sign_in,devices,statements,sync,delete,mcp_connections"
         app.launchArguments += ["-dev.herdr.savedHosts.v1", "<5b5d>", "-dev.herdr.sharedMachines.v1", "<5b5d>"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad, app.windows.firstMatch.exists(within: 10), !app.isFullScreen {
