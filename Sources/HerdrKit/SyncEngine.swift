@@ -24,11 +24,18 @@ public struct SyncState: Codable, Equatable, Sendable {
     /// answer. A failed pull or a relaunch must not turn them back into new edits.
     var refusedPrompts: [String: SyncPrompt]?
     var refusedMachines: [String: SyncHost]?
+    /// These refused copies still need merging after a failed pull, but were not user edits.
+    var refusedAuthCorrections: Set<String>?
     /// Items edited here while a pull deleted them. Until recreated or removed here, the
     /// tombstone is a base revision for a create, not a deletion still to apply locally.
     var editedAfterRemoval: Set<SyncKey>?
     /// Conflicts already applied locally, but not yet returned in a successful summary.
     var unreportedConflicts: Int?
+
+    /// Look behind the pending overlay: a queued create or restore has no live base.
+    func hasLiveItem(_ key: SyncKey) -> Bool {
+        items.contains { $0.key == key && !$0.deleted }
+    }
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -185,7 +192,7 @@ public struct SyncRejection: Equatable, Sendable {
 ///   write to reach it wins, per item. Settings are one item per key, so two devices changing
 ///   different settings don't clobber each other. Machine and prompt creates, prompt edits
 ///   and machine auth-kind corrections use `baseRev`. Ordinary machine edits and deletes
-///   are unconditional. A later edit to an unanswered create keeps its revision guard.
+///   are unconditional. Edits to queued creates and restores keep their revision guard.
 /// - **Push.** `stage` queues a change, which `SyncChange` has already checked against the
 ///   service's schema and `SyncSecretScan`. `sync` pushes the queue (≤ 100 changes and 256 KB a
 ///   push), then pulls. A change with `baseRev` that the service refuses comes back in
@@ -310,6 +317,8 @@ public actor SyncEngine {
         if let refusedMachines {
             let left = state.refusedMachines?.filter { refusedMachines[$0.key] != $0.value } ?? [:]
             state.refusedMachines = left.isEmpty ? nil : left
+            state.refusedAuthCorrections = state.refusedAuthCorrections?.filter { left[$0] != nil }
+            if state.refusedAuthCorrections?.isEmpty == true { state.refusedAuthCorrections = nil }
         }
         if let refused {
             let left = state.refusedPrompts?.filter { refused[$0.key] != $0.value } ?? [:]
@@ -565,15 +574,16 @@ public actor SyncEngine {
         }
         for conflict in result.conflicts {
             guard let change = changes.first(where: { $0.key == conflict.key }) else { continue }
+            let hadLiveBase = state.hasLiveItem(change.key)
             if let server = conflict.server {
                 store(server, force: true)
-                // A first create may have landed without its answer, then been deleted
-                // elsewhere. Only a *later* local edit should survive that deletion.
-                // Let the merge restore it against the latest tombstone, or adopt a
-                // concurrent recreation. Persist the distinction if the pull fails.
-                if server.deleted, change.baseRev == 0, case .host? = change.body,
+                // A create or restore may have landed unanswered, then been deleted
+                // elsewhere. Preserve a later edit to that same queued upload across
+                // a failed pull, without overriding a concurrent recreation.
+                if server.deleted, !hadLiveBase, let base = change.baseRev, let body = change.body,
+                   change.key.collection == .hosts || change.key.collection == .prompts,
                    state.itemSends?.contains(where: {
-                       $0.change.key == change.key && $0.change.baseRev == 0 && $0.change.body != change.body
+                       $0.change.key == change.key && $0.change.baseRev == base && $0.change.body != body
                    }) == true {
                     if state.editedAfterRemoval == nil { state.editedAfterRemoval = [] }
                     state.editedAfterRemoval?.insert(change.key)
@@ -603,6 +613,14 @@ public actor SyncEngine {
             if case .host(let host)? = change.body {
                 if state.refusedMachines == nil { state.refusedMachines = [:] }
                 state.refusedMachines?[change.key.id] = host
+                // The only guarded machine update to a live copy in background sync
+                // is an automatic auth-kind correction. A create/restore is user work.
+                if hadLiveBase && change.baseRev != nil {
+                    if state.refusedAuthCorrections == nil { state.refusedAuthCorrections = [] }
+                    state.refusedAuthCorrections?.insert(change.key.id)
+                } else {
+                    state.refusedAuthCorrections?.remove(change.key.id)
+                }
             } else if case .prompt(let prompt)? = change.body {
                 if state.refusedPrompts == nil { state.refusedPrompts = [:] }
                 state.refusedPrompts?[change.key.id] = prompt

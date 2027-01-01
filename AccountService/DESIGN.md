@@ -675,9 +675,11 @@ The server orders writes per item; this is better than trusting device clocks:
   edit. A mismatch lands in `conflicts[]` with the server copy unless the requested value is
   already there. On iOS, background sync checks machine and prompt creates, prompt edits
   and corrections to a machine's authentication method. Ordinary machine edits and deletes
-  are unconditional. Editing a queued create keeps its revision check. If a machine's first
-  upload went unanswered and another device deleted it, a later local edit restores it
-  against the deletion revision. A concurrent recreation wins.
+  are unconditional, even when replacing a queued correction. Editing a queued machine or
+  prompt create or restore keeps its revision check. If the upload went unanswered and
+  another device deleted the item, a later local edit restores it against the deletion
+  revision. A concurrent recreation wins. A refused automatic correction is not reported
+  as a user conflict.
 - A delete leaves a tombstone (`deleted = 1`, body null), kept 90 days, so offline devices learn
   of it.
 

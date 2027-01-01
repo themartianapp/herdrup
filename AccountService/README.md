@@ -203,9 +203,10 @@ travel in.
   revision (`0` = create only). An identical value counts as applied; otherwise a mismatch is
   listed in `conflicts[]` with the server's copy. Background sync on iOS sends `base_rev` for
   machine and prompt creates, prompt edits and corrections to a machine's authentication
-  method. Ordinary machine edits and deletes are unconditional. Editing a queued create
-  keeps its revision check. Restoring an edited machine after a deletion checks the deletion
-  revision so a concurrent recreation wins.
+  method. Ordinary machine edits and deletes are unconditional, even when replacing a
+  queued correction. Editing a queued machine or prompt create or restore keeps its
+  revision check. After a lost reply and a deletion, a later edit restores the item
+  against the deletion revision so a concurrent recreation wins.
 - **Deletes** leave a tombstone (`deleted: true`, `body: null`). The hourly cron prunes
   tombstones after 90 days, and a push keeps the newest 2,000 per account. A pull that may have
   missed a pruned delete, or whose cursor is newer than the account, gets `410 reset_required`.

@@ -1054,6 +1054,103 @@ final class AccountLocalSyncTests: XCTestCase {
         }
     }
 
+    func testMachineEditReplacesAnUnansweredAuthCorrectionWithoutLosingItsKey() async throws {
+        for landed in [false, true] {
+            for deleted in [false, true] {
+                useNewAccount()
+                let states = InMemorySyncStateStore()
+                let store = FakeLocalStore(machines: [machine("original")], keys: [localID])
+                func relaunched() throws -> AccountLocalSync {
+                    try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+                }
+                let sync = try relaunched()
+                _ = try await sync.run()
+                accountHost(localID, host: "pi.local", nickname: "original", authKind: "password")
+                await syncWithFailedPush(sync, .networkConnectionLost, landing: landed)
+                XCTAssertEqual(serverAuthKind(localID), landed ? "key" : "password")
+                store.putMachine(machine("mine"))
+                if deleted {
+                    service.write("hosts", localID.uuidString.lowercased(), body: nil)
+                } else {
+                    accountHost(localID, host: "pi.local", nickname: "web", authKind: "key")
+                }
+                let result = try await relaunched().run()
+                XCTAssertNil(result.problems)
+                XCTAssertEqual(accountNickname, "mine")
+                XCTAssertEqual(store.machines, [machine("mine")])
+                XCTAssertTrue(store.hasSecret(localID, kind: .key))
+            }
+        }
+    }
+
+    func testRefusedAutomaticCorrectionDoesNotReportAUserConflict() async throws {
+        for failPull in [false, true] {
+            useNewAccount()
+            let service = self.service!
+            let states = InMemorySyncStateStore()
+            let store = FakeLocalStore(machines: [machine("original")], keys: [localID])
+            let sync = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+            _ = try await sync.run()
+            accountHost(localID, host: "pi.local", nickname: "original", authKind: "password")
+            await syncWithFailedPush(sync, .networkConnectionLost, landing: false)
+            accountHost(localID, host: "pi.local", nickname: "web", authKind: "password")
+            if failPull {
+                AccountServiceStub.handler = { request in
+                    if request.method == "GET", request.path == "/v1/sync" { return .error(503, "unavailable") }
+                    return service.handle(request)
+                }
+                do {
+                    _ = try await sync.run()
+                    XCTFail("expected the pull after the refused correction to fail")
+                } catch AccountError.refused(503, _, _, _, _) {}
+                AccountServiceStub.handler = { service.handle($0) }
+            }
+            let resumed = try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+            let result = try await resumed.run()
+            XCTAssertNil(result.problems)
+            XCTAssertEqual(store.machines, [machine("web")])
+            XCTAssertEqual(accountNickname, "web")
+            XCTAssertEqual(serverAuthKind(localID), "key")
+        }
+    }
+
+    func testLaterMachineAndPromptEditsSurviveDeletionOfAnUnansweredRestore() async throws {
+        let id = localID.uuidString.lowercased()
+        for restoring in [false, true] {
+            for edited in [false, true] {
+                useNewAccount()
+                if restoring {
+                    accountHost(localID, authKind: "key")
+                    service.write("prompts", id, body: ["text": "old"])
+                    service.write("hosts", id, body: nil)
+                    service.write("prompts", id, body: nil)
+                }
+                let states = InMemorySyncStateStore()
+                let store = FakeLocalStore(machines: [machine("sent")], keys: [localID])
+                store.setPrompts([prompt("sent")])
+                func relaunched() throws -> AccountLocalSync {
+                    try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+                }
+                await syncWithFailedPush(try relaunched(), .networkConnectionLost, landing: true)
+                XCTAssertEqual(accountNickname, "sent")
+                XCTAssertEqual(accountPrompt?["text"] as? String, "sent")
+                service.write("hosts", id, body: nil)
+                service.write("prompts", id, body: nil)
+                if edited {
+                    store.putMachine(machine("later"))
+                    store.setPrompts([prompt("later")])
+                }
+                let result = try await relaunched().run()
+                XCTAssertEqual(result.conflicts, edited ? 0 : 2)
+                XCTAssertEqual(store.machines, edited ? [machine("later")] : [])
+                XCTAssertEqual(store.hasSecret(localID, kind: .key), edited)
+                XCTAssertEqual(store.prompts, edited ? [prompt("later")] : [])
+                XCTAssertEqual(accountNickname, edited ? "later" : nil)
+                XCTAssertEqual(accountPrompt?["text"] as? String, edited ? "later" : nil)
+            }
+        }
+    }
+
     func testEditAfterUnansweredMachineCreateSurvivesDeletionButNotRecreation() async throws {
         let id = localID.uuidString.lowercased()
         enum Action { case unchanged, edit, failedPull, recreate }
