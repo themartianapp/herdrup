@@ -108,9 +108,8 @@ public struct AccountSyncSummary: Equatable, Sendable {
     }
 
     mutating func absorb(_ report: SyncReport) {
-        // A share's only conditional push is the folder metadata backfill (`AccountSharePlan.enrich`):
-        // nobody edited anything, so losing it to another device's change is no news.
-        conflicts += report.conflicts.count { $0.local.key.collection != .shares }
+        // Share metadata backfills and automatic auth-kind corrections are not user edits.
+        conflicts += report.conflicts.count { $0.local.key.collection != .shares && !$0.isAuthCorrection }
         overQuota = overQuota || report.overQuota
         for rejection in report.rejected {
             rejected.append(Self.describe(rejection.change.key, body: rejection.change.body,
@@ -218,15 +217,14 @@ public struct AccountLocalSync {
         var local = snapshot()
         var edits = Edits()
         try await stageMachineEdits(local.machines, held: store.heldMachineIDs.union(await engine.landedMachines()),
-                                    refused: before.refusedMachines, edits: &edits, into: &summary)
+                                    prior: before, edits: &edits, into: &summary)
         let heldPrompts = store.heldPromptIDs.union(await engine.landedPrompts().keys)
         try await stagePromptEdits(local.prompts, held: heldPrompts, refused: before.refusedPrompts,
                                    edits: &edits, into: &summary)
         edits.refusedSettings = try await stageSettingEdits(
             local.settings, baseline: local.baseline, retained: local.retained, into: &summary
         )
-        let first = try await syncEngine()
-        summary.absorb(first.report)
+        let first = try await syncEngine(into: &summary)
         func known(_ collection: SyncCollection) -> Set<String> {
             Set(before.items.lazy.filter {
                 $0.key.collection == collection && !($0.deleted && before.editedAfterRemoval?.contains($0.key) == true)
@@ -239,8 +237,7 @@ public struct AccountLocalSync {
         if staged {
             // A second pull advances the same cursor. Leaving its changes only in the mirror
             // would make the next run push the old local copies as fresh edits.
-            let second = try await syncEngine()
-            summary.absorb(second.report)
+            let second = try await syncEngine(into: &summary)
             if !second.report.changed.isEmpty || !second.report.removed.isEmpty || !second.report.conflicts.isEmpty {
                 _ = try await merge(second, knownHosts: store.heldMachineIDs, knownPrompts: store.heldPromptIDs,
                                     local: &local, edits: &edits, into: &summary)
@@ -380,7 +377,11 @@ public struct AccountLocalSync {
             else { edits.refuse(key) }
         }
         for (key, body) in changes {
-            if try await stage(key, body, into: &summary) { staged = true }
+            // An auth-kind correction carries the other fields from the pull. Never
+            // write them back over a newer account copy, even on a later retry.
+            let correction = key.collection == .hosts && body != nil
+            let base = correction ? (afterState.items.first { $0.key == key }?.rev ?? 0) : nil
+            if try await stage(key, body, baseRev: base, authCorrection: correction, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
 
@@ -399,7 +400,7 @@ public struct AccountLocalSync {
     /// One `engine.sync()`. What it learned about the agreed settings is in the store's baseline
     /// afterwards, also when it failed: a push may have been written before the pull failed, or
     /// have had no answer.
-    private func syncEngine() async throws -> (report: SyncReport, agreed: [String: AgreedSetting]) {
+    private func syncEngine(into summary: inout AccountSyncSummary) async throws -> (report: SyncReport, agreed: [String: AgreedSetting]) {
         let report: SyncReport
         do {
             report = try await engine.sync()
@@ -407,6 +408,7 @@ public struct AccountLocalSync {
             try? await adoptAgreedSettings()
             throw error
         }
+        summary.absorb(report)
         return (report, try await adoptAgreedSettings())
     }
 
@@ -438,7 +440,7 @@ public struct AccountLocalSync {
     /// Stages the `machines` that differ from the account's copy, and a delete of each one in
     /// `held` that is not among them. Returns whether anything was staged.
     @discardableResult
-    private func stageMachineEdits(_ machines: [LocalMachine], held: Set<String>, refused: [String: SyncHost]? = nil,
+    private func stageMachineEdits(_ machines: [LocalMachine], held: Set<String>, prior: SyncState? = nil,
                                    edits: inout Edits, into summary: inout AccountSyncSummary) async throws -> Bool {
         var staged = false
         let mirror = Dictionary(await engine.items(in: .hosts).map { ($0.key.id, $0) }) { first, _ in first }
@@ -446,14 +448,14 @@ public struct AccountLocalSync {
         for machine in machines {
             let id = Self.id(machine.id)
             local.insert(id)
-            if let rejected = refused?[id], Self.sameFields(machine, rejected) {
-                summary.conflicts += 1
+            if let rejected = prior?.refusedMachines?[id], Self.sameFields(machine, rejected) {
+                if prior?.refusedAuthCorrections?.contains(id) != true { summary.conflicts += 1 }
                 continue
             }
             guard !edits.machines.contains(machine.id), case .host(let remote)? = mirror[id]?.body,
                   !Self.sameFields(machine, remote), let body = Self.syncBody(machine, label: remote.label) else { continue }
             let key = SyncKey(.hosts, id)
-            let base = await engine.currentState.pending.first { $0.key == key }?.baseRev
+            let base = await engine.pendingEditBase(key)
             if try await stage(key, .host(body), baseRev: base, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
@@ -570,8 +572,9 @@ public struct AccountLocalSync {
             }
             guard !edits.prompts.contains(prompt.id), let item = mirror[id], case .prompt(let remote)? = item.body,
                   !Self.sameFields(prompt, remote) else { continue }
+            let base = await engine.pendingEditBase(item.key) ?? item.rev
             if try await stage(item.key, .prompt(Self.syncBody(prompt, order: remote.order)),
-                               baseRev: item.rev, into: &summary) {
+                               baseRev: base, into: &summary) {
                 staged = true
             } else {
                 edits.refuse(item.key)
@@ -728,11 +731,11 @@ public struct AccountLocalSync {
     /// Stages one change (`body` nil: a delete). A change the account would refuse, or one that
     /// looks like it holds a secret, is left out and named in the summary; the rest goes on.
     @discardableResult
-    private func stage(_ key: SyncKey, _ body: SyncBody?, baseRev: Int? = nil,
+    private func stage(_ key: SyncKey, _ body: SyncBody?, baseRev: Int? = nil, authCorrection: Bool = false,
                        into summary: inout AccountSyncSummary) async throws -> Bool {
         do {
             let change = try body.map { try SyncChange.upsert(key, $0, baseRev: baseRev) } ?? (try SyncChange.delete(key))
-            try await engine.stage(change)
+            try await engine.stage(change, authCorrection: authCorrection)
             return true
         } catch let error as SyncError {
             summary.rejected.append(AccountSyncSummary.describe(key, body: body, error: error))

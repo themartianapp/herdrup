@@ -24,11 +24,21 @@ public struct SyncState: Codable, Equatable, Sendable {
     /// answer. A failed pull or a relaunch must not turn them back into new edits.
     var refusedPrompts: [String: SyncPrompt]?
     var refusedMachines: [String: SyncHost]?
+    /// Local metadata only. A quota refusal can leave a restore queued while a pull
+    /// changes the underlying item, so its current revision cannot tell us intent.
+    var pendingAuthCorrections: Set<SyncKey>?
+    /// These refused copies still need merging after a failed pull, but were not user edits.
+    var refusedAuthCorrections: Set<String>?
     /// Items edited here while a pull deleted them. Until recreated or removed here, the
     /// tombstone is a base revision for a create, not a deletion still to apply locally.
     var editedAfterRemoval: Set<SyncKey>?
     /// Conflicts already applied locally, but not yet returned in a successful summary.
     var unreportedConflicts: Int?
+
+    mutating func clearAuthCorrection(_ key: SyncKey) {
+        pendingAuthCorrections?.remove(key)
+        if pendingAuthCorrections?.isEmpty == true { pendingAuthCorrections = nil }
+    }
 
     public init(since: Int = 0, items: [SyncItem] = [], pending: [SyncChange] = []) {
         self.since = since
@@ -170,6 +180,7 @@ public struct SyncReport: Equatable, Sendable {
 
 public struct SyncConflict: Equatable, Sendable {
     public let local: SyncChange
+    let isAuthCorrection: Bool
     /// The service's copy (perhaps a tombstone), or nil when it holds none.
     public let server: SyncItem?
 }
@@ -183,8 +194,9 @@ public struct SyncRejection: Equatable, Sendable {
 ///
 /// - **Order.** The service orders writes: each takes the account's next revision, and the last
 ///   write to reach it wins, per item. Settings are one item per key, so two devices changing
-///   different settings don't clobber each other. A queued edit wins here until it lands,
-///   except that prompt creates and edits use `baseRev`: on conflict the account's copy wins.
+///   different settings don't clobber each other. Machine and prompt creates, prompt edits
+///   and machine auth-kind corrections use `baseRev`. Ordinary machine edits and deletes
+///   are unconditional. Edits to queued creates and restores keep their revision guard.
 /// - **Push.** `stage` queues a change, which `SyncChange` has already checked against the
 ///   service's schema and `SyncSecretScan`. `sync` pushes the queue (≤ 100 changes and 256 KB a
 ///   push), then pulls. A change with `baseRev` that the service refuses comes back in
@@ -264,10 +276,27 @@ public actor SyncEngine {
     /// Queues a local change; a later change to the same item replaces it. The change is
     /// checked here whatever made it (`SyncChange.validate`), so nothing secret-like is queued.
     public func stage(_ change: SyncChange) throws {
+        try stage(change, authCorrection: false)
+    }
+
+    func stage(_ change: SyncChange, authCorrection: Bool) throws {
         try change.validate()
         state.pending.removeAll { $0.key == change.key }
         state.pending.append(change)
+        if authCorrection {
+            if state.pendingAuthCorrections == nil { state.pendingAuthCorrections = [] }
+            state.pendingAuthCorrections?.insert(change.key)
+        } else {
+            state.clearAuthCorrection(change.key)
+        }
         try store.saveSyncState(state)
+    }
+
+    /// An edit to queued user work keeps its original guard, not a revision
+    /// pulled behind the pending overlay. A correction is not user work.
+    func pendingEditBase(_ key: SyncKey) -> Int? {
+        guard state.pendingAuthCorrections?.contains(key) != true else { return nil }
+        return state.pending.first { $0.key == key }?.baseRev
     }
 
     /// Removes any queued local change for `key` (for example, when the user reverted a setting
@@ -275,6 +304,7 @@ public actor SyncEngine {
     public func unstage(_ key: SyncKey) throws {
         guard state.pending.contains(where: { $0.key == key }) else { return }
         state.pending.removeAll { $0.key == key }
+        state.clearAuthCorrection(key)
         try store.saveSyncState(state)
     }
 
@@ -309,6 +339,8 @@ public actor SyncEngine {
         if let refusedMachines {
             let left = state.refusedMachines?.filter { refusedMachines[$0.key] != $0.value } ?? [:]
             state.refusedMachines = left.isEmpty ? nil : left
+            state.refusedAuthCorrections = state.refusedAuthCorrections?.filter { left[$0] != nil }
+            if state.refusedAuthCorrections?.isEmpty == true { state.refusedAuthCorrections = nil }
         }
         if let refused {
             let left = state.refusedPrompts?.filter { refused[$0.key] != $0.value } ?? [:]
@@ -425,6 +457,8 @@ public actor SyncEngine {
                 dropPending(change)
             }
         }
+        // Capture intent with the batch, before another stage can replace a queued change.
+        let corrections = state.pendingAuthCorrections
         if serviceClock == nil, eligible.contains(where: ItemSend.covers) {
             // Only the clock is needed for `not_after`. Journaling a newer mirror before
             // the app can merge it would turn unchanged local copies into edits on retry.
@@ -447,7 +481,7 @@ public actor SyncEngine {
                 let changes = remaining
                 do {
                     let result = try await send(changes, epoch: started)
-                    remaining = try apply(result, of: changes, into: &report)
+                    remaining = try apply(result, of: changes, corrections: corrections, into: &report)
                 } catch AccountError.refused(400, "invalid_item", let field, let index?, _) where changes.indices.contains(index) {
                     try ensureCurrent(started)
                     // One bad change refuses the whole push: drop it, push the rest again.
@@ -540,7 +574,8 @@ public actor SyncEngine {
         return batch
     }
 
-    private func apply(_ result: SyncPushResult, of changes: [SyncChange], into report: inout SyncReport) throws -> [SyncChange] {
+    private func apply(_ result: SyncPushResult, of changes: [SyncChange], corrections: Set<SyncKey>?,
+                       into report: inout SyncReport) throws -> [SyncChange] {
         var retry: [SyncChange] = []
         let updatedMs = Int(now().timeIntervalSince1970 * 1000)
         for applied in result.applied {
@@ -564,8 +599,23 @@ public actor SyncEngine {
         }
         for conflict in result.conflicts {
             guard let change = changes.first(where: { $0.key == conflict.key }) else { continue }
+            let isCorrection = corrections?.contains(change.key) == true
             if let server = conflict.server {
+                let hadLiveBase = state.items.contains { $0.key == change.key && !$0.deleted }
                 store(server, force: true)
+                // A create or restore may have landed unanswered, then been deleted
+                // elsewhere. Preserve a later edit to that same queued upload across
+                // a failed pull, without overriding a concurrent recreation.
+                if server.deleted, !isCorrection, !hadLiveBase, let base = change.baseRev, let body = change.body,
+                   change.key.collection == .hosts || change.key.collection == .prompts,
+                   state.itemSends?.contains(where: {
+                       $0.change.key == change.key && $0.change.baseRev == base && $0.change.body != body
+                   }) == true {
+                    if state.editedAfterRemoval == nil { state.editedAfterRemoval = [] }
+                    state.editedAfterRemoval?.insert(change.key)
+                    dropPending(change)
+                    continue
+                }
             } else {
                 state.items.removeAll { $0.key == conflict.key }
                 // A pruned tombstone has no revision. Retry this restore once as a
@@ -589,11 +639,17 @@ public actor SyncEngine {
             if case .host(let host)? = change.body {
                 if state.refusedMachines == nil { state.refusedMachines = [:] }
                 state.refusedMachines?[change.key.id] = host
+                if isCorrection {
+                    if state.refusedAuthCorrections == nil { state.refusedAuthCorrections = [] }
+                    state.refusedAuthCorrections?.insert(change.key.id)
+                } else {
+                    state.refusedAuthCorrections?.remove(change.key.id)
+                }
             } else if case .prompt(let prompt)? = change.body {
                 if state.refusedPrompts == nil { state.refusedPrompts = [:] }
                 state.refusedPrompts?[change.key.id] = prompt
             }
-            report.conflicts.append(SyncConflict(local: change, server: conflict.server))
+            report.conflicts.append(SyncConflict(local: change, isAuthCorrection: isCorrection, server: conflict.server))
         }
         if state.editedAfterRemoval?.isEmpty == true { state.editedAfterRemoval = nil }
         return retry
@@ -601,7 +657,9 @@ public actor SyncEngine {
 
     /// Unqueues `change`, unless it was replaced by a newer edit while its push ran.
     private func dropPending(_ change: SyncChange) {
-        state.pending.removeAll { $0 == change }
+        guard let index = state.pending.firstIndex(of: change) else { return }
+        state.pending.remove(at: index)
+        state.clearAuthCorrection(change.key)
     }
 
     // MARK: Pull
