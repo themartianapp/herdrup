@@ -570,6 +570,28 @@ final class McpConnectTests: XCTestCase {
         XCTAssertEqual(counter.deletes, 2)
     }
 
+    func testTheLinkToAHubStaysOpenUntilTheMachinesBehindItWereAsked() async throws {
+        let (_, gwClient, _) = makeGatewaySession()
+        let hub = fake("host-hub", agents: [remoteAgent("garden", "Garden Pi", "t7")])
+        let garden = fake("host-garden")
+        garden.seedActiveGrant("grant-1", agents: ["t7"])
+        hub.behind["garden"] = garden
+        let closed = expectation(description: "the link is closed once")
+        let machine = McpConnectMachine(id: "m1", label: "Work Mac") {
+            McpMachineLink(client: HerdrClient(transport: hub), close: {
+                hub.offline = true
+                closed.fulfill()
+            })
+        }
+        let state = await McpConnectCoordinator(gateway: gwClient, machineTimeout: 5).loadGrantEditState(
+            connectionMachines: [
+                McpConnectionMachine(hostID: "host-garden", machineLabel: "Garden Pi", grantID: "grant-1", agentCount: 1)
+            ], savedMachines: [machine])[0]
+        XCTAssertNil(state.error)
+        XCTAssertEqual(state.grantedTerminalIDs, ["t7"])
+        await fulfillment(of: [closed], timeout: 5)
+    }
+
     func testLoadAndUpdateGrantAgents() async throws {
         let tr = FakeMcpTransport(
             mcpGrants: true,

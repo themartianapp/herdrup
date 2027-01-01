@@ -722,6 +722,8 @@ final class GuestShareTests: XCTestCase {
         let confirm = openStopSheet("sam")
         let app = element("guest-stop-app-ChatGPT")
         XCTAssertTrue(app.label.contains("May be your own app"), app.label)
+        XCTAssertTrue(poll(Self.actionTimeout, every: 0.25) { app.label.contains("llm-opt") },
+                      "the sheet names the agents the app can use now: \(app.label)")
         XCTAssertEqual(app.value as? String, "unselected")
         app.tap()
         XCTAssertTrue(poll(Self.actionTimeout, every: 0.25) { app.value as? String == "selected" })

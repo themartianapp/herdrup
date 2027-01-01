@@ -2023,6 +2023,12 @@ public actor McpConnectCoordinator {
         let timeout = machineTimeout
         var failed: [String] = []
         var hubs: [(machine: McpConnectMachine, link: McpMachineLink)] = []
+        // The machines behind a hub are asked over its link, so links stay open until the end.
+        var opened: [McpMachineLink] = []
+        defer {
+            let links = opened
+            Task { for link in links { await link.close() } }
+        }
         for machine in candidates {
             let link: McpMachineLink
             do {
@@ -2033,7 +2039,7 @@ public actor McpConnectCoordinator {
                 failed.append("\(machine.label) (\(McpConnectModel.describeError(error)))")
                 continue
             }
-            defer { Task { await link.close() } }
+            opened.append(link)
             do {
                 let (_, caps) = try await Self.withTimeout(timeout, {
                     try await link.client.serverVersionAndCapabilities()

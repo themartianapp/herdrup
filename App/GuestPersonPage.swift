@@ -176,7 +176,7 @@ struct GuestPersonPage: View {
                 working = false
             }
         }) { person in
-            GuestStopSheet(client: client, model: model, opened: person)
+            GuestStopSheet(client: client, model: model, opened: person, withLiveAgents: withLiveAgents)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Palette.ground)
@@ -226,8 +226,6 @@ struct GuestPersonPage: View {
             if !person.unopened.isEmpty { linkSection(person) }
             if !person.chats.isEmpty { deviceSection(person) }
             Button("Stop sharing") {
-                var person = person
-                person.updateApps(withLiveAgents)
                 // Until the reload after the sheet lands, the page shows what may be gone.
                 working = true
                 stopping = person

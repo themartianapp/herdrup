@@ -402,6 +402,22 @@ final class ShareLinkTests: XCTestCase {
         XCTAssertEqual(signedOut, [])
     }
 
+    func testUnreadableRecordsAreAnErrorWhenSignedOut() async throws {
+        struct Unreadable: ShareRecordStore {
+            func loadShareRecords() throws -> [ShareRecord] { throw CocoaError(.fileReadCorruptFile) }
+            func saveShareRecords(_ records: [ShareRecord]) throws {}
+        }
+        let (_, gateway, _) = makeGatewaySession()
+        let links = ShareLinks(
+            coordinator: McpConnectCoordinator(gateway: gateway, machineTimeout: 2),
+            session: makeStubSession(store: InMemoryAccountTokenStore(refreshToken: nil)), store: Unreadable(),
+            machines: { [] })
+        do {
+            let listed = try await links.list()
+            XCTFail("listed \(listed.count) shares")
+        } catch {}
+    }
+
     func testCancellingARecordedLinkNobodyOpenedEndsBothParts() {
         let link = SharedLink(id: "l1", name: "Ada", open: false, known: true, guestInviteID: "i1", recorded: true)
         let sharers = Sharer.group(chats: [], invites: [Self.invite("i1", "Ada")], links: [link], nowMs: 10)

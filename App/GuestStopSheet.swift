@@ -9,8 +9,14 @@ struct GuestStopSheet: View {
     @ObservedObject var model: GuestAccessModel
     /// As shown on the page when the sheet opened.
     let opened: Sharer
+    /// An AI app with the agents it can use now, as the page shows it.
+    let withLiveAgents: (SharedLink) -> SharedLink
     /// What is shared now, so that what ends is always what the sheet lists.
-    private var person: Sharer { model.sharer(name: opened.name) ?? opened }
+    private var person: Sharer {
+        var person = model.sharer(name: opened.name) ?? opened
+        person.updateApps(withLiveAgents)
+        return person
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var ticked: Set<String> = []

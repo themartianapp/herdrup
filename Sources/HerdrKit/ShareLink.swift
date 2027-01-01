@@ -452,7 +452,7 @@ public actor ShareLinks {
     /// this device shared under another account or before signing out (`recorded`). Also
     /// starts taking away what links that are over left on the machines.
     public func list() async throws -> [SharedLink] {
-        guard let account = try await account() else { return await recordedLinks(besides: nil) }
+        guard let account = try await account() else { return try await recordedLinks(besides: nil) }
         let invites: [McpInvite]?
         let connections: [McpConnection]
         do {
@@ -461,9 +461,9 @@ public actor ShareLinks {
             invites = try await coordinator.gateway.listInvites(session: session)
             connections = invites == nil ? [] : try await coordinator.gateway.listConnections(session: session)
         } catch McpGatewayError.signedOut { // ended elsewhere
-            return await recordedLinks(besides: nil)
+            return try await recordedLinks(besides: nil)
         }
-        let elsewhere = await recordedLinks(besides: account)
+        let elsewhere = try await recordedLinks(besides: account)
         guard let invites else { return elsewhere }
         let records = try store.loadShareRecords().filter { $0.account == account }
         let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
@@ -528,8 +528,8 @@ public actor ShareLinks {
 
     /// The shares made on this device under another account than `account`. The gateway does
     /// not list them here, but their grants still give access.
-    private func recordedLinks(besides account: String?) async -> [SharedLink] {
-        let records = ((try? store.loadShareRecords()) ?? []).filter { $0.account != account && $0.abandoned != true }
+    private func recordedLinks(besides account: String?) async throws -> [SharedLink] {
+        let records = try store.loadShareRecords().filter { $0.account != account && $0.abandoned != true }
         guard !records.isEmpty else { return [] }
         let labels = Dictionary(await machines().map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
         return records.map { record in
