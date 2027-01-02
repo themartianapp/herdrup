@@ -378,8 +378,11 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertLessThanOrEqual(after.rows - before.rows, 2, "covered rows: \(before) → \(after)")
         XCTAssertLessThanOrEqual(after.panes - before.panes, 2, "front pane: \(before) → \(after)")
         back.tap()
-        XCTAssertTrue(poll(5, every: 0.25) { first.value as? String == "needs you" })
-        XCTAssertEqual(row(app, "w1:p049").value as? String, "needs you")
+        // The burst changes the rows in order and may still be running: wait for its last row.
+        let last = row(app, "w1:p049")
+        XCTAssertTrue(poll(5, every: 0.25) { last.value as? String == "needs you" },
+                      "the last agent of the burst: \(last.value as? String ?? "missing")")
+        XCTAssertEqual(first.value as? String, "needs you")
     }
 
     // MARK: - Helpers
