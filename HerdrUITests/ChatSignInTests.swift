@@ -86,8 +86,13 @@ final class ChatSignInTests: XCTestCase {
                                 file: StaticString = #filePath, line: UInt = #line) {
         let note = any(app, "chat-signed-in")
         XCTAssertTrue(note.exists(within: 20), "the quiet line", file: file, line: line)
-        XCTAssertTrue(note.label.contains("Signed in to \(service), using Claude Opus 5.6"), note.label,
-                      file: file, line: line)
+        // It comes at once; the model is added when omp has listed what it can use.
+        var label = ""
+        let complete = poll(10, every: 0.2) {
+            label = note.label
+            return label.contains("Signed in to \(service), using Claude Opus 5.6")
+        }
+        XCTAssertTrue(complete, label, file: file, line: line)
         XCTAssertTrue(any(app, "chat-signin").gone(within: 5), "the card is gone", file: file, line: line)
     }
 
