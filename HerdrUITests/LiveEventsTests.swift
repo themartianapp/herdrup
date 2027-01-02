@@ -105,7 +105,7 @@ final class LiveEventsTests: XCTestCase {
     /// the 60 open rows, 50 hidden pane bodies) and well above what the changed rows cost.
     func testStatusBurstOnALargeRosterStaysWithinItsRenderBudget() {
         let phone = UIDevice.current.userInterfaceIdiom != .pad
-        let app = XCUIApplication.launched(mock: "rosterlive")
+        let app = launchedRoster()
         let first = row(app, "w1:p000")
         XCTAssertTrue(first.exists(within: 15), "the 105-agent roster should be listed")
         XCTAssertEqual(first.value as? String, "working")
@@ -153,7 +153,7 @@ final class LiveEventsTests: XCTestCase {
     /// Opening the search, typing and closing it must not redraw the hidden panes.
     func testAgentSearchKeyboardDoesNotRedrawPanesKeptBehindTheList() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
-        let app = XCUIApplication.launched(mock: "rosterlive")
+        let app = launchedRoster()
         XCTAssertTrue(row(app, "w1:p000").exists(within: 15), "the roster should be listed")
         _ = waitForSettledSubscription(app)
         let back = app.buttons["Back"].firstMatch
@@ -195,7 +195,7 @@ final class LiveEventsTests: XCTestCase {
     /// and idle section into an eager stack, and redrew every row and folder.
     func testAgentSearchTypingOnLargeFolderedRosterIsolatesHomeAndAvoidsRedrawStorm() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
-        let app = XCUIApplication.launched(mock: "rosterlive", environment: ["HERDR_MOCK_ROSTER_FOLDERS": "1"])
+        let app = launchedRoster(["HERDR_MOCK_ROSTER_FOLDERS": "1"])
         let jarvis = row(app, "w1:p000")
         XCTAssertTrue(jarvis.exists(within: 15), "the 150-agent foldered roster should be listed")
         let lenscaleFolder = app.descendants(matching: .any).matching(identifier: "agent-folder-lenscale").firstMatch
@@ -277,7 +277,7 @@ final class LiveEventsTests: XCTestCase {
     /// transitions must not re-render hidden kept-alive panes.
     func testLargeFolderedRosterSearchBoundsRowsPerKeystrokeAndIsolatesHiddenPaneWake() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Panes are kept behind the list on iPhone")
-        let app = XCUIApplication.launched(mock: "rosterlive", environment: ["HERDR_MOCK_ROSTER_FOLDERS": "1"])
+        let app = launchedRoster(["HERDR_MOCK_ROSTER_FOLDERS": "1"])
         let jarvis = row(app, "w1:p000")
         XCTAssertTrue(jarvis.exists(within: 15), "the 150-agent foldered roster should be listed")
         _ = waitForSettledSubscription(app)
@@ -356,7 +356,7 @@ final class LiveEventsTests: XCTestCase {
     /// updates the live board, but neither a pane nor the covered rows need rebuilding.
     func testStatusBurstBehindAnOpenPhonePaneKeepsThePaneResponsive() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "The iPad sidebar stays visible")
-        let app = XCUIApplication.launched(mock: "rosterlive")
+        let app = launchedRoster()
         let first = row(app, "w1:p000")
         XCTAssertTrue(first.exists(within: 15))
         _ = waitForSettledSubscription(app)
@@ -383,6 +383,16 @@ final class LiveEventsTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// A fresh app with the large roster, for a test that counts what redraws. SwiftUI works out
+    /// how to compare a view's values on a low-priority background queue, and until that is done
+    /// it redraws the view instead of asking its `==`. On a loaded Mac that lasted past the
+    /// burst, so every row counted as redrawn (660-780 instead of 50-88; holding that queue up
+    /// reproduces it every time). `AG_ASYNC_LAYOUTS=0` has it done at once.
+    private func launchedRoster(_ environment: [String: String] = [:]) -> XCUIApplication {
+        XCUIApplication.launched(mock: "rosterlive",
+                                 environment: environment.merging(["AG_ASYNC_LAYOUTS": "0"]) { _, new in new })
+    }
 
     /// The counters once they stop moving: a render the previous keystroke caused can land
     /// after a fixed wait on a loaded simulator and be blamed on the next keystroke.
