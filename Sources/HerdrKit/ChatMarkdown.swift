@@ -23,6 +23,8 @@ public indirect enum ChatMarkdownBlock: Equatable, Sendable {
     /// `<img src="/path">`), normalized via `ChatReplyImage.normalizeLocalImagePath`.
     /// Emitted only when `ChatMarkdown.blocks(_:parseImages:)` is called with `parseImages: true`.
     case image(path: String, alt: String)
+    /// The same with an `https` address (`ChatWebImage.Address`).
+    case webImage(ChatWebImage.Address, alt: String)
     case table(header: [String], rows: [[String]])
     case quote(String)
     case rule
@@ -53,7 +55,7 @@ public struct ChatMarkdownListItem: Equatable, Sendable {
     /// Resolved display marker (`"•"`, `"1."`, `"6."`, …), computed once during block parsing so
     /// every view renders the item directly without duplicating run-restart bookkeeping.
     public let marker: String
-    /// Validated local images extracted from this list item when `parseImages: true`.
+    /// Validated images extracted from this list item when `parseImages: true`.
     public let images: [ChatReplyImage.Reference]
 
     public init(
@@ -205,6 +207,12 @@ public enum ChatMarkdown {
         return root
     }
 
+    /// Whether `body` is one list with a web picture in an item.
+    private static func holdsWebImage(_ body: [ChatMarkdownBlock]) -> Bool {
+        guard body.count == 1, case .list(_, _, let items) = body[0] else { return false }
+        return items.contains { $0.images.contains { $0.path == nil } }
+    }
+
     private static func directiveBlocks(
         _ node: DirectiveNode, parseFences: Bool, parseMath: Bool, parseImages: Bool
     ) -> [ChatMarkdownBlock] {
@@ -228,6 +236,9 @@ public enum ChatMarkdown {
                     } else {
                         blocks.append(.section(title: child.title, blocks: body))
                     }
+                } else if holdsWebImage(body) {
+                    // The blocks below draw an item's text only, and would lose its picture.
+                    blocks.append(.section(title: child.title, blocks: body))
                 } else if child.name == "stats", let items = ChatChartParser.parseStats(body: body) {
                     blocks.append(.stats(title: child.title, items: items))
                 } else if child.name == "steps", let items = ChatChartParser.parseSteps(body: body) {

@@ -59,6 +59,8 @@ enum ChatMessageText {
             case .image(let path, let alt):
                 let label = alt.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : alt
                 out += AttributedString(label)
+            case .webImage(let address, let alt):
+                out += AttributedString(alt.isEmpty ? "Image from \(address.host)" : alt)
             case .rule:
                 out += AttributedString("———")
             case .callout(_, let title, let body), .details(let title, let body):

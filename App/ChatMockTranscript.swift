@@ -248,6 +248,7 @@ final class ChatMockConversation: @unchecked Sendable {
     /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
     /// `not_found` fallback chip, and a fenced code block that must not render as an image).
     /// `1` advertises `transcript_images`; `unsupported` omits it to test the legacy fallback.
+    /// `web` ends the chat with a reply with pictures from the web instead (`webImagesTurn`).
     static var imagesMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_IMAGES"] }
     static var images: Bool { imagesMode == "1" || imagesMode == "unsupported" }
     static var imagesCapability: String { imagesMode == "1" ? #","transcript_images":true"# : "" }
@@ -1092,6 +1093,9 @@ final class ChatMockConversation: @unchecked Sendable {
         if Self.inlinePages {
             return [first, Self.inlinePagesTurn(at: Self.today(16, 10))]
         }
+        if Self.imagesMode == "web" {
+            return [first, Self.webImagesTurn(at: Self.today(16, 10))]
+        }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
         if Self.callouts { result.append(Self.calloutsTurn(at: Self.today(15, 30))) }
@@ -1854,6 +1858,31 @@ final class ChatMockConversation: @unchecked Sendable {
         ]
     }
 
+    /// `HERDR_MOCK_CHAT_IMAGES=web`: a picture far above the chat's end, one at its end and one
+    /// at a refused address. `MockWebImageURLProtocol` answers for the site.
+    private static func webImagesTurn(at ts: UInt64) -> [[String: Any]] {
+        let lines = (1...60).map { "Sample \($0) finished in time." }.joined(separator: "\n\n")
+        return [
+            Self.entry("web1u", ts, [
+                "kind": "user", "author": "owner",
+                "text": "Show me the charts from the status page.",
+            ]),
+            Self.entry("web1r", ts + 30_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                ![First chart](https://images.example.com/first.png)
+
+                \(lines)
+
+                <img src="https://images.example.com/latest.png" alt="Latest chart">
+
+                ![Office chart](https://charts.internal/office.png)
+                """,
+            ]),
+            Self.entry("web1e", ts + 31_000, ["kind": "turn_end", "status": "done"]),
+        ]
+    }
+
     /// Invented conversation for UI tests and screenshots of guest messages (design option 1)
     /// from the owner's view: owner prompt on the right, long folded MCP guest prompt on the
     /// left (matches `ShareLinkMock` `"Nike"` -> `"Claude"`), short HerdrUp guest prompt, and
@@ -2370,11 +2399,37 @@ enum ChatMockInlinePages {
     }
 }
 
+/// The web for the mocks' pictures: every address answers with the mock chart, and a UI test
+/// hears which file was asked for.
+final class MockWebImageURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                             headerFields: ["Content-Type": "image/png"])
+        else { return }
+        if let token = UITestReset.token {
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(UITestNotification.webImageAsked(url.lastPathComponent, token: token) as CFString),
+                nil, nil, true)
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: ChatMockReplyImages.png)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 /// Mock `agent.transcript.image` responder shared by `ChatMockTransport` (owner) and
 /// `GuestMockTransport` (guest) when `HERDR_MOCK_CHAT_IMAGES=1`.
 enum ChatMockReplyImages {
     /// 320x160 dark benchmark chart PNG (728 bytes).
     private static let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAACn0lEQVR42u3dMU4CQRiAUTEeAEJCOAMnMEQbKgorE2O0pfACdNR2XIDCVmJIrCiobDTGo9DBESylWzO7zM6w7/X+DLP5srPRrK1ub3AG5OncFoCAAQEDAgYBAwIGBAwIGAQMCBgQMAgYEDAgYEDAIGBAwICAAQGDgAEBAwIGAQMCBgQMCBgEDAgYEDAgYBAwIGBAwCBgQMDAcV2U+eF2p28Hobz9bltDwMGfCjhCg4CBZj4DQ1JuXu6qHbierBL/yq1ub+DCI91MM3aEBs/AcKK33wjzBQzuwICAAQEDxfweOHUN/N0mApZuwVgZO0IDAibi7TfafAQMCBgEDAgYEDAgYBAwIGBAwCBgQMCAgAEBg4ABAQMChqbzSp0/4+ePagduZiO7ioDzS/dwrIxxhAYEHPH2G20+jtCB2p2+Hcx3o1y+dPZqv9vWEHDwpzZNmhvl8p3AXjlCg2dgILtnYBrr6eG72oGL5dCuCpj80j0cK2NHaBAwRLz9RpsvYEDAgIBBwICAAQEDAgYBAwIGBAwIGAQMCBgQMAgYEDAgYEDAcNrqeamddxpClgF7pyE4QgPRA/ZOQ3AHBgQMAgYEDAgYBAzkotQfcrQ7/dS+T4JLsiqrKrTfbWsIOPhTE9wIq7Kq7FblCA2egQEBAwIGAQMCBgQMCBgEDAgYEDAIGBAwIGBAwCBgQMCAgAEBg4ABAQMCBgEDAgYEDAgYBAwIGMg54MVymOD8zWx01FWFzV9PVkddVdj8NK9gmnvlDgwUaHV7g+AfDv6nqffj92q/xtvmtvyQy+lrtav6mT+WH3I1v652VV/Tz/JD0ryCae7VfwT/+9JSAQOO0ICAQcCAgAEBAwIGAQMCBgQMCBgEDAgYEDAIGBAwIGBAwCBgIB2/qMp/0WExPM0AAAAASUVORK5CYII="
+    static let png = Data(base64Encoded: pngBase64) ?? Data()
     private static let pngSHA256 = "d9017e2f421c0a5a3331ffc8da8d2ddfb2c3f7acbdcef5defe80f68fb25af24e"
     private static let pngSize = 728
 

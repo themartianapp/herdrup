@@ -342,6 +342,12 @@ public struct AgentFoldPlace: Sendable, Equatable {
         Self(edge: height, holdsReader: maxY <= readingTop)
     }
 
+    /// A picture that replaces its placeholder. It grows at its bottom, so a picture that begins
+    /// above the text being read moves that text, also while its lower part is still on screen.
+    public static func picture(height: Double, minY: Double, readingTop: Double) -> Self {
+        Self(edge: height, holdsReader: minY < readingTop)
+    }
+
     /// How far the read text moved since `before`, which the chat's offset has to follow.
     public func shift(since before: Self) -> Double {
         before.holdsReader ? edge - before.edge : 0

@@ -3,11 +3,11 @@ import Foundation
 /// Inline reply image parsing and local path normalization, mirroring `herdr`'s
 /// `src/agent_transcript/inline_images.rs`.
 ///
-/// Only local absolute raster image paths referenced via Markdown `![alt](dest)` or
-/// HTML `<img src="dest" alt="...">` are extracted; fenced code blocks, inline backtick
-/// code spans, HTML comments, relative paths, `..` traversals, non-local schemes
-/// (`http:`, `https:`, `data:`, etc.), non-local `file://` authorities, and control
-/// characters are always rejected. Scanning is strictly linear O(N) in the input length.
+/// Only local absolute raster image paths and `https` web addresses (`ChatWebImage.Address`)
+/// referenced via Markdown `![alt](dest)` or HTML `<img src="dest" alt="...">` are extracted;
+/// fenced code blocks, inline backtick code spans, HTML comments, relative paths, `..`
+/// traversals, other schemes (`http:`, `data:`, etc.), non-local `file://` authorities, and
+/// control characters are always rejected. Scanning is strictly linear O(N) in the input length.
 public enum ChatReplyImage {
     /// Maximum accepted raw or decoded path string length in UTF-8 bytes.
     public static let maxPathBytes = 4096
@@ -18,15 +18,32 @@ public enum ChatReplyImage {
     private static let maxBracketDepth = 8
     private static let maxParenDepth = 8
     private static let fileSchemePrefix: [UInt8] = [0x66, 0x69, 0x6C, 0x65, 0x3A, 0x2F, 0x2F] // "file://"
+    private static let httpsSchemePrefix: [UInt8] = [0x68, 0x74, 0x74, 0x70, 0x73, 0x3A] // "https:"
 
-    /// A parsed local image reference found inside reply text.
+    /// A parsed image reference found inside reply text.
     public struct Reference: Equatable, Sendable {
-        public let path: String
+        public enum Source: Equatable, Sendable {
+            /// A normalized absolute path on the agent's machine.
+            case local(path: String)
+            case web(ChatWebImage.Address)
+        }
+
+        public let source: Source
         public let alt: String
 
-        public init(path: String, alt: String) {
-            self.path = path
+        public init(source: Source, alt: String) {
+            self.source = source
             self.alt = alt
+        }
+
+        public init(path: String, alt: String) {
+            self.init(source: .local(path: path), alt: alt)
+        }
+
+        /// The local path, nil for a web address.
+        public var path: String? {
+            if case .local(let path) = source { return path }
+            return nil
         }
     }
 
@@ -96,12 +113,12 @@ public enum ChatReplyImage {
             handleFences: true,
             inHTMLComment: &inHTMLComment,
             hasLaterCommentClose: false
-        ).map(\.reference.path)
+        ).compactMap(\.reference.path)
     }
 
-    /// Splits a paragraph (or blockquote) text into `.paragraph` and `.image(path:alt:)` blocks
-    /// while skipping inline backtick code spans, HTML comments, and (when `handleFences` is
-    /// true) fenced code blocks. Non-local or invalid image references stay verbatim.
+    /// Splits a paragraph (or blockquote) text into `.paragraph`, `.image(path:alt:)` and
+    /// `.webImage(_:alt:)` blocks while skipping inline backtick code spans, HTML comments, and
+    /// (when `handleFences` is true) fenced code blocks. Invalid image references stay verbatim.
     ///
     /// `inHTMLComment` propagates multi-block `<!-- ... -->` comments across block boundaries;
     /// `hasLaterCommentClose` ensures an unclosed `<!--` with no closing `-->` anywhere later
@@ -145,16 +162,19 @@ public enum ChatReplyImage {
 
         for match in matches {
             flushText(upTo: match.range.lowerBound)
-            blocks.append(.image(path: match.reference.path, alt: match.reference.alt))
+            switch match.reference.source {
+            case .local(let path): blocks.append(.image(path: path, alt: match.reference.alt))
+            case .web(let address): blocks.append(.webImage(address, alt: match.reference.alt))
+            }
             textStart = match.range.upperBound
         }
         flushText(upTo: bytes.count)
         return blocks
     }
 
-    /// Extracts validated local image references from inline text (such as a list item),
+    /// Extracts validated image references from inline text (such as a list item),
     /// removing matched references from the returned text while skipping inline backtick code
-    /// spans and HTML comments. Non-local or invalid image references stay verbatim in `text`.
+    /// spans and HTML comments. Invalid image references stay verbatim in `text`.
     static func extractInlineImages(
         _ text: String,
         inHTMLComment: inout Bool,
@@ -298,10 +318,10 @@ public enum ChatReplyImage {
                    cursors.nextCloseParen.next(in: bytes, from: bracket + 1) != nil
                 {
                     if let parsed = parseMarkdownImage(bytes, bangPos: i, cursors: &cursors) {
-                        if let path = normalizeLocalImagePath(parsed.dest) {
+                        if let source = imageSource(parsed.dest) {
                             matches.append(Match(
                                 range: i..<parsed.next,
-                                reference: Reference(path: path, alt: parsed.alt)
+                                reference: Reference(source: source, alt: parsed.alt)
                             ))
                         }
                         i = parsed.next
@@ -331,10 +351,10 @@ public enum ChatReplyImage {
                    gt - i < maxHTMLTagBytes
                 {
                     if let parsed = parseHTMLImgTag(bytes, ltPos: i) {
-                        if let src = parsed.src, let path = normalizeLocalImagePath(src) {
+                        if let src = parsed.src, let source = imageSource(src) {
                             matches.append(Match(
                                 range: i..<parsed.next,
-                                reference: Reference(path: path, alt: parsed.alt ?? "")
+                                reference: Reference(source: source, alt: parsed.alt ?? "")
                             ))
                         }
                         i = parsed.next
@@ -349,6 +369,10 @@ public enum ChatReplyImage {
         }
 
         return matches
+    }
+
+    private static func imageSource(_ dest: String) -> Reference.Source? {
+        normalizeLocalImagePath(dest).map { .local(path: $0) } ?? ChatWebImage.Address(dest).map { .web($0) }
     }
 
     // MARK: - Monotonic O(N) lookahead & byte-level Markdown/HTML scanners
@@ -411,13 +435,16 @@ public enum ChatReplyImage {
         }
     }
 
-    private static func hasPlausibleLocalPathPrefix(_ bytes: [UInt8], at pos: Int) -> Bool {
+    private static func hasPlausibleImagePrefix(_ bytes: [UInt8], at pos: Int) -> Bool {
         guard pos < bytes.count else { return false }
         let first = bytes[pos]
         if first == 0x2F { return true } // '/'
         if first == 0x5C, pos + 1 < bytes.count, bytes[pos + 1] == 0x2F { return true } // '\/'
         if (first == 0x66 || first == 0x46), pos + fileSchemePrefix.count <= bytes.count {
             return equalsASCIICaseInsensitive(bytes[pos..<(pos + fileSchemePrefix.count)], fileSchemePrefix)
+        }
+        if (first == 0x68 || first == 0x48), pos + httpsSchemePrefix.count <= bytes.count {
+            return equalsASCIICaseInsensitive(bytes[pos..<(pos + httpsSchemePrefix.count)], httpsSchemePrefix)
         }
         return false
     }
@@ -489,7 +516,7 @@ public enum ChatReplyImage {
         let afterDest: Int
         if bytes[p] == 0x3C { // '<'
             let start = p + 1
-            guard hasPlausibleLocalPathPrefix(bytes, at: start) else { return nil }
+            guard hasPlausibleImagePrefix(bytes, at: start) else { return nil }
             guard let gt = cursors.nextCloseGt.next(in: bytes, from: start),
                   gt - start <= maxPathBytes
             else { return nil }
@@ -514,7 +541,7 @@ public enum ChatReplyImage {
             afterDest = end + 1
         } else {
             let start = p
-            guard hasPlausibleLocalPathPrefix(bytes, at: start) else { return nil }
+            guard hasPlausibleImagePrefix(bytes, at: start) else { return nil }
             guard let term = cursors.nextUnangledDestEnd.next(in: bytes, from: start),
                   term - start <= maxPathBytes
             else { return nil }

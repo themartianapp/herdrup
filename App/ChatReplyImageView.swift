@@ -221,6 +221,7 @@ enum ChatReplyImageStore {
     static func invalidate() {
         cache.invalidate()
         decodedThumbnails.removeAllObjects()
+        ChatWebImageStore.invalidate()
     }
 
     private static func storeDecoded(_ image: UIImage, sha256: String) {
@@ -228,7 +229,7 @@ enum ChatReplyImageStore {
         decodedThumbnails.setObject(image, forKey: sha256 as NSString, cost: cost)
     }
 
-    private static func decodeOffMain(_ data: Data) async -> UIImage? {
+    static func decodeOffMain(_ data: Data) async -> UIImage? {
         await Task.detached(priority: .userInitiated) {
             decodeBounded(data)
         }.value
@@ -270,9 +271,9 @@ struct ChatReplyImageView: View {
     @State private var retryNonce = 0
     @State private var viewerSession: ChatImageViewerSession?
 
-    private static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
+    static let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.tile, style: .continuous)
     private static let maxInlineHeight: CGFloat = 360
-    private static let loadingHeight: CGFloat = 140
+    static let loadingHeight: CGFloat = 140
 
     private struct LoadKey: Equatable {
         let context: ChatReplyImageContext?
@@ -301,7 +302,8 @@ struct ChatReplyImageView: View {
     var body: some View {
         Group {
             if let shown {
-                imageCard(image: shown.image, meta: shown.meta)
+                Self.imageCard(image: shown.image, name: displayName, alt: alt, textScale: textScale,
+                               identifier: "chat-reply-image", open: openFullScreen)
             } else if let context {
                 switch context.supported {
                 case .some(false):
@@ -348,10 +350,12 @@ struct ChatReplyImageView: View {
         .accessibilityIdentifier("chat-reply-image-loading")
     }
 
-    private func imageCard(image: UIImage, meta: CachedTranscriptImageThumbnail) -> some View {
+    /// A loaded picture with its caption, for a local reply image and one from the web.
+    static func imageCard(image: UIImage, name: String, alt: String, textScale: CGFloat,
+                          identifier: String, open: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
             VStack(alignment: .leading, spacing: 0) {
-                Button { openFullScreen() } label: {
+                Button(action: open) {
                     Image(uiImage: image)
                         .resizable()
                         .interpolation(.high)
@@ -362,9 +366,9 @@ struct ChatReplyImageView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(alt.isEmpty ? "Open \(displayName)" : "\(alt), open \(displayName)")
+                .accessibilityLabel(alt.isEmpty ? "Open \(name)" : "\(alt), open \(name)")
                 .accessibilityHint("Opens full resolution image")
-                .accessibilityIdentifier("chat-reply-image-open")
+                .accessibilityIdentifier(identifier + "-open")
 
                 if !alt.isEmpty {
                     Rectangle()
@@ -377,7 +381,7 @@ struct ChatReplyImageView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, DesignTokens.Space.stackLarge)
                         .padding(.vertical, DesignTokens.Space.stackMedium)
-                        .accessibilityIdentifier("chat-reply-image-caption")
+                        .accessibilityIdentifier(identifier + "-caption")
                 }
             }
             .background(Palette.surface, in: Self.shape)
@@ -385,7 +389,7 @@ struct ChatReplyImageView: View {
             .overlay(Self.shape.strokeBorder(Palette.hairline, lineWidth: DesignTokens.Size.hairline))
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-reply-image")
+        .accessibilityIdentifier(identifier)
     }
 
     private func fallbackChip(reason: String, retryable: Bool) -> some View {

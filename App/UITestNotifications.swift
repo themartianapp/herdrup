@@ -24,6 +24,12 @@ enum UITestNotification {
         "com.jerryfane.herdr.uitest-gate-\(action.rawValue).\(token)"
     }
 
+    /// The other way round: the app's mocked web was asked for the picture file `name`
+    /// (`MockWebImageURLProtocol`).
+    static func webImageAsked(_ name: String, token: String) -> String {
+        "com.jerryfane.herdr.uitest-web-image-\(name).\(token)"
+    }
+
     /// The `uitest-generation` probe's value while a reset drains the terminal fixture
     /// (UITestReset writes it, TerminalControlTests waits for it): one spelling for both sides.
     static let drainingReceipt = "draining"
