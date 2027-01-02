@@ -1059,6 +1059,54 @@ final class ChatViewTests: XCTestCase {
         XCTAssertTrue(viewer.gone(within: 5), "Close dismisses the 1C image viewer")
     }
 
+    /// `HERDR_MOCK_CHAT_IMAGES=web`: a web picture loads without a tap once it is on screen and
+    /// not before, opens in the viewer, and a refused address shows why and its link. The app
+    /// answers for the site itself (`MockWebImageURLProtocol`).
+    func testRepliesShowWebPicturesOnceOnScreen() throws {
+        let app = launch("chatview", ["HERDR_MOCK_CHAT_IMAGES": "web"])
+        let token = try XCTUnwrap(XCUIApplication.reuseToken)
+        func asked(_ name: String) -> XCTDarwinNotificationExpectation {
+            XCTDarwinNotificationExpectation(notificationName: UITestNotification.webImageAsked(name, token: token))
+        }
+        let latestAsked = asked("latest.png")
+        let refusedAsked = asked("office.png")
+        refusedAsked.isInverted = true
+        let firstAskedEarly = asked("first.png")
+        firstAskedEarly.isInverted = true
+
+        openAgent("herdr-app", in: app)
+        let chat = app.descendants(matching: .any)["chat-view"].firstMatch
+        XCTAssertTrue(chat.exists(within: 10))
+        XCTAssertTrue(poll(8, every: 0.3) { self.turns(chat) > 0 }, "the newest page should load")
+
+        let pictures = app.buttons.matching(identifier: "chat-web-image-open")
+        let latest = pictures.matching(NSPredicate(format: "label BEGINSWITH %@", "Latest chart")).firstMatch
+        bringIntoChat(latest, in: chat, app: app)
+        wait(for: [latestAsked], timeout: 5)
+
+        let failed = app.descendants(matching: .any)["chat-web-image-failed"].firstMatch
+        XCTAssertTrue(failed.exists(within: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Image from charts.internal"].exists)
+        XCTAssertTrue(app.staticTexts["HerdrUp does not load pictures from this address."].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["chat-web-image-link"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["chat-web-image-retry"].exists)
+        attach(app, "chat-web-images")
+
+        wait(for: [firstAskedEarly, refusedAsked], timeout: 2)
+        XCTAssertEqual(pictures.count, 1, "the picture far above is not loaded")
+
+        latest.tap()
+        XCTAssertTrue(app.buttons["chat-image-viewer-close"].exists(within: 5), "a tap opens the viewer")
+        app.buttons["chat-image-viewer-close"].tap()
+        XCTAssertTrue(app.buttons["chat-image-viewer-close"].gone(within: 5))
+
+        let firstAsked = asked("first.png")
+        let first = pictures.matching(NSPredicate(format: "label BEGINSWITH %@", "First chart")).firstMatch
+        for _ in 0..<30 where !first.exists { chat.swipeDown(velocity: .default) }
+        XCTAssertTrue(first.exists(within: 5), "scrolling to the placeholder loads the picture")
+        wait(for: [firstAsked], timeout: 5)
+    }
+
     /// The thought line and the steps line expand in detailed view.
     func testThoughtAndStepsExpand() {
         let app = launch("chatview", ["HERDR_MOCK_CHAT_SHOW_DETAILS": "1"])

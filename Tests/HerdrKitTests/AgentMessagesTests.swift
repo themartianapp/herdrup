@@ -1075,6 +1075,13 @@ final class AgentMessagesTests: XCTestCase {
         XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 110, readingTop: 100).shift(since: above), 70)
         let around = AgentFoldPlace.group(height: 160, maxY: 140, readingTop: 100)
         XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 210, readingTop: 100).shift(since: around), 0)
+
+        // A picture that begins above the text being read moves it, also with its lower part
+        // still on screen. One wholly on screen only pushes what is under it.
+        let cutOff = AgentFoldPlace.picture(height: 140, minY: 60, readingTop: 100)
+        XCTAssertEqual(AgentFoldPlace.picture(height: 360, minY: 60, readingTop: 100).shift(since: cutOff), 220)
+        let inView = AgentFoldPlace.picture(height: 140, minY: 100, readingTop: 100)
+        XCTAssertEqual(AgentFoldPlace.picture(height: 360, minY: 100, readingTop: 100).shift(since: inView), 0)
     }
 
     // MARK: - Script tag detection

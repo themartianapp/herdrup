@@ -30,7 +30,7 @@ extension EnvironmentValues {
 
 extension ChatMarkdownBlock {
     /// Collects all `.image(path:alt:)` blocks in document order, recursing into nested
-    /// lists, callouts, details, and sections.
+    /// lists, callouts, details, and sections. A web picture opens on its own.
     static func collectImages(in blocks: [ChatMarkdownBlock]) -> [ChatImageGalleryEntry] {
         var entries: [ChatImageGalleryEntry] = []
         func walk(_ list: [ChatMarkdownBlock]) {
@@ -41,12 +41,13 @@ extension ChatMarkdownBlock {
                 case .list(_, _, let items):
                     for item in items {
                         for image in item.images {
-                            entries.append(ChatImageGalleryEntry(index: entries.count, path: image.path, alt: image.alt))
+                            guard let path = image.path else { continue }
+                            entries.append(ChatImageGalleryEntry(index: entries.count, path: path, alt: image.alt))
                         }
                     }
                 case .callout(_, _, let body), .details(_, let body), .section(_, let body):
                     walk(body)
-                case .paragraph, .heading, .code, .diagram, .math, .table, .quote, .rule,
+                case .paragraph, .heading, .code, .diagram, .math, .webImage, .table, .quote, .rule,
                      .chart, .stats, .steps, .tree:
                     break
                 }

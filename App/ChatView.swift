@@ -1613,7 +1613,7 @@ extension EnvironmentValues {
 /// Tells how far a part of an open agent group moved what is being read, each time its place
 /// changes. SwiftUI hands over the place before as well only from iOS 18 on, so it is kept here,
 /// in a class: noting it must not draw the row again.
-private struct AgentFoldPlaceModifier: ViewModifier {
+struct AgentFoldPlaceModifier: ViewModifier {
     private final class Last {
         var place: AgentFoldPlace?
     }
@@ -1687,6 +1687,21 @@ private struct ChatRowExposure: Equatable {
 /// nil off screen, so a later cover outdates it (`PromptLogRowSample.isCurrent`). Reports only
 /// changes, so scrolling does not redraw the chat; every transcript or cover change reports each
 /// row on screen again; and a row leaving the drawn window reports itself off screen.
+extension GeometryProxy {
+    /// Whether this view shows in the chat's viewport, between its top inset and the composer.
+    func showsInChat(space: String, composerCover: Double) -> Bool {
+        // The chat's space starts below its top inset, while the scroll view's
+        // bounds run on up under the floating header: the row shows only below
+        // that origin. An inset that grows over the row reports it off screen.
+        let insetTop = -Double(frame(in: .named(space)).minY)
+        guard let visible = bounds(of: .scrollView) else { return false }
+        return PromptLogSeenViewport.exposes(
+            rowTop: 0, rowBottom: Double(size.height),
+            visibleTop: max(Double(visible.minY), insetTop), visibleBottom: Double(visible.maxY),
+            composerCover: composerCover)
+    }
+}
+
 private struct ChatReplySeenProbe: ViewModifier {
     let replyID: String?
     let revision: Int
@@ -1699,16 +1714,7 @@ private struct ChatReplySeenProbe: ViewModifier {
             content
                 .onGeometryChange(for: ChatRowExposure?.self) { [revision, composerCover] proxy in
                     let cover = Double(composerCover)
-                    // The chat's space starts below its top inset, while the scroll view's
-                    // bounds run on up under the floating header: the row shows only below
-                    // that origin. An inset that grows over the row reports it off screen.
-                    let insetTop = -Double(proxy.frame(in: .named(space)).minY)
-                    guard let visible = proxy.bounds(of: .scrollView),
-                          PromptLogSeenViewport.exposes(
-                              rowTop: 0, rowBottom: Double(proxy.size.height),
-                              visibleTop: max(Double(visible.minY), insetTop), visibleBottom: Double(visible.maxY),
-                              composerCover: cover)
-                    else { return nil }
+                    guard proxy.showsInChat(space: space, composerCover: cover) else { return nil }
                     return ChatRowExposure(revision: revision, cover: cover)
                 } action: { exposure in
                     report(replyID, exposure)
@@ -2026,7 +2032,7 @@ struct ChatView: View {
         }
     }
 
-    fileprivate nonisolated static let scrollSpace = "chat-scroll"
+    nonisolated static let scrollSpace = "chat-scroll"
 
     var body: some View {
         // Only values the body reads anyway: tracing another would itself cause redraws.
@@ -2148,6 +2154,8 @@ struct ChatView: View {
         return ScrollView {
             transcriptColumn(proxy, hits: hits)
                 .environment(\.chatComposerCover, composerCover + statusCover)
+                .environment(\.chatReading, ChatReading(
+                    isActive: isActive, top: Double(topInset), isScrolling: { userScrolling }, moved: readTextMoved))
                 .modifier(ChatTailClearance(extraBottom: statusLift))
         }
         .coordinateSpace(name: Self.scrollSpace)
@@ -2723,6 +2731,12 @@ struct ChatView: View {
 
     /// A row's inputs. Each is narrowed to the row (its own expanded keys, its own hits, the
     /// answer state of its own question), so a change elsewhere leaves it equal and undrawn.
+    /// Something above the text being read moved it by `shift`: the chat's offset follows.
+    private func readTextMoved(by shift: Double) {
+        guard !followingLatest, !userScrolling else { return }
+        scrollPosition.adjustOffset(by: CGFloat(shift))
+    }
+
     private func chatRow(_ row: ChatRow, hits: [TranscriptSearchHit], actions: ChatRowActions) -> ChatRowView {
         var keys = Set<String>()
         var rowShowDetails = false
@@ -2760,10 +2774,13 @@ struct ChatView: View {
             suggestionProblem = model.suggestionProblem?.suggestionID == id ? model.suggestionProblem?.message : nil
         }
         var replyImageContext: ChatReplyImageContext?
+        var replyIsGrowing = false
         var showsListenButton = false
         if case .item(.reply(let replyID, let text, _)) = row {
             showsListenButton = model.finalReplyIDs.contains(replyID)
             if ChatReplyImage.mayContainImage(text) {
+                replyIsGrowing = live && (agentStatus == "working" || model.working != nil)
+                    && model.rows.last?.id == row.id
                 replyImageContext = ChatReplyImageContext(
                     client: client,
                     target: model.target,
@@ -2871,6 +2888,7 @@ struct ChatView: View {
             suggestionBusy: suggestionBusy, suggestionProblem: suggestionProblem,
             formsSupported: model.formsSupported, formDraft: formDraft,
             replyImageContext: replyImageContext,
+            replyIsGrowing: replyIsGrowing,
             showsListenButton: showsListenButton,
             activeInlineFileID: activeInlineFileID,
             inlineChatHeight: activeInlineFileID != nil ? chatHeight : 0,
@@ -2954,10 +2972,7 @@ struct ChatView: View {
                 }
             },
             readingTop: topInset,
-            readTextMoved: { shift in
-                guard !followingLatest, !userScrolling else { return }
-                scrollPosition.adjustOffset(by: CGFloat(shift))
-            },
+            readTextMoved: readTextMoved,
             openNote: { note, tsMs in model.presentation.sheet = .note(note, tsMs: tsMs) },
             openJobNote: { note, tsMs, title in model.presentation.sheet = .note(note, tsMs: tsMs, jobTitle: title) },
             loadGitmootMessage: { id, automatic in
@@ -5005,6 +5020,8 @@ private struct ChatRowView: View, Equatable {
     let formDraft: AskFormDraft?
     /// Inline reply image context — populated ONLY on assistant `.reply` rows.
     let replyImageContext: ChatReplyImageContext?
+    /// The agent works and this is its last row: a reply with images may still be written.
+    let replyIsGrowing: Bool
     /// True on the final assistant `.reply` row of a turn to show the compact Listen button.
     let showsListenButton: Bool
     /// File ID currently running inline under this reply row, or `nil`.
@@ -5056,6 +5073,7 @@ private struct ChatRowView: View, Equatable {
             && lhs.formsSupported == rhs.formsSupported
             && lhs.formDraft === rhs.formDraft
             && lhs.replyImageContext == rhs.replyImageContext
+            && lhs.replyIsGrowing == rhs.replyIsGrowing
             && lhs.showsListenButton == rhs.showsListenButton
             && lhs.activeInlineFileID == rhs.activeInlineFileID
             && lhs.inlineChatHeight == rhs.inlineChatHeight
@@ -5128,6 +5146,7 @@ private struct ChatRowView: View, Equatable {
             VStack(alignment: .leading, spacing: DesignTokens.Space.stackSmall) {
                 ChatMarkdownView(markdown: text, parseImages: replyImageContext != nil)
                     .environment(\.chatReplyImageContext, replyImageContext)
+                    .environment(\.chatReplyIsGrowing, replyIsGrowing)
                 // Only the cards need the opener; its closure changes on every host update.
                 if chatLinksFiles {
                     let replyFiles = ChatFile.extractFromReply(

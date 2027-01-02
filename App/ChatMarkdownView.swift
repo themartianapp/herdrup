@@ -122,6 +122,8 @@ struct ChatMarkdownBlocksView: View {
             ChatMathBlock(source: source, tone: tone)
         case .image(let path, let alt):
             ChatReplyImageView(path: path, alt: alt)
+        case .webImage(let address, let alt):
+            ChatWebImageView(address: address, alt: alt)
         case .table(let header, let rows):
             ChatMarkdownTable(header: header, rows: rows,
                               style: .chat(tone: tone, textScale: textScale, linkFiles: chatLinksFiles))
@@ -180,7 +182,10 @@ struct ChatMarkdownBlocksView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(Array(item.images.enumerated()), id: \.offset) { _, image in
-                    ChatReplyImageView(path: image.path, alt: image.alt)
+                    switch image.source {
+                    case .local(let path): ChatReplyImageView(path: path, alt: image.alt)
+                    case .web(let address): ChatWebImageView(address: address, alt: image.alt)
+                    }
                 }
             }
         }

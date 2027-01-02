@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import HerdrKit
 
@@ -148,7 +151,7 @@ final class ChatReplyImageTests: XCTestCase {
         ![Latency [p99]](/tmp/chart.png "P99")
         And compare with <img alt="A &amp; B" src='/tmp/compare(1).webp' /> right here.
 
-        Keep `![code](/tmp/in-code.png)` inline and ![remote](https://example.com/r.png) as prose.
+        Keep `![code](/tmp/in-code.png)` inline and ![remote](http://example.com/r.png) as prose.
 
         ```html
         <img src="/tmp/in-fence.png" alt="no">
@@ -162,7 +165,7 @@ final class ChatReplyImageTests: XCTestCase {
             .paragraph("And compare with"),
             .image(path: "/tmp/compare(1).webp", alt: "A & B"),
             .paragraph("right here."),
-            .paragraph("Keep `![code](/tmp/in-code.png)` inline and ![remote](https://example.com/r.png) as prose."),
+            .paragraph("Keep `![code](/tmp/in-code.png)` inline and ![remote](http://example.com/r.png) as prose."),
             .code(language: "html", #"<img src="/tmp/in-fence.png" alt="no">"#),
         ])
     }
@@ -206,7 +209,7 @@ final class ChatReplyImageTests: XCTestCase {
         let md = """
         - ![e](/tmp/e.png)
         - Caption ![e](/tmp/e.png)
-        - Keep `![code](/tmp/in-code.png)` and ![remote](https://example.com/r.png)
+        - Keep `![code](/tmp/in-code.png)` and ![remote](http://example.com/r.png)
         - <!-- ![hidden-item](/tmp/hidden-item.png) --> visible ![ok](/tmp/ok.png)
 
         > ![f](/tmp/f.png)
@@ -227,7 +230,7 @@ final class ChatReplyImageTests: XCTestCase {
             XCTAssertEqual(literalItems.map(\.text), [
                 "![e](/tmp/e.png)",
                 "Caption ![e](/tmp/e.png)",
-                "Keep `![code](/tmp/in-code.png)` and ![remote](https://example.com/r.png)",
+                "Keep `![code](/tmp/in-code.png)` and ![remote](http://example.com/r.png)",
                 "<!-- ![hidden-item](/tmp/hidden-item.png) --> visible ![ok](/tmp/ok.png)",
             ])
             XCTAssertTrue(literalItems.allSatisfy(\.images.isEmpty))
@@ -249,7 +252,7 @@ final class ChatReplyImageTests: XCTestCase {
                     images: [ChatReplyImage.Reference(path: "/tmp/e.png", alt: "e")]
                 ),
                 ChatMarkdownListItem(
-                    text: "Keep `![code](/tmp/in-code.png)` and ![remote](https://example.com/r.png)"
+                    text: "Keep `![code](/tmp/in-code.png)` and ![remote](http://example.com/r.png)"
                 ),
                 ChatMarkdownListItem(
                     text: "<!-- ![hidden-item](/tmp/hidden-item.png) --> visible",
@@ -286,12 +289,159 @@ final class ChatReplyImageTests: XCTestCase {
             case .image(let path, _):
                 foundPaths.append(path)
             case .list(_, _, let items):
-                foundPaths.append(contentsOf: items.flatMap { $0.images.map(\.path) })
+                foundPaths.append(contentsOf: items.flatMap { $0.images.compactMap(\.path) })
             default:
                 break
             }
         }
         XCTAssertEqual(foundPaths, ["/tmp/visible-after.png"])
+    }
+
+    // MARK: - Pictures from the web
+
+    private func web(_ address: String) throws -> ChatWebImage.Address {
+        try XCTUnwrap(ChatWebImage.Address(address), address)
+    }
+
+    func testWebImagesAreBlocksOutsideCodeAndComments() throws {
+        let md = #"""
+        Look: ![Chart](https://img.example.com/a.png "Title") and
+        <IMG alt="A &amp; B" src='https://img.example.com/b?x=1&amp;y=2&amp;amp;z=3'>
+
+        - Item ![c](https://img.example.com/c.png)
+
+        > ![d](HTTPS://IMG.example.com/d.png)
+
+        `![no](https://img.example.com/code.png)` <!-- <img src="https://img.example.com/comment.png"> -->
+
+        ```
+        ![no](https://img.example.com/fence.png)
+        ```
+        """#
+        XCTAssertEqual(ChatMarkdown.blocks(md, parseImages: true), [
+            .paragraph("Look:"),
+            .webImage(try web("https://img.example.com/a.png"), alt: "Chart"),
+            .paragraph("and"),
+            // Entities are decoded once.
+            .webImage(try web("https://img.example.com/b?x=1&y=2&amp;z=3"), alt: "A & B"),
+            .list(ordered: false, start: 1, items: [
+                ChatMarkdownListItem(text: "Item", images: [
+                    ChatReplyImage.Reference(source: .web(try web("https://img.example.com/c.png")), alt: "c"),
+                ]),
+            ]),
+            .webImage(try web("HTTPS://IMG.example.com/d.png"), alt: "d"),
+            .paragraph("`![no](https://img.example.com/code.png)` <!-- <img src=\"https://img.example.com/comment.png\"> -->"),
+            .code(language: nil, "![no](https://img.example.com/fence.png)"),
+        ])
+        XCTAssertEqual(ChatReplyImage.extractLocalImagePaths(md), [])
+        XCTAssertFalse(ChatMarkdown.blocks(md).contains { if case .webImage = $0 { return true } else { return false } },
+                       "only replies show pictures")
+    }
+
+    func testOtherAddressesAndUnfinishedTagsStayText() {
+        for text in [
+            "![a](http://example.com/a.png)", "![a](data:image/png;base64,AAAA)",
+            "![a](blob:https://example.com/a)", "![a](javascript:alert)", "![a](https:///a.png)", "![a](https:a.png)",
+            "![a](https://user@example.com/a.png)", "![a](https://user:pw@example.com/a.png)",
+            "![a](https://example.com/a.png", "![a](https://example.com/", "<img src=\"https://example.com/a.png\"",
+            "<img src=\"https://example.com/a&#10;b.png\">",
+        ] {
+            XCTAssertEqual(ChatMarkdown.blocks(text, parseImages: true), [.paragraph(text)], text)
+        }
+    }
+
+    /// Steps, trees and stats draw an item's text only, so a list with a web picture stays a list.
+    func testWebImageInStepsIsNotLost() throws {
+        let image = ChatReplyImage.Reference(source: .web(try web("https://img.example.com/a.png")), alt: "a")
+        for name in ["steps", "tree", "stats"] {
+            let md = ":::\(name)\n- Build: done ![a](https://img.example.com/a.png)\n:::"
+            guard case .section(_, let body)? = ChatMarkdown.blocks(md, parseImages: true).first,
+                  case .list(_, _, let items)? = body.first
+            else { XCTFail(name); continue }
+            XCTAssertEqual(items.flatMap(\.images), [image], name)
+        }
+    }
+
+    func testWebAddressLimitsAndHost() {
+        let start = "https://example.com/"
+        XCTAssertNotNil(ChatWebImage.Address(start + String(repeating: "a", count: 4096 - start.utf8.count)))
+        XCTAssertNil(ChatWebImage.Address(start + String(repeating: "a", count: 4097 - start.utf8.count)))
+        XCTAssertNil(ChatWebImage.Address("https://example.com/a\u{7}b"))
+        XCTAssertNil(ChatWebImage.Address("//example.com/a.png"))
+        // The host shown is the one the request goes to.
+        XCTAssertEqual(ChatWebImage.Address("https://IMG.Example.com:8443/good.example/a.png")?.host, "img.example.com")
+        XCTAssertEqual(ChatWebImage.Address("https://b\u{FC}cher.example/a.png")?.host, "xn--bcher-kva.example")
+        XCTAssertNil(ChatWebImage.Address("https://good.example@evil.example/a.png"))
+        XCTAssertNil(ChatWebImage.Address("https://good.example\\@evil.example/a.png"))
+    }
+
+    func testWebRedirectsStayOnPublicHTTPS() throws {
+        for refused in [
+            "https://localhost/a", "https://api.localhost/a", "https://printer.local/a", "https://printer.local./a",
+            "https://db.internal/a", "https://127.0.0.1/a", "https://127.1/a", "https://2130706433/a", "https://0x7f.1/a",
+            "https://0.0.0.0/a", "https://10.1.2.3/a", "https://172.16.0.1/a", "https://172.31.0.1/a",
+            "https://192.168.1.1/a", "https://169.254.169.254/a", "https://100.64.0.1/a", "https://[::1]/a",
+            "https://[::]/a", "https://[fe80::1]/a", "https://[fd00::1]/a", "https://[::ffff:127.0.0.1]/a",
+            "https://[::ffff:c0a8:101]/a", "https://[64:ff9b::a00:1]/a",
+            "http://example.com/a", "ftp://example.com/a", "https://user@example.com/a",
+        ] {
+            XCTAssertThrowsError(try ChatWebImage.redirect(to: XCTUnwrap(URL(string: refused)), hop: 1), refused) {
+                XCTAssertEqual($0 as? ChatWebImage.Failure, .refused, refused)
+            }
+        }
+        for followed in [
+            "https://example.com/a", "https://localhost.example.com/a", "https://mylocal/a", "https://172.32.0.1/a",
+            "https://8.8.8.8/a", "https://[2606:4700::1111]/a",
+        ] {
+            XCTAssertEqual(try ChatWebImage.redirect(to: URL(string: followed), hop: 5).url.absoluteString, followed)
+        }
+        XCTAssertThrowsError(try ChatWebImage.redirect(to: URL(string: "https://example.com/a"), hop: 6)) {
+            XCTAssertEqual($0 as? ChatWebImage.Failure, .unavailable)
+        }
+    }
+
+    private static let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D])
+
+    func testWebPictureTypeComesFromFirstBytes() {
+        func mime(_ bytes: [UInt8]) -> String? { ChatWebImage.mime(firstBytes: Data(bytes)) }
+        XCTAssertEqual(ChatWebImage.mime(firstBytes: Self.png), "image/png")
+        XCTAssertEqual(mime([0xFF, 0xD8, 0xFF, 0xE0] + Array(repeating: 0, count: 8)), "image/jpeg")
+        XCTAssertEqual(mime(Array("GIF89a".utf8) + Array(repeating: 0, count: 6)), "image/gif")
+        XCTAssertEqual(mime(Array("RIFF".utf8) + [0, 0, 0, 0] + Array("WEBP".utf8)), "image/webp")
+        for other in ["<svg xmlns=\"x\">", "<!doctype html>", "%PDF-1.7 page", "RIFF0000WAVE"] {
+            XCTAssertNil(mime(Array(other.utf8)), other)
+        }
+    }
+
+    func testWebLoadReadsThePictureAndSendsNothingElse() async throws {
+        WebImageStub.reset(chunks: [Self.png.prefix(5), Self.png.dropFirst(5)], type: "text/html")
+        let picture = try await ChatWebImage.load(try web("https://img.example.com/a.png"), protocolClasses: [WebImageStub.self])
+        XCTAssertEqual(picture, ChatWebImage.Picture(data: Self.png, mime: "image/png"))
+        let request = try XCTUnwrap(WebImageStub.requests.first)
+        XCTAssertEqual(WebImageStub.requests.count, 1)
+        for header in ["Cookie", "Authorization", "Referer"] { XCTAssertNil(request.value(forHTTPHeaderField: header)) }
+        XCTAssertFalse(request.httpShouldHandleCookies)
+    }
+
+    func testWebLoadStopsAtWhatIsNotAllowed() async throws {
+        func failure(_ address: String = "https://img.example.com/a.png", status: Int = 200, type: String = "image/png",
+                     chunks: [Data]) async throws -> ChatWebImage.Failure? {
+            WebImageStub.reset(chunks: chunks, type: type, status: status)
+            do {
+                _ = try await ChatWebImage.load(try web(address), protocolClasses: [WebImageStub.self])
+                return nil
+            } catch { return error as? ChatWebImage.Failure }
+        }
+        let refused = try await failure("https://192.168.1.1/a.png", chunks: [Self.png])
+        XCTAssertEqual(refused, .refused)
+        XCTAssertTrue(WebImageStub.requests.isEmpty, "a refused address is never asked")
+        let page = try await failure(chunks: [Data("<html><body>Hello</body></html>".utf8)])
+        XCTAssertEqual(page, .notPicture, "the site's own type does not count")
+        let missing = try await failure(status: 404, chunks: [Self.png])
+        XCTAssertEqual(missing, .unavailable)
+        // The size is not announced, so it is counted while reading.
+        let big = try await failure(chunks: [Self.png] + Array(repeating: Data(count: 1024 * 1024), count: 10))
+        XCTAssertEqual(big, .tooLarge)
     }
 
     // MARK: - Seeded deterministic property/fuzz test (400 randomized + adversarial linear-time cases)
@@ -333,7 +483,7 @@ final class ChatReplyImageTests: XCTestCase {
                 case .image(let path, _):
                     return [path]
                 case .list(_, _, let items):
-                    return items.flatMap { $0.images.map(\.path) }
+                    return items.flatMap { $0.images.compactMap(\.path) }
                 default:
                     return []
                 }
@@ -392,6 +542,9 @@ final class ChatReplyImageTests: XCTestCase {
             ("repeated_md_nested_paren_1mb", String(repeating: "![a](/x(", count: 120_000) + ")", []),
             ("repeated_md_title_open_1mb", String(repeating: "![a](/x \"", count: 100_000) + "\")", ["/x"]),
             ("repeated_html_img_1mb", String(repeating: "<img src=", count: 100_000) + ">", []),
+            ("repeated_web_open_1mb", String(repeating: "![a](https://h", count: 80_000) + ")", []),
+            ("repeated_web_refused_1mb", String(repeating: "![a](https://u@h ", count: 70_000) + "\")", []),
+            ("repeated_web_html_1mb", String(repeating: "<img src=https://h", count: 60_000) + ">", []),
         ]
         for entry in cases {
             let started = ContinuousClock.now
@@ -406,4 +559,40 @@ final class ChatReplyImageTests: XCTestCase {
             XCTAssertLessThan(elapsed, .seconds(2), "\(entry.name) took too long: \(elapsed)")
         }
     }
+}
+
+/// Answers a web picture's request with `chunks`, without announcing their size.
+private final class WebImageStub: URLProtocol {
+    private static let lock = NSLock()
+    private static var chunks: [Data] = []
+    private static var type = ""
+    private static var status = 200
+    private static var asked: [URLRequest] = []
+
+    static var requests: [URLRequest] { lock.withLock { asked } }
+
+    static func reset(chunks: [Data], type: String, status: Int = 200) {
+        lock.withLock {
+            (self.chunks, self.type, self.status, asked) = (chunks, type, status, [])
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let (chunks, type, status) = Self.lock.withLock {
+            Self.asked.append(request)
+            return (Self.chunks, Self.type, Self.status)
+        }
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                             headerFields: ["Content-Type": type])
+        else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        for chunk in chunks { client?.urlProtocol(self, didLoad: chunk) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
