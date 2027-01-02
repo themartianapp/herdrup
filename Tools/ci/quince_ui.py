@@ -11,7 +11,9 @@ It exits zero for a complete run (even with failing tests), nonzero for an incom
 
 --compare-since UTC enables private comparisons for new heads. When the push selector says
 "everything", wait for a full Mac UI shard to actually start, then run the train roster without
-posting a GitHub status. Never launch Mac jobs. Ordinary class lists and trains still post as usual.
+posting a GitHub status. Never launch Mac jobs. Trains and class lists have priority at admission,
+but wait for an already running private job to finish. A train sharing that job's commit gets a
+local unavailable receipt, not a GitHub status that would also appear on the private PR.
 
 `quince/ui` is not required to merge. A run that did not happen is never shown as passed.
 """
@@ -26,7 +28,7 @@ import zipfile
 from pathlib import Path
 
 from changed_tests import IPHONE_SHARDS
-from quince_compare import Comparisons, utc
+from quince_compare import Comparisons, attempts, utc
 from train import PREFIX
 
 REPO = "themartianapp/herdrup"
@@ -121,28 +123,10 @@ def picked_run(raw, head, tests):
     return rows
 
 
-def outcomes(summary):
-    """{id: outcome} from summary.tsv, whose lines are `ID-r<attempt>`, outcome, ...; a pass on any attempt counts."""
-    seen, attempts = {}, set()
-    for line in summary.splitlines():
-        name, outcome = line.split("\t")[:2]
-        if not re.fullmatch(r"T\d{3,}-r[12]", name) or outcome not in {"PASS", "SKIP", "FAIL", "TIMEOUT", "CRASH"}:
-            raise ValueError("invalid test result")
-        key, attempt = name.rsplit("-", 1)
-        if name in attempts or (key in seen) != (attempt == "r2") or seen.get(key) in ("PASS", "SKIP"):
-            raise ValueError("unexpected test attempt")
-        attempts.add(name)
-        if attempt != "r2" or outcome != "SKIP":
-            seen[key] = outcome
-    return seen
-
-
-def verdict(rows, summary):
-    """(state, description) for the status. A test without a result makes the run an error, never a success."""
-    try:
-        done = outcomes(summary)
-    except ValueError:
-        return "error", "malformed test results"
+def verdict(rows, parsed):
+    """A pass on retry counts; a skip on retry does not erase the first failure."""
+    done = {key: values[0][0] if values[-1][0] == "SKIP" else values[-1][0]
+            for key, values in parsed.items()}
     if not rows or len(done) > len(rows):
         return "error", "unexpected test count"
     result = {row: done.get(f"T{n:03}") for n, row in enumerate(rows)}
@@ -296,6 +280,9 @@ class Runner:
             return
         except (ValueError, KeyError, zipfile.BadZipFile) as e:
             self.heads[head] = {"train": train, "job": None, "shadow": shadow}
+            if shadow:
+                self.heads[head]["pr"] = self.pulls[head]["number"]
+                self.compare.terminal(head, self.heads[head], "incomplete", reason="invalid selection")
             self.post(head, "error", f"not run: {e}"[:140])
             return
         if rows is None:
@@ -325,13 +312,19 @@ class Runner:
         summary = Path(item["work"]) / "out" / "summary.tsv"
         if job["state"] == "exited" and job.get("exit") == 0 and summary.is_file():
             rows = [tuple(r) for r in item["rows"]]
-            text = summary.read_text(errors="replace")
-            result = verdict(rows, text)
-            if self.live and self.compare and "pr" in item and result[0] != "error":
-                self.compare.record(head, item, text)
-            self.post(head, *result)
+            try:
+                parsed = attempts(summary.read_text(errors="replace"))
+                result = verdict(rows, parsed)
+            except ValueError:
+                result = ("error", "malformed test results")
         else:
-            self.post(head, "error", f"incomplete run, {job['state']}, exit {job.get('exit')}")
+            result = ("error", f"incomplete run, {job['state']}, exit {job.get('exit')}")
+        if self.live and self.compare and "pr" in item:
+            if result[0] == "error":
+                self.compare.terminal(head, item, "incomplete", reason=result[1])
+            else:
+                self.compare.record(head, item, parsed)
+        self.post(head, *result)
         item["job"] = None
 
     def cancel(self, job):
@@ -350,6 +343,10 @@ class Runner:
             if not pr["isCrossRepository"]:
                 head = pr["headRefOid"]
                 train = is_train(pr)
+                if train and self.compare and (self.heads.get(head, {}).get("shadow") or
+                                               self.compare.private_head(head)):
+                    self.compare.shared_train(head, pr["number"])
+                    continue
                 active[head] = active.get(head, False) or train
                 if self.compare and pr["baseRefName"] == "main" and (
                         head not in self.pulls or train or (not active[head] and self.pulls[head]["isDraft"])):
@@ -390,7 +387,7 @@ class Runner:
                 state = "exited"
             if superseded:
                 if self.live and self.compare and item.get("shadow"):
-                    self.compare.retire(head)
+                    self.compare.terminal(head, item, "superseded")
                 if job and self.live:
                     self.post(head, "error", "cancelled: superseded or closed")
                 del self.heads[head]
@@ -425,7 +422,8 @@ class Runner:
                 if self.compare.ready(head):
                     self.start(head, False, None, shadow=True)
                     self.save()
-                    return
+                    if self.heads[head]["job"]:
+                        return
 
 
 def is_train(pr):
