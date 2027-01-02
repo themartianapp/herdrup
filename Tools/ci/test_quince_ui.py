@@ -93,22 +93,23 @@ class Selection(unittest.TestCase):
 
 class Verdict(unittest.TestCase):
     def test_all_passed(self):
-        self.assertEqual(q.verdict(ROWS, "T000-r1\tPASS\nT001-r1\tSKIP\nT002-r1\tPASS\n"), ("success", "2 passed, 1 skipped"))
+        self.assertEqual(q.verdict(ROWS, q.attempts("T000-r1\tPASS\nT001-r1\tSKIP\nT002-r1\tPASS\n")), ("success", "2 passed, 1 skipped"))
 
     def test_a_pass_on_the_retry_counts(self):
-        self.assertEqual(q.verdict(ROWS[:1], "T000-r1\tFAIL\nT000-r2\tPASS\n")[0], "success")
+        self.assertEqual(q.verdict(ROWS[:1], q.attempts("T000-r1\tFAIL\nT000-r2\tPASS\n"))[0], "success")
+        self.assertEqual(q.verdict(ROWS[:1], q.attempts("T000-r1\tFAIL\nT000-r2\tSKIP\n"))[0], "failure")
 
     def test_failures_are_named(self):
-        self.assertEqual(q.verdict(ROWS, "T000-r1\tPASS\nT001-r1\tCRASH\nT001-r2\tFAIL\nT002-r1\tTIMEOUT\n"),
+        self.assertEqual(q.verdict(ROWS, q.attempts("T000-r1\tPASS\nT001-r1\tCRASH\nT001-r2\tFAIL\nT002-r1\tTIMEOUT\n")),
                          ("failure", "2 of 3 failed: testSend, testScroll"))
 
     def test_a_missing_result_is_never_a_success(self):
-        self.assertEqual(q.verdict(ROWS, "T000-r1\tPASS\n"), ("error", "2 of 3 tests have no result, 0 failed"))
+        self.assertEqual(q.verdict(ROWS, q.attempts("T000-r1\tPASS\n")), ("error", "2 of 3 tests have no result, 0 failed"))
 
     def test_many_failures_fit_a_status(self):
         for count in range(1, 60):
             rows = [(f"ChatTests/testNumber{n}WithAName", "iphone") for n in range(count)]
-            state, text = q.verdict(rows, "".join(f"T{n:03}-r1\tFAIL\n" for n in range(count)))
+            state, text = q.verdict(rows, q.attempts("".join(f"T{n:03}-r1\tFAIL\n" for n in range(count))))
             self.assertEqual(state, "failure")
             self.assertLessEqual(len(text), 140)
             named = text.count("testNumber")
@@ -534,6 +535,61 @@ class Pass(unittest.TestCase):
             self.comparison_runner().pass_once()
             self.assertIsNone(self.comparison_runner().heads[HEAD]["job"])
             self.assertEqual(self.statuses(), [])
+
+    def test_failed_private_build_survives_merge_and_restart_as_incomplete(self):
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: True
+        runner.pass_once()
+        self.jobs = [{"id": "job-a", "state": "exited", "exit": 1}]
+        self.comparison_runner().pass_once()
+        self.opened = []
+        self.comparison_runner().pass_once()
+        receipt = json.loads((runner.compare.dir / (HEAD + ".json")).read_text())
+        self.assertEqual(receipt["result"], "incomplete")
+        self.assertIn("exit 1", receipt["reason"])
+        self.assertEqual((receipt["pr"], receipt["selected"]), (1, len(ROWS)))
+        self.opened = [self.pull(1, HEAD)]
+        self.comparison_runner().pass_once()
+        self.assertIsNone(self.comparison_runner().heads[HEAD]["job"])
+        self.assertEqual(self.statuses(), [])
+
+    def test_train_arriving_during_and_after_private_work_gets_no_public_result(self):
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: True
+        runner.pass_once()
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.opened.append(self.pull(2, HEAD, "train/shared"))
+        self.comparison_runner().pass_once()
+        self.assertNotIn(("fleet-job", "cancel", "job-a"), self.calls)
+        self.jobs[0].update(state="exited", exit=1)
+        self.comparison_runner().pass_once()
+        self.opened = []
+        self.comparison_runner().pass_once()
+        self.opened = [self.pull(3, HEAD, "train/later")]
+        self.comparison_runner().pass_once()
+        for number in (2, 3):
+            receipt = json.loads((runner.compare.dir / "trains" / f"{number}-{HEAD}.json").read_text())
+            self.assertEqual(receipt["result"], "unavailable")
+            self.assertNotIn("exit", str(receipt))
+        self.assertEqual(self.statuses(), [])
+        self.assertNotIn(HEAD, self.comparison_runner().heads)
+
+    def test_unfetchable_private_head_yields_to_next_eligible_head(self):
+        other = "c" * 40
+        self.opened = [self.pull(1, HEAD), self.pull(2, other)]
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: True
+        def select(head, full, _):
+            if full and head == HEAD:
+                raise q.subprocess.CalledProcessError(1, ["git", "fetch"])
+            return ROWS if full else None
+        runner.rows_for = select
+        runner.pass_once()
+        self.assertTrue(runner.heads[HEAD]["waiting"])
+        self.assertEqual(runner.heads[other]["job"], "job-a")
+        self.assertEqual(self.statuses(), [])
 
     def test_head_moved_while_preparing_shadow_never_submits(self):
         self.opened = [self.pull(1, HEAD)]
