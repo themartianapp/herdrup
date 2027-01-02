@@ -209,14 +209,22 @@ extension GuestPushRoute {
 }
 
 extension AgentFolder {
-    /// The member names a guest of this folder would see now, in folder order: agents in
-    /// `rows` with a live pane that are local, not archived, not moving between sessions,
-    /// and named in `members` (the host's guest eligibility rule).
-    public func guestVisibleMembers(in rows: [AgentRow]) -> [String] {
-        let eligible = Set(rows.lazy
-            .filter { $0.isLive && $0.info.machineID == nil && !$0.info.isArchived && $0.info.sessionTransfer == nil }
-            .compactMap(\.info.name))
-        var seen = Set<String>()
-        return members.filter { eligible.contains($0) && seen.insert($0).inserted }
+    /// The agents a guest of this folder would see now, in folder order: agents in `rows`
+    /// with a live pane that are local, not archived, not moving between sessions, and named
+    /// in `members` (the host's guest eligibility rule).
+    public func guestVisibleAgents(in rows: [AgentRow]) -> [AgentInfo] {
+        var eligible: [String: AgentInfo] = [:]
+        for row in rows where row.isLive && row.info.machineID == nil && !row.info.isArchived
+            && row.info.sessionTransfer == nil {
+            if let name = row.info.name, eligible[name] == nil { eligible[name] = row.info }
+        }
+        return members.compactMap { eligible.removeValue(forKey: $0) }
+    }
+
+    /// How many of its agents sleep (archived) in `rows`: a guest sees them only once awake.
+    public func asleepCount(in rows: [AgentRow]) -> Int {
+        let asleep = rows.filter { $0.info.machineID == nil && $0.info.isArchived }.compactMap(\.info.name)
+        return Set(asleep).intersection(members)
+            .subtracting(guestVisibleAgents(in: rows).compactMap(\.name)).count
     }
 }

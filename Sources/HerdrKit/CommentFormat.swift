@@ -28,6 +28,8 @@ public struct CommentItem: Identifiable, Equatable, Hashable, Sendable {
     public let kind: CommentTargetKind
     /// The person's own words (placed outside `<untrusted-page-context>`).
     public var note: String
+    /// The agent's file the comment is about (PDF, picture or page), so the agent can open it.
+    public let filePath: String?
     /// Relative URL path (for `page` targets). Treated as untrusted page data.
     public let urlPath: String?
     /// Viewport `[width, height]` in CSS points (for `page` targets).
@@ -53,6 +55,7 @@ public struct CommentItem: Identifiable, Equatable, Hashable, Sendable {
         id: Int,
         kind: CommentTargetKind,
         note: String,
+        filePath: String? = nil,
         urlPath: String? = nil,
         viewport: [Int]? = nil,
         selector: String? = nil,
@@ -67,6 +70,7 @@ public struct CommentItem: Identifiable, Equatable, Hashable, Sendable {
         self.id = id
         self.kind = kind
         self.note = note
+        self.filePath = filePath
         self.urlPath = urlPath
         self.viewport = viewport
         self.selector = selector
@@ -353,6 +357,18 @@ public enum CommentSanitizer {
         return stripClosingContextTag(clamped).trimmingCharacters(in: .whitespaces)
     }
 
+    /// The exact path of a file, or nil. A path cannot be cleaned without naming another file, so one
+    /// with hidden characters or our closing tag is left out. JSON quotes the rest.
+    static func fileLocator(_ path: String?) -> String? {
+        guard let path, !path.isEmpty, path.utf16.count <= 4096,
+              !path.unicodeScalars.contains(where: {
+                  isDisallowedControlOrInvisible($0) || $0.value == 0x2028 || $0.value == 0x2029
+              }),
+              stripClosingContextTag(path) == path
+        else { return nil }
+        return path
+    }
+
     /// Cleans the user's own note so it cannot accidentally inject a fake closing tag or invisible controls.
     public static func sanitizeUserNote(_ raw: String) -> String {
         var filtered = String.UnicodeScalarView()
@@ -484,6 +500,7 @@ public enum CommentMessageFormatter {
             wireItems.append(WireContextItem(
                 id: number,
                 kind: item.kind.rawValue,
+                filePath: CommentSanitizer.fileLocator(item.filePath),
                 urlPath: item.urlPath.map { CommentSanitizer.sanitizeField($0, maxLength: CommentSanitizer.maxURLPathLength) },
                 viewport: item.viewport,
                 selector: item.selector.map { CommentSanitizer.sanitizeField($0, maxLength: CommentSanitizer.maxSelectorLength) },
@@ -523,6 +540,7 @@ public enum CommentMessageFormatter {
     private struct WireContextItem: Encodable {
         let id: Int
         let kind: String
+        let filePath: String?
         let urlPath: String?
         let viewport: [Int]?
         let selector: String?
@@ -536,6 +554,7 @@ public enum CommentMessageFormatter {
 
         enum CodingKeys: String, CodingKey {
             case id, kind, viewport, selector, role, label, rect, page, attachment
+            case filePath = "file_path"
             case urlPath = "url_path"
             case textExcerpt = "text_excerpt"
             case normalizedRect = "normalized_rect"

@@ -139,12 +139,25 @@ public enum ChatFileLinks {
         normalizeFilePath(raw, allowBare: allowBare, fromLink: fromLink, allowSpaces: false)
     }
 
-    private static func normalizeFilePath(
-        _ raw: String,
-        allowBare: Bool,
-        fromLink: Bool,
-        allowSpaces: Bool
-    ) -> String? {
+    /// The path of a tapped link, also of a file `normalizeFilePath` does not take: a PDF, a type the app does not
+    /// know, a hidden file, a folder. The opener shows it or says why not. `nil` for an address, also one without a
+    /// scheme (`example.com/docs`, `localhost:3000`), and for a heading.
+    public static func linkedPath(_ href: String) -> String? {
+        guard var path = namedPath(href, fromLink: true, allowSpaces: false)?.path else { return nil }
+        while path.hasPrefix("./"), path.count > 2 { path = String(path.dropFirst(2)) }
+        // Without a port: `127.0.0.1:8080/docs` is an address too.
+        let first = String(path.prefix { $0 != "/" }).replacingOccurrences(of: ":[0-9]+$", with: "", options: .regularExpression)
+        if looksLikeDomainSegment(first) { return nil }
+        let numbers = first.split(separator: ".", omittingEmptySubsequences: false)
+        if numbers.count == 4, numbers.allSatisfy({ UInt8($0) != nil }) { return nil }
+        // `main.c:10` is a file, `localhost:3000` and `tel:123` are not.
+        if hasURIScheme(href.trimmingCharacters(in: .whitespacesAndNewlines)), !path.contains("."), !path.contains("/") { return nil }
+        return path
+    }
+
+    /// The path a raw path or link target names, without `file://`, query, heading and line numbers, and whether it
+    /// was percent-decoded. `nil` for an address, a heading, an e-mail address or a path of another computer.
+    private static func namedPath(_ raw: String, fromLink: Bool, allowSpaces: Bool) -> (path: String, decoded: Bool)? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if fromLink, s.hasPrefix("<"), s.hasSuffix(">"), s.count >= 2 {
             s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -180,22 +193,28 @@ public enum ChatFileLinks {
 
         guard !s.isEmpty, s.utf8.count <= maxPathLength, !ChatFilePolicy.hasControlOrBidiChars(s) else { return nil }
 
-        // Reject Windows drive paths, backslashes, and home-relative paths (unsupported by ChatFilePolicy).
-        if s.contains("\\") || ChatFilePolicy.isWindowsDrivePath(s) || s.hasPrefix("~") {
-            return nil
-        }
+        // Reject Windows drive paths and backslashes (unsupported by ChatFilePolicy).
+        if s.contains("\\") || ChatFilePolicy.isWindowsDrivePath(s) { return nil }
 
         // Strip line/column suffixes (`#L10-L20`, `:42:10`).
         s = stripLineHashSuffix(s)
         s = stripLineColonSuffix(s)
 
-        guard !s.isEmpty, !s.hasSuffix("/") else { return nil }
-        if isEmail(s) { return nil }
+        return s.isEmpty || s.hasPrefix("//") || isEmail(s) ? nil : (s, decoded)
+    }
+
+    private static func normalizeFilePath(
+        _ raw: String,
+        allowBare: Bool,
+        fromLink: Bool,
+        allowSpaces: Bool
+    ) -> String? {
+        guard let (s, decoded) = namedPath(raw, fromLink: fromLink, allowSpaces: allowSpaces),
+              !s.hasPrefix("~"), !s.hasSuffix("/") else { return nil }
 
         // Normalize POSIX path prefix.
         let prefix: String
         var rest: String
-        if s.hasPrefix("//") { return nil }
         if s.hasPrefix("/") {
             prefix = "/"
             rest = String(s.dropFirst())

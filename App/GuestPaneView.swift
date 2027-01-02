@@ -1,6 +1,7 @@
 import Combine
 import HerdrKit
 import SwiftUI
+import UIKit
 
 /// A guest's view of the one agent shared with them: the live terminal, view only, and a
 /// composer whose messages and files reach the agent under the guest's name. While the
@@ -360,6 +361,8 @@ struct GuestPaneView: View {
         .equatable()
         .environment(\.openChatFile, guestOpenChatFile)
         .environment(\.chatFileSourceProvider, guestChatFileSource)
+        .environment(\.chatFileWorkingDirectory, matchedAgent?.workingDirectory)
+        .modifier(FileRefusalAlert(tools: tools))
         .onAppear {
             topicsModel.connect(inboxChat: chatModel)
             // A started topic that ended before its first turn (gone from the
@@ -813,7 +816,7 @@ struct GuestPaneView: View {
     }
 
     private func openChatFile(_ path: String) {
-        guard guestToolsCapable else { return }
+        guard guestToolsCapable, !tools.refuses(path, cwd: matchedAgent?.cwd) else { return }
         if showingTopics { tab = .chat }
         showTool(.preview)
         tools.open(path, agent: matchedAgent, client: client, isGuest: true)
@@ -1031,16 +1034,12 @@ struct GuestPaneView: View {
                     }
                 }
                 PaneHeaderRefreshButton(identifier: "guest-refresh",
-                                        refreshing: showingChat && chatModel.manualRefreshing) {
+                                        refreshing: (showingChat && chatModel.manualRefreshing)
+                                            || (showingTopics && topicsModel.manualRefreshing)) {
                     if showingChat {
                         Task { await chatModel.manualRefresh(client: client) }
                     } else if showingTopics {
-                        Task {
-                            await topicsModel.refresh(client: client)
-                            if let topic = topicsModel.selectedTopicID {
-                                await topicsModel.chatModel(for: topic).manualRefresh(client: client)
-                            }
-                        }
+                        Task { await topicsModel.manualRefresh(client: client) }
                     } else {
                         streamGen += 1
                         Task { await refresh() }
@@ -1066,60 +1065,52 @@ struct GuestPaneView: View {
     /// (`agent.read`) and the guest's own text size on the Terminal tab, and this share's
     /// notifications (GuestPushCenter, as in Guest Settings) on every tab.
     private var actionsMenu: some View {
-        Menu {
-            if showingTerminal {
-                TerminalCopyMenuSection(client: client, paneID: displayAccess.agentTarget)
-            }
-            // Chat size remains available even when the host cannot resize the terminal.
-            if showingChat || (showingTerminal && !resizeRefused &&
-                               (availability == .running || availability == .connecting)) {
-                TerminalTextSizeMenuSection(
-                    increaseID: "guest-font-increase", decreaseID: "guest-font-decrease",
-                    onIncrease: {
-                        if showingChat { chatFontSize = ChatTextSize.stepped(chatFontSize, by: 1) }
-                        else { terminalFontSize = GuestTerminalSize.stepped(terminalFontSize, by: 1) }
-                    },
-                    onDecrease: {
-                        if showingChat { chatFontSize = ChatTextSize.stepped(chatFontSize, by: -1) }
-                        else { terminalFontSize = GuestTerminalSize.stepped(terminalFontSize, by: -1) }
-                    },
-                    onReset: {
-                        if showingChat { chatFontSize = ChatTextSize.defaultPoints }
-                        else { terminalFontSize = GuestTerminalSize.defaultPoints }
-                    })
-            }
-            if showingChat {
-                Button {
-                    showDetails.toggle()
-                } label: {
-                    Label(showDetails ? "Hide details" : "Show details",
-                          systemImage: showDetails ? "text.line.first.and.arrowtriangle.forward" : "list.bullet")
-                }
-                .accessibilityIdentifier("chat-toggle-details")
-                Button {
-                    foldAgentMessages.toggle()
-                } label: {
-                    Label(foldAgentMessages ? "Show agent messages in full" : "Fold agent messages",
-                          systemImage: foldAgentMessages ? "bubble.left.and.bubble.right" : "text.bubble")
-                }
-                .accessibilityIdentifier("chat-toggle-fold-agent-messages")
-            }
-            if let action = guestPush.status(for: access).action {
-                Button { runPushAction(action) } label: {
-                    switch action {
-                    case .turnOff: Label("Turn off notifications", systemImage: "bell.slash")
-                    case .turnOn: Label("Turn on notifications", systemImage: "bell")
-                    case .openSettings: Label("Allow notifications in Settings", systemImage: "gear")
-                    case .retry: Label("Retry notifications", systemImage: "arrow.clockwise")
-                    }
-                }
-                .accessibilityIdentifier("guest-notifications")
-            }
-        } label: {
-            PaneActionsMenuLabel(notificationsOff: notificationsOff)
+        StableActionsMenu(title: "More actions", identifier: "guest-actions",
+                          value: notificationsOff ? "Notifications off" : "Notifications on",
+                          items: { actionsMenuItems() }) { pressed in
+            PaneActionsMenuLabel(notificationsOff: notificationsOff, pressed: pressed)
         }
-        .accessibilityIdentifier("guest-actions")
-        .accessibilityValue(notificationsOff ? "Notifications off" : "Notifications on")
+    }
+
+    /// The ⋯ menu's entries, asked for each time it opens.
+    private func actionsMenuItems() -> [UIMenuElement] {
+        var items: [UIMenuElement] = []
+        if showingTerminal {
+            items.append(PaneActionsMenuItems.copySection(client: client, paneID: displayAccess.agentTarget))
+        }
+        // Chat size remains available even when the host cannot resize the terminal.
+        if showingChat || (showingTerminal && !resizeRefused &&
+                           (availability == .running || availability == .connecting)) {
+            items.append(PaneActionsMenuItems.textSizeSection(
+                increaseID: "guest-font-increase", decreaseID: "guest-font-decrease",
+                onIncrease: {
+                    if showingChat { chatFontSize = ChatTextSize.stepped(chatFontSize, by: 1) }
+                    else { terminalFontSize = GuestTerminalSize.stepped(terminalFontSize, by: 1) }
+                },
+                onDecrease: {
+                    if showingChat { chatFontSize = ChatTextSize.stepped(chatFontSize, by: -1) }
+                    else { terminalFontSize = GuestTerminalSize.stepped(terminalFontSize, by: -1) }
+                },
+                onReset: {
+                    if showingChat { chatFontSize = ChatTextSize.defaultPoints }
+                    else { terminalFontSize = GuestTerminalSize.defaultPoints }
+                }))
+        }
+        if showingChat {
+            items += PaneActionsMenuItems.chatEntries(showDetails: $showDetails,
+                                                      foldAgentMessages: $foldAgentMessages)
+        }
+        if let action = guestPush.status(for: access).action {
+            let (title, systemImage): (String, String) = switch action {
+            case .turnOff: ("Turn off notifications", "bell.slash")
+            case .turnOn: ("Turn on notifications", "bell")
+            case .openSettings: ("Allow notifications in Settings", "gear")
+            case .retry: ("Retry notifications", "arrow.clockwise")
+            }
+            items.append(UIAction.entry(title, systemImage: systemImage,
+                                        identifier: "guest-notifications") { runPushAction(action) })
+        }
+        return items
     }
 
     private func runPushAction(_ action: GuestPushAction) {

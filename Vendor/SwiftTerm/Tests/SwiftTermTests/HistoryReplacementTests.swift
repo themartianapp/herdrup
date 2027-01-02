@@ -75,6 +75,105 @@ private let retainedModes: [(String, String)] = [
     ("synchronized output mode (DEC 2026)", "\u{1b}[?2026h"),
 ]
 
+/// A polled `pane.read`: every recent row, the newest last.
+private func snapshot (_ lines: [String]) -> ArraySlice<UInt8> {
+    ArraySlice (lines.joined (separator: "\r\n").utf8)
+}
+
+private func numbered (_ range: ClosedRange<Int>) -> [String] {
+    range.map { "line \($0)" }
+}
+
+private func scrollUp (_ terminal: Terminal, to row: Int) {
+    terminal.userScrolling = true
+    terminal.normalBuffer.yDisp = row
+}
+
+/// herdrup #1612: an ordinary server's pane is read again and again, each read holding
+/// up to 1,000 rows that overlap the one before.
+@Suite("herdr polled snapshots")
+struct PolledSnapshotTests {
+
+    @Test("the same snapshot twice holds every row once")
+    func sameSnapshotTwice () {
+        let terminal = makeTerminal ()
+        terminal.replaceContents (snapshot (numbered (1...60)))
+        terminal.replaceContents (snapshot (numbered (1...60)))
+        #expect (normalText (terminal) == numbered (1...60))
+    }
+
+    @Test("new rows are added once, and a line printed twice on purpose stays twice")
+    func repeatedLineIsKept () {
+        let terminal = makeTerminal ()
+        let first = numbered (1...40) + ["same", "same"]
+        terminal.replaceContents (snapshot (first))
+        terminal.replaceContents (snapshot (first + ["same", "end"]))
+        #expect (normalText (terminal) == first + ["same", "end"])
+    }
+
+    @Test("at the 1,000-row limit the oldest row goes and the marker stays once")
+    func limitWithMarker () {
+        let terminal = makeTerminal ()
+        var all = numbered (1...1100)
+        all [500] = "MARKER"
+        for end in [1000, 1001, 1100] {
+            terminal.replaceContents (snapshot (Array (all [(end - 1000)..<end])))
+        }
+        #expect (normalText (terminal) == Array (all [100..<1100]))
+        #expect (normalText (terminal).filter { $0 == "MARKER" }.count == 1)
+    }
+
+    @Test("a reader keeps the rows being read, below and at the limit")
+    func readerStays () {
+        let terminal = makeTerminal ()
+        terminal.replaceContents (snapshot (numbered (1...1000)))
+        scrollUp (terminal, to: 300)
+        terminal.replaceContents (snapshot (numbered (31...1030)))
+        #expect (terminal.normalBuffer.yDisp == 270)
+        #expect (normalText (terminal) [terminal.normalBuffer.yDisp] == "line 301")
+
+        let short = makeTerminal ()
+        short.replaceContents (snapshot (numbered (1...200)))
+        scrollUp (short, to: 50)
+        short.replaceContents (snapshot (numbered (1...230)))
+        #expect (short.normalBuffer.yDisp == 50)
+    }
+
+    @Test("a reader stays when rows below the first one were redrawn")
+    func readerStaysWhenTheScreenBelowChanges () {
+        let terminal = makeTerminal ()
+        terminal.replaceContents (snapshot (numbered (1...100)))
+        scrollUp (terminal, to: 70)
+        var next = numbered (6...105)
+        next [70] = "redrawn"
+        terminal.replaceContents (snapshot (next))
+        #expect (normalText (terminal) [terminal.normalBuffer.yDisp] == "line 71")
+    }
+
+    @Test("a reader whose rows are gone gets a valid row, and the tail is still followed")
+    func readerRowsGone () {
+        let terminal = makeTerminal ()
+        terminal.replaceContents (snapshot (numbered (1...200)))
+        scrollUp (terminal, to: 150)
+        terminal.replaceContents (snapshot (["cleared"]))
+        #expect (terminal.normalBuffer.yDisp == 0)
+
+        let tail = makeTerminal ()
+        tail.replaceContents (snapshot (numbered (1...200)))
+        tail.replaceContents (snapshot (numbered (1...300)))
+        #expect (tail.normalBuffer.yDisp == tail.normalBuffer.yBase)
+        #expect (normalText (tail).last == "line 300")
+    }
+
+    @Test("a selection learns how far its rows moved without a reader")
+    func selectionShift () {
+        let terminal = makeTerminal ()
+        terminal.replaceContents (snapshot (numbered (1...100)))
+        #expect (terminal.replaceContents (snapshot (numbered (4...103)), tracking: true) == 3)
+        #expect (terminal.replaceContents (snapshot (["cleared"]), tracking: true) == nil)
+    }
+}
+
 @Suite("herdr history replacement")
 struct HistoryReplacementTests {
 

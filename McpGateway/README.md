@@ -27,8 +27,10 @@ grant and serves only the MCP method set on the granted agents.
 | `GET /v1/mcp/requests/R` | App bearer: `{client_name, redirect_host, device_pub, expires_ms}`. The human code is deliberately absent |
 | `POST /v1/mcp/requests/R/approve` | App bearer: `{code, label, machines: [{host_id, node_pub, relay_url, grant_id, machine_label, agent_count}]}` (1–16 machines). A wrong `code` is 403 `{error: "wrong_code", attempts_left}`; the fifth wrong code denies the request. 409 once the request is no longer pending |
 | `POST /v1/mcp/requests/R/deny` | App bearer |
-| `GET /v1/mcp/connections` | App bearer: `[{cid, label, client_name, machines, created_ms, last_used_ms, ended_ms, end_reason}]`, live and ended |
+| `GET /v1/mcp/connections` | App bearer: `[{cid, label, client_name, machines, created_ms, last_used_ms, ended_ms, end_reason, device_pub, can_edit_machines}]`, live and ended. `device_pub` is null until the client's first call |
 | `PATCH /v1/mcp/connections/:cid` | App bearer: `{label}` |
+| `POST /v1/mcp/connections/:cid/machines` | App bearer: `{machines: [...]}`, each as in an approval plus an optional `replaces_grant_id`. Adds all of them to a live connection or none; the same call again is fine. 409 `{error: "duplicate_grant"}` if a `grant_id` already belongs to another host on the connection. The app creates the grants first |
+| `DELETE /v1/mcp/connections/:cid/machines/:grant_id` | App bearer: takes one machine off a live connection, never the last. The app revokes the grant first |
 | `DELETE /v1/mcp/connections/:cid` | App bearer: deletes the connection, live or ended, and with it every token that names it. The app revokes the herdr grants itself first. |
 | `POST /mcp` | MCP Streamable HTTP, stateless, JSON responses. `GET /mcp` is 405 |
 | `POST /v1/mcp/invites` | App bearer: a draft invite, `{invite_id, device_pub, expires_ms, url}`. `url` is `https://mcp.herdrup.app/i/S/mcp`, the only time the gateway hands out `S`. 409 `{error: "too_many_invites"}` at 20 open invites |

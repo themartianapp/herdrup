@@ -70,10 +70,13 @@ herdr's JSON API exposes both, so panes and agents become real UI objects instea
   Gram's permission-checked, size-bounded download and existing viewer; unrecognized instructions
   remain visible as text.
   The model baseline (with omp's effort, e.g. `claude-opus-5-5 · high`), working dots, checklist
-  and completion divider use current session metadata. A blocked checklist item shows its pause
-  icon without the blocker text. A Subagents card lists the subagents omp's `task` tool runs
+  and completion divider use current session metadata. The checklist is a card by topic: the topic in
+  progress is open and says what is left, the others are one line each, and finished tasks fold
+  away. A blocked task shows a ring with a line, without the blocker text. Messages from the
+  agent's helpers stand together in one card, a line per helper that opens to its messages.
+  A Helpers card lists the subagents omp's `task` tool runs
   (what each does now and for how long; finished ones fold into one line), and an owner can open
-  a subagent's own conversation read-only. A Gitmoot review card lists the reviews the agent
+  a subagent's own conversation read-only. A Reviews card lists the reviews the agent
   requested with `gitmoot review request` (the pull request, the reviewer, where gitmoot runs it:
   this machine and its hostname, or a remote sandbox and its template; how long a pending one has
   run, else its verdict and findings), and an owner can open a review's conversation read-only.
@@ -128,7 +131,10 @@ herdr's JSON API exposes both, so panes and agents become real UI objects instea
   get a one-use invite (QR code or a short link; the relay keeps the invite encrypted under a
   key only the link carries), watch the live terminal and message the agent through a relay,
   end to end encrypted, with every message labelled `<name> (via HerdrUp):`. Settings →
-  Shared access lists who has access on each machine, revokes it, and shows the activity log.
+  Shared lists one row per person, with their chats and AI apps on every machine and any link
+  not opened yet, stops all of it at once, and shows the activity log. Signed in to HerdrUp, the
+  same link is also the MCP address for an AI app; otherwise it is for the chat only and the
+  sheet says why. A folder gives AI apps the agents in it at that moment.
   When the host serves it, a guest of an omp agent also gets a Chat tab (no notes). Guests
   answer the agent's questions as the owner does: the chat's answer buttons, and for plan
   approvals, permission prompts and multi-part questions the owner's menu keys (arrows, Tab,

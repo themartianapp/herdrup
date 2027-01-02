@@ -196,7 +196,7 @@ enum ComposerTextMetrics {
 /// What each child of `AdaptiveComposerLayout` is, so optional children (the attachment
 /// strip, the recording strip, the keyboard button) can come and go without the others
 /// being misplaced.
-enum ComposerRole { case field, recording, accessory, leading, actions }
+enum ComposerRole { case start, field, recording, accessory, leading, actions }
 
 private struct ComposerRoleKey: LayoutValueKey {
     static let defaultValue = ComposerRole.field
@@ -208,8 +208,8 @@ extension View {
     }
 }
 
-/// One row at rest — text, then the leading tool and the actions on the right — and,
-/// once `expanded`, the text at full width with the attachment strip and a toolbar
+/// One row at rest — the "/" button where there is one, text, then the leading tool and the
+/// actions on the right — and, once `expanded`, the text at full width with the attachment strip and a toolbar
 /// (leading tool left, actions right) underneath.
 ///
 /// A single Layout rather than two view trees: switching trees would rebuild the text
@@ -246,8 +246,9 @@ struct AdaptiveComposerLayout: Layout {
             return subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil))
         }
         let field = index(.field), recording = index(.recording), accessory = index(.accessory)
-        let leading = index(.leading), actions = index(.actions)
+        let leading = index(.leading), actions = index(.actions), start = index(.start)
         let actionsSize = size(actions)
+        let startSize = size(start)
         let leadingSize = size(leading)
         var frames: [(Int, CGRect)] = []
 
@@ -260,31 +261,34 @@ struct AdaptiveComposerLayout: Layout {
         }
 
         /// The text and the recording strip stacked in a column `columnWidth` wide.
-        func column(originY: CGFloat, width columnWidth: CGFloat) -> CGFloat {
+        func column(originX: CGFloat = 0, originY: CGFloat, width columnWidth: CGFloat) -> CGFloat {
             let fieldSize = size(field, width: columnWidth)
             let recordingSize = size(recording, width: columnWidth)
             if let field {
-                frames.append((field, CGRect(x: 0, y: originY, width: columnWidth, height: fieldSize.height)))
+                frames.append((field, CGRect(x: originX, y: originY, width: columnWidth, height: fieldSize.height)))
             }
             guard let recording else { return fieldSize.height }
             if recordingReplacesField {
                 let height = max(fieldSize.height, recordingSize.height)
-                frames.append((recording, CGRect(x: 0, y: originY + (height - recordingSize.height) / 2,
+                frames.append((recording, CGRect(x: originX, y: originY + (height - recordingSize.height) / 2,
                                                  width: columnWidth, height: recordingSize.height)))
                 return height
             }
             let y = originY + fieldSize.height + Self.recordingGap
-            frames.append((recording, CGRect(x: 0, y: y, width: columnWidth, height: recordingSize.height)))
+            frames.append((recording, CGRect(x: originX, y: y, width: columnWidth, height: recordingSize.height)))
             return fieldSize.height + Self.recordingGap + recordingSize.height
         }
 
         if !expanded {
             let trailing = actionsSize.width + (leading == nil ? 0 : leadingSize.width + Self.rowGap)
-            let columnWidth = max(0, width - trailing - Self.rowGap)
+            let columnWidth = max(0, width - startSize.width - trailing - Self.rowGap)
             // A single line sits centred against the buttons.
             let stackHeight = columnHeight(columnWidth)
             let rowHeight = max(stackHeight, actionsSize.height, leadingSize.height)
-            _ = column(originY: (rowHeight - stackHeight) / 2, width: columnWidth)
+            _ = column(originX: startSize.width, originY: (rowHeight - stackHeight) / 2, width: columnWidth)
+            if let start {
+                frames.append((start, CGRect(origin: CGPoint(x: 0, y: rowHeight - startSize.height), size: startSize)))
+            }
             if let actions {
                 frames.append((actions, CGRect(x: width - actionsSize.width, y: rowHeight - actionsSize.height,
                                                width: actionsSize.width, height: actionsSize.height)))
@@ -312,8 +316,12 @@ struct AdaptiveComposerLayout: Layout {
             y += accessorySize.height + Self.toolbarGap
         }
         let rowHeight = max(actionsSize.height, leadingSize.height)
+        if let start {
+            frames.append((start, CGRect(origin: CGPoint(x: 0, y: y + (rowHeight - startSize.height) / 2),
+                                         size: startSize)))
+        }
         if let leading {
-            frames.append((leading, CGRect(x: 0, y: y + (rowHeight - leadingSize.height) / 2,
+            frames.append((leading, CGRect(x: startSize.width, y: y + (rowHeight - leadingSize.height) / 2,
                                            width: leadingSize.width, height: leadingSize.height)))
         }
         if let actions {
@@ -355,6 +363,9 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
     /// hidden view cannot report that its width went back to zero.
     var showsLeading = false
     var isRecording = false
+    /// Opens the agent's "/" commands; nil shows no button for them. Hosts set it only while
+    /// the text is empty, so it never takes width from typed text.
+    var onCommands: (() -> Void)?
     @ViewBuilder var field: (CGFloat?) -> Field
     @ViewBuilder var accessory: () -> Accessory
     @ViewBuilder var leading: () -> Leading
@@ -451,6 +462,16 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         let listening = isRecording && meter.startedAt != nil
         let replacesField = (listening || preview != nil) && trimmedEmpty
         AdaptiveComposerLayout(expanded: expanded, recordingReplacesField: replacesField) {
+            if let onCommands {
+                Button(action: onCommands) {
+                    ComposerActionIcon(image: Image("ComposerSlash"))
+                }
+                .buttonStyle(ComposerIconButtonStyle())
+                .accessibilityLabel("Commands")
+                .accessibilityIdentifier("chat-commands-button")
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                .composerRole(.start)
+            }
             field(editorHeight)
                 .padding(.leading, Self.fieldLeading)
                 .padding(.trailing, 2)
@@ -487,11 +508,13 @@ struct AdaptiveComposer<Field: View, Accessory: View, Leading: View, Actions: Vi
         .transaction(value: expanded) { resize(&$0, otherwise: rearrange) }
         .animation(rearrange, value: isRecording)
         .animation(rearrange, value: showsLeading)
+        .animation(rearrange, value: onCommands != nil)
         .transaction(value: showsHandle) { resize(&$0, otherwise: rearrange) }
         .onChange(of: wrapsNow) { _, now in wrapped = now }
         .composerSurface(focused: isFocused && !isRecording)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-card")
+        .background(alignment: .top) { edgeProbe("composer-card-top") }
         // The ring after the identifier: it draws 1 pt outside the card, and the card's frame
         // (what layout and the UI tests measure) stays the card's own.
         .composerFocusRing(focused: isFocused && !isRecording)

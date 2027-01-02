@@ -78,31 +78,21 @@ struct PaneHeaderCapsule<Content: View>: View {
 }
 
 /// Refresh the active surface; terminal callers reconnect, chat callers retain loaded history.
+/// The arrow turns while a refresh runs: that is the only sign of one (Jerry, 31 Dec).
 struct PaneHeaderRefreshButton: View {
     let identifier: String
     var refreshing = false
     let action: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
             AppHaptics.impact(.light)
             action()
         } label: {
-            ZStack {
-                if refreshing {
-                    Spinner()
-                        .transition(AppMotion.opacityTransition)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .medium))
-                        .transition(AppMotion.opacityTransition)
-                }
-            }
-            .animation(AppMotion.fade(reduceMotion: reduceMotion), value: refreshing)
-            .foregroundStyle(Palette.text)
-            .frame(width: 40, height: 44)
-            .contentShape(Rectangle())
+            TurningRefreshArrow(turning: refreshing)
+                .foregroundStyle(Palette.text)
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.barIcon)
         .hoverEffect(.highlight)
@@ -113,10 +103,38 @@ struct PaneHeaderRefreshButton: View {
     }
 }
 
+/// The refresh arrow, at `Spinner`'s pace while `turning`. It goes one whole turn at a time, so
+/// it always comes to rest upright, and a refresh that is over at once still shows one turn.
+private struct TurningRefreshArrow: View {
+    let turning: Bool
+    @State private var turns = 0
+    @Environment(\.statusMotion) private var statusMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let period = Spinner.period(reduceMotion: reduceMotion)
+        let moves = turning && Spinner.turns(statusMotion: statusMotion, testsHoldStill: UITestMotion.off)
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: 15, weight: .medium))
+            .animation(.linear(duration: period)) {
+                $0.rotationEffect(.degrees(Double(turns) * 360))
+            }
+            .geometryGroup()
+            .task(id: moves) {
+                guard moves else { return }
+                repeat {
+                    turns += 1
+                    try? await Task.sleep(for: .seconds(period))
+                } while !Task.isCancelled
+            }
+    }
+}
+
 /// The ⋯ menu's label. While this agent's notifications are off it shows a struck bell in
 /// amber, so the state reads at a glance without opening the menu.
 struct PaneActionsMenuLabel: View {
     let notificationsOff: Bool
+    let pressed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -127,54 +145,61 @@ struct PaneActionsMenuLabel: View {
             .animation(AppMotion.snappy(reduceMotion: reduceMotion), value: notificationsOff)
             .frame(width: 40, height: 44)
             .contentShape(Rectangle())
+            .modifier(BarIconPressLook(pressed: pressed))
             .onChange(of: notificationsOff) { _, _ in AppHaptics.impact(.light) }
-            .accessibilityLabel("More actions")
-            .help("More actions")
     }
 }
 
-/// ⋯ → Copy screen / Copy recent output: the pane's text as `agent.read` returns it, onto
-/// the pasteboard.
-struct TerminalCopyMenuSection: View {
-    let client: HerdrClient
-    let paneID: String
-
-    var body: some View {
-        Section {
-            Button {
+/// The ⋯ menu's entries that the owner's and the guest's page share.
+@MainActor
+enum PaneActionsMenuItems {
+    /// Copy screen / Copy recent output: the pane's text as `agent.read` returns it, onto the
+    /// pasteboard.
+    static func copySection(client: HerdrClient, paneID: String) -> UIMenu {
+        UIMenu(options: .displayInline, children: [
+            UIAction.entry("Copy screen", systemImage: "doc.on.doc") {
                 Task {
                     if let out = try? await client.read(pane: paneID, source: .visible, format: .text) {
                         UIPasteboard.general.string = out.text
                     }
                 }
-            } label: { Label("Copy screen", systemImage: "doc.on.doc") }
-            Button {
+            },
+            UIAction.entry("Copy recent output", systemImage: "doc.on.clipboard") {
                 Task {
                     if let out = try? await client.read(pane: paneID, source: .recentUnwrapped, format: .text) {
                         UIPasteboard.general.string = out.text
                     }
                 }
-            } label: { Label("Copy recent output", systemImage: "doc.on.clipboard") }
-        }
+            },
+        ])
     }
-}
 
-/// ⋯ → Text size: Increase, Decrease and Reset of the page's own terminal text size.
-struct TerminalTextSizeMenuSection: View {
-    let increaseID: String
-    let decreaseID: String
-    let onIncrease: () -> Void
-    let onDecrease: () -> Void
-    let onReset: () -> Void
+    /// Text size: Increase, Decrease and Reset of the page's own text size.
+    static func textSizeSection(increaseID: String, decreaseID: String,
+                                onIncrease: @escaping () -> Void,
+                                onDecrease: @escaping () -> Void,
+                                onReset: @escaping () -> Void) -> UIMenu {
+        UIMenu(title: "Text size", options: .displayInline, children: [
+            UIAction.entry("Increase", systemImage: "textformat.size.larger", identifier: increaseID,
+                           action: onIncrease),
+            UIAction.entry("Decrease", systemImage: "textformat.size.smaller", identifier: decreaseID,
+                           action: onDecrease),
+            UIAction.entry("Reset", systemImage: "arrow.counterclockwise", action: onReset),
+        ])
+    }
 
-    var body: some View {
-        Section("Text size") {
-            Button(action: onIncrease) { Label("Increase", systemImage: "textformat.size.larger") }
-                .accessibilityIdentifier(increaseID)
-            Button(action: onDecrease) { Label("Decrease", systemImage: "textformat.size.smaller") }
-                .accessibilityIdentifier(decreaseID)
-            Button(action: onReset) { Label("Reset", systemImage: "arrow.counterclockwise") }
-        }
+    /// Chat: Show/Hide details, and agent messages folded or in full.
+    static func chatEntries(showDetails: Binding<Bool>, foldAgentMessages: Binding<Bool>) -> [UIMenuElement] {
+        let details = showDetails.wrappedValue
+        let folded = foldAgentMessages.wrappedValue
+        return [
+            UIAction.entry(details ? "Hide details" : "Show details",
+                           systemImage: details ? "text.line.first.and.arrowtriangle.forward" : "list.bullet",
+                           identifier: "chat-toggle-details") { showDetails.wrappedValue.toggle() },
+            UIAction.entry(folded ? "Show agent messages in full" : "Fold agent messages",
+                           systemImage: folded ? "bubble.left.and.bubble.right" : "text.bubble",
+                           identifier: "chat-toggle-fold-agent-messages") { foldAgentMessages.wrappedValue.toggle() },
+        ]
     }
 }
 

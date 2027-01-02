@@ -145,18 +145,6 @@ final class McpConnectTests: XCTestCase {
 
     // MARK: - Coordinator & Gateway integration tests (desktop `desk_mcp_connect_test.go` vectors)
 
-    private func makeGatewaySession() -> (AccountSession, McpGatewayClient, StubAuthority) {
-        let authority = StubAuthority(signedIn: true)
-        let session = makeStubSession()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [AccountServiceStub.self]
-        let gwClient = McpGatewayClient(
-            baseURLOverride: URL(string: "https://mcp.test")!,
-            urlSession: URLSession(configuration: config)
-        )
-        return (session, gwClient, authority)
-    }
-
     private func testNodePub(_ seed: UInt8) -> String {
         let bytes = (0..<32).map { seed &+ UInt8($0) }
         return Data(bytes).base64EncodedString()
@@ -326,9 +314,9 @@ final class McpConnectTests: XCTestCase {
         ]
         let coordinator = McpConnectCoordinator(gateway: gwClient, machineTimeout: 5)
         let listed = await coordinator.listAgents(machines: machines)
-        XCTAssertEqual(listed.count, 1)
-        XCTAssertEqual(listed[0].machineLabel, "Capable")
-        XCTAssertEqual(listed[0].agents.map(\.terminalID), ["t1"])
+        XCTAssertEqual(listed.map(\.machineLabel), ["Capable", "Old"])
+        XCTAssertEqual(listed.map { $0.agents.map(\.terminalID) }, [["t1"], []])
+        XCTAssertEqual(listed.map(\.unavailableNote), [nil, "Old: update herdr on it to share its agents"])
 
         // 401 triggers single-flight refresh and retry on GET /v1/mcp/connections
         final class Counter: @unchecked Sendable { var attempts = 0 }
@@ -350,6 +338,563 @@ final class McpConnectTests: XCTestCase {
         let conns = try await gwClient.listConnections(session: session)
         XCTAssertEqual(conns.map(\.cid), ["c1"])
         XCTAssertEqual(counter.attempts, 2)
+    }
+
+    // MARK: - Machines behind a saved one
+
+    private func fake(
+        _ host: String, origin: String? = nil, mcpGrants: Bool = true, agents: [[String: Any]] = []
+    ) -> FakeMcpTransport {
+        let fake = FakeMcpTransport(
+            mcpGrants: mcpGrants, hostID: host, nodePub: testNodePub(UInt8(host.utf8.last ?? 1)),
+            relayURL: "https://guest.herdrup.app", agents: agents)
+        fake.originMachineID = origin
+        return fake
+    }
+
+    private func saved(_ id: String, _ label: String, _ transport: FakeMcpTransport) -> McpConnectMachine {
+        McpConnectMachine(id: id, label: label) {
+            McpMachineLink(client: HerdrClient(transport: transport), close: {})
+        }
+    }
+
+    /// An agent of `alias` as the machine in front of it lists it.
+    private func remoteAgent(
+        _ alias: String, _ label: String, _ terminal: String, origin: String? = nil, reachability: String = "reachable"
+    ) -> [String: Any] {
+        var agent: [String: Any] = [
+            "pane_id": "\(alias)/p-\(terminal)", "terminal_id": "\(alias)/\(terminal)",
+            "name": "\(alias)/Agent \(terminal)", "agent": "omp",
+            "machine_id": alias, "machine_label": label, "reachability": reachability,
+        ]
+        agent["origin_machine_id"] = origin
+        return agent
+    }
+
+    func testMachineIDHelperRoundTrips() {
+        let id = McpMachineID.encode(hub: "m1", inner: "garden")
+        XCTAssertEqual(McpMachineID.parse(id)?.hub, "m1")
+        XCTAssertEqual(McpMachineID.parse(id)?.inner, "garden")
+        XCTAssertNil(McpMachineID.parse("2F1C0E9A-6E1B-4C52-9A57-0C9B4D6F1E11"))
+        XCTAssertNil(McpMachineID.parse("m1/"))
+        XCTAssertNil(McpMachineID.parse("/garden"))
+    }
+
+    func testListsMachineBehindASavedOneWithItsLabelAndOwnTerminalIDs() async {
+        let hub = fake("host-hub", agents: [
+            ["pane_id": "p1", "terminal_id": "t1", "name": "Builder", "agent": "omp"],
+            remoteAgent("garden", "Garden Pi", "t7"),
+        ])
+        hub.behind["garden"] = fake("host-garden")
+        let listed = await McpConnectCoordinator(machineTimeout: 5).listAgents(machines: [saved("m1", "Work Mac", hub)])
+        XCTAssertEqual(listed.map(\.machineID), ["m1", "m1/garden"])
+        XCTAssertEqual(listed.map(\.machineLabel), ["Work Mac", "Garden Pi"])
+        XCTAssertEqual(listed.last?.agents.map(\.terminalID), ["t7"])
+        XCTAssertEqual(listed.last?.agents.map(\.name), ["Agent t7"])
+        XCTAssertEqual(listed.map(\.unavailable), [nil, nil])
+    }
+
+    func testMachineSeenTwiceIsListedOncePreferringTheSavedEntry() async {
+        let hubA = fake("host-a", origin: "origin-a", agents: [
+            remoteAgent("garden", "Garden Pi", "t7", origin: "origin-garden"),
+            remoteAgent("shed", "Shed", "t8", origin: "origin-shed", reachability: "unreachable"),
+        ])
+        let hubB = fake("host-b", origin: "origin-b", agents: [
+            remoteAgent("other-garden", "Garden", "t7", origin: "origin-garden"),
+            remoteAgent("other-shed", "Shed", "t8", origin: "origin-shed"),
+            remoteAgent("a", "Hub A", "t1", origin: "origin-a"),
+        ])
+        for (hub, names) in [(hubA, ["garden", "shed"]), (hubB, ["other-garden", "other-shed", "a"])] {
+            for name in names { hub.behind[name] = fake("host-\(name)") }
+        }
+        let garden = fake("host-garden", origin: "origin-garden")
+        let hubs = [saved("m1", "Hub A", hubA), saved("m2", "Hub B", hubB)]
+
+        // Seen through two: listed once, where it can share.
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+        let throughHubs = await coordinator.listAgents(machines: hubs)
+        XCTAssertEqual(throughHubs.map(\.machineID), ["m1", "m1/garden", "m2", "m2/other-shed"])
+
+        // Saved as well: the saved entry stays.
+        let all = hubs + [saved("m3", "Garden Pi", garden)]
+        let withDirect = await coordinator.listAgents(machines: all)
+        XCTAssertEqual(withDirect.map(\.machineID), ["m1", "m2", "m2/other-shed", "m3"])
+
+        // Its install ID is still known while it is offline, from earlier or from this device.
+        garden.offline = true
+        let offline = await coordinator.listAgents(machines: all)
+        XCTAssertEqual(offline.map(\.machineID), ["m1", "m2", "m2/other-shed", "m3"])
+        XCTAssertEqual(offline.last?.unavailableNote, "Garden Pi is not reachable")
+        let known = McpConnectMachine(id: "m3", label: "Garden Pi", originMachineID: "origin-garden") {
+            throw URLError(.cannotConnectToHost)
+        }
+        let fresh = await McpConnectCoordinator(machineTimeout: 5).listAgents(machines: hubs + [known])
+        XCTAssertEqual(fresh.map(\.machineID), ["m1", "m2", "m2/other-shed", "m3"])
+    }
+
+    func testMachinesThatCannotShareAreNamedWithTheReason() async {
+        let hub = fake("host-hub", agents: [
+            remoteAgent("old", "Old Box", "t1"),
+            remoteAgent("away", "Laptop", "t2"),
+            remoteAgent("gone", "Desk", "t3", reachability: "unreachable"),
+        ])
+        hub.behindErrors["old"] = APIError(
+            code: "invalid_request", message: "unknown variant `mcp.grant.list`, expected one of `ping`")
+        hub.behindErrors["away"] = APIError(code: "peer_unreachable", message: "no answer")
+        // Saved on the hub without agents: only `machine.status` names these.
+        hub.savedMachines = [
+            ["profile_id": "idle", "display_label": "Idle", "saved_state": "coordinated", "stale": false],
+            ["profile_id": "off", "display_label": "Off", "saved_state": "disabled",
+             "federation_configured": true, "stale": false],
+        ]
+        hub.behind["idle"] = fake("host-idle")
+        let closed = McpConnectMachine(id: "m2", label: "Closed") { throw URLError(.cannotConnectToHost) }
+        let listed = await McpConnectCoordinator(machineTimeout: 5)
+            .listAgents(machines: [saved("m1", "Work Mac", hub), closed])
+        XCTAssertEqual(listed.map(\.machineLabel), ["Work Mac", "Desk", "Idle", "Laptop", "Old Box", "Closed"])
+        XCTAssertEqual(listed.map(\.unavailableNote), [
+            nil, "Desk is not reachable", nil, "Laptop is not reachable",
+            "Old Box: update herdr on it to share its agents", "Closed is not reachable",
+        ])
+        XCTAssertTrue(listed.allSatisfy(\.agents.isEmpty))
+    }
+
+    func testApproveAndRollbackGoToTheMachineBehind() async throws {
+        let (session, gwClient, authority) = makeGatewaySession()
+        final class Gateway: @unchecked Sendable { var status = 200; var body = "" }
+        let gateway = Gateway()
+        AccountServiceStub.handler = { req in
+            if req.path.hasPrefix("/v1/auth/") { return authority.handle(req) ?? .error(404, "not_found") }
+            gateway.body = String(decoding: req.body, as: UTF8.self)
+            return gateway.status == 200
+                ? AccountServiceStub.Reply(status: 200, body: "{}") : .error(gateway.status, "not_pending")
+        }
+        let hub = fake("host-hub", agents: [remoteAgent("garden", "Garden Pi", "t7")])
+        let garden = fake("host-garden")
+        hub.behind["garden"] = garden
+        let machines = [saved("m1", "Work Mac", hub)]
+        let coordinator = McpConnectCoordinator(gateway: gwClient, machineTimeout: 5)
+        _ = await coordinator.listAgents(machines: machines)
+        func approve() async throws -> McpConnectApproveResult {
+            try await coordinator.approve(
+                gateway: "https://mcp.herdrup.app", requestID: "req-1", code: "ABCD2345", label: "Claude",
+                devicePub: testNodePub(99),
+                selections: [McpConnectSelection(machineID: "m1/garden", agents: ["t7"])],
+                machines: machines, session: session)
+        }
+
+        let approved = try await approve()
+        XCTAssertTrue(approved.approved)
+        XCTAssertEqual(garden.grantTargets(for: "grant-host-garden-1"), [McpAgentTarget(terminalID: "t7")])
+        XCTAssertEqual(garden.createdMachineLabels, ["Garden Pi"])
+        XCTAssertEqual(hub.activeGrantCount, 0)
+        XCTAssertTrue(gateway.body.contains(#""host_id":"host-garden""#), gateway.body)
+        XCTAssertTrue(gateway.body.contains(#""machine_label":"Garden Pi""#), gateway.body)
+
+        // The gateway refuses: the new grant is taken back on the same machine.
+        gateway.status = 409
+        _ = try? await approve()
+        XCTAssertEqual(garden.revokedGrantIDs, ["grant-host-garden-2"])
+
+        // The hub lost the machine after passing the call on: the stored grant is found and revoked.
+        garden.createAnswer = APIError(code: "delivery_unknown", message: "no reply")
+        do {
+            _ = try await approve()
+            XCTFail("approve must fail")
+        } catch {
+            XCTAssertFalse(error.localizedDescription.contains("cleanup"), error.localizedDescription)
+        }
+        XCTAssertFalse(garden.hasActiveGrant(for: "grant-host-garden-3"))
+        XCTAssertTrue(hub.routedCalls.allSatisfy { $0.hasSuffix(" garden") })
+    }
+
+    // MARK: - Editing: machines the connection does not have yet
+
+    /// "Claude" on Work Mac (t1 of t1, t2) and Linux Box (t3); Garden Pi (t7) is behind Work Mac.
+    private struct EditFixture {
+        let hub: FakeMcpTransport
+        let linux: FakeMcpTransport
+        let garden: FakeMcpTransport
+        let machines: [McpConnectMachine]
+        let session: AccountSession
+        let gateway: FakeMcpGateway
+        let pending: InMemoryMcpPendingAddStore
+        let coordinator: McpConnectCoordinator
+
+        func states(_ connection: McpConnection) async -> [McpMachineGrantEditState] {
+            await coordinator.loadEditState(of: connection, savedMachines: machines)
+        }
+
+        /// Ticks exactly the agents given by machine label.
+        func save(
+            _ connection: McpConnection, _ states: [McpMachineGrantEditState], _ ticks: [String: Set<String>]
+        ) async -> (states: [McpMachineGrantEditState], error: Error?) {
+            let selections = Dictionary(uniqueKeysWithValues: states.map { ($0.id, ticks[$0.machineLabel] ?? []) })
+            return await coordinator.saveEdits(
+                of: connection, states: states, selections: selections, savedMachines: machines, session: session)
+        }
+    }
+
+    private func editFixture() -> EditFixture {
+        let (session, gwClient, authority) = makeGatewaySession()
+        let gateway = FakeMcpGateway()
+        AccountServiceStub.handler = { req in
+            if req.path.hasPrefix("/v1/auth/") { return authority.handle(req) ?? .error(404, "not_found") }
+            return gateway.reply(to: req)
+        }
+        let hub = fake("host-hub", agents: [
+            ["pane_id": "p1", "terminal_id": "t1", "name": "Builder", "agent": "omp"],
+            ["pane_id": "p2", "terminal_id": "t2", "name": "Writer", "agent": "omp"],
+            remoteAgent("garden", "Garden Pi", "t7"),
+        ])
+        let linux = fake("host-linux", agents: [["pane_id": "p3", "terminal_id": "t3", "name": "Tests", "agent": "omp"]])
+        let garden = fake("host-garden")
+        hub.behind["garden"] = garden
+        hub.seedActiveGrant("grant-1", agents: ["t1"])
+        linux.seedActiveGrant("grant-2", agents: ["t3"])
+        for machine in [hub, linux, garden] { machine.log = gateway.log }
+        let pending = InMemoryMcpPendingAddStore()
+        return EditFixture(
+            hub: hub, linux: linux, garden: garden,
+            machines: [saved("m1", "Work Mac", hub), saved("m2", "Linux Box", linux)],
+            session: session, gateway: gateway, pending: pending,
+            coordinator: McpConnectCoordinator(gateway: gwClient, machineTimeout: 5, pendingAdds: pending))
+    }
+
+    private func editedConnection(
+        canEditMachines: Bool = true, devicePub: String? = nil, extra: [McpConnectionMachine] = []
+    ) -> McpConnection {
+        McpConnection(
+            cid: "cid-1", label: "Claude", clientName: "Claude",
+            machines: [
+                McpConnectionMachine(hostID: "host-hub", machineLabel: "Work Mac", grantID: "grant-1", agentCount: 1),
+                McpConnectionMachine(hostID: "host-linux", machineLabel: "Linux Box", grantID: "grant-2", agentCount: 1),
+            ] + extra,
+            createdMs: 1, lastUsedMs: 1, canEditMachines: canEditMachines, devicePub: devicePub)
+    }
+
+    func testEditOffersTheMachinesTheConnectionLacksAfterItsOwn() async {
+        let f = editFixture()
+        let states = await f.states(editedConnection())
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi"])
+        XCTAssertEqual(states.map(\.grantedTerminalIDs), [["t1"], ["t3"], []])
+        XCTAssertEqual(states[2].agents.map(\.terminalID), ["t7"])
+        XCTAssertNil(states[2].error)
+
+        // The machine's name finds it, and its agents with it.
+        XCTAssertEqual(McpConnectModel.filterMachines(states, query: "pi").map(\.machineLabel), ["Garden Pi"])
+        XCTAssertEqual(McpConnectModel.filterMachines(states, query: "pi")[0].agents.map(\.terminalID), ["t7"])
+        XCTAssertEqual(McpConnectModel.filterMachines(states, query: "writer").map { $0.agents.map(\.terminalID) }, [["t2"]])
+
+        // A gateway that cannot add machines: as before.
+        let old = await f.states(editedConnection(canEditMachines: false))
+        XCTAssertEqual(old.map(\.machineLabel), ["Work Mac", "Linux Box"])
+    }
+
+    func testEditKeepsAnUnreachableMachineOnceAndOffersNothingWithoutTheDeviceKey() async {
+        let f = editFixture()
+        f.linux.offline = true
+        let oneOffline = await f.states(editedConnection())
+        XCTAssertEqual(oneOffline.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi"])
+        XCTAssertNotNil(oneOffline[1].error)
+
+        f.hub.failGrantList = APIError(code: "busy", message: "")
+        let noKey = await f.states(editedConnection())
+        XCTAssertEqual(noKey.map(\.machineLabel), ["Work Mac", "Linux Box"])
+        let keyFromGateway = await f.states(editedConnection(devicePub: testNodePub(7)))
+        XCTAssertTrue(keyFromGateway.contains { $0.machineLabel == "Garden Pi" })
+    }
+
+    func testSaveAddsThenUpdatesThenRemovesMachines() async throws {
+        let f = editFixture()
+        let connection = editedConnection()
+        let states = await f.states(connection)
+        let result = await f.save(connection, states, ["Work Mac": ["t1", "t2"], "Garden Pi": ["t7"]])
+        XCTAssertNil(result.error)
+        XCTAssertEqual(f.gateway.log.entries, [
+            "create host-garden", "POST grant-host-garden-1", "update host-hub", "revoke host-linux", "DELETE grant-2",
+        ])
+        XCTAssertEqual(f.garden.grantTargets(for: "grant-host-garden-1"), [McpAgentTarget(terminalID: "t7")])
+        XCTAssertEqual(f.hub.grantTargets(for: "grant-1")?.map(\.terminalID), ["t1", "t2"])
+        XCTAssertEqual(f.linux.activeGrantCount, 0)
+        XCTAssertEqual(result.states.map(\.machineLabel), ["Work Mac", "Garden Pi"])
+        XCTAssertEqual(f.pending.loadPendingAdds(), [])
+
+        let sent = try XCTUnwrap(f.gateway.posted.first)
+        XCTAssertEqual(sent["host_id"] as? String, "host-garden")
+        XCTAssertEqual(sent["machine_label"] as? String, "Garden Pi")
+        XCTAssertNil(sent["replaces_grant_id"])
+
+        // Saving the same again has nothing left to do.
+        let again = await f.save(connection, result.states, ["Work Mac": ["t1", "t2"], "Garden Pi": ["t7"]])
+        XCTAssertNil(again.error)
+        XCTAssertEqual(f.gateway.log.entries.count, 5)
+    }
+
+    func testSaveRollsBackTheNewGrantAndChangesNothingElse() async throws {
+        let f = editFixture()
+        let connection = editedConnection()
+        let states = await f.states(connection)
+        let ticks: [String: Set<String>] = ["Work Mac": ["t2"], "Garden Pi": ["t7"]]
+
+        // Refused: no second try.
+        f.gateway.postReplies = [409]
+        let refused = await f.save(connection, states, ticks)
+        XCTAssertNotNil(refused.error)
+        XCTAssertEqual(f.gateway.log.entries, ["create host-garden", "POST grant-host-garden-1", "revoke host-garden"])
+
+        // No usable answer: the same request once more, then the grant goes.
+        f.gateway.log.clear()
+        f.gateway.postReplies = [502, 502]
+        let failed = await f.save(connection, refused.states, ticks)
+        XCTAssertNotNil(failed.error)
+        XCTAssertEqual(f.gateway.log.entries, [
+            "create host-garden", "POST grant-host-garden-2", "POST grant-host-garden-2", "revoke host-garden",
+        ])
+        XCTAssertEqual(f.garden.activeGrantCount, 0)
+        XCTAssertEqual(f.hub.grantTargets(for: "grant-1")?.map(\.terminalID), ["t1"])
+        XCTAssertEqual(f.linux.activeGrantCount, 1)
+        XCTAssertEqual(f.pending.loadPendingAdds(), [])
+
+        // The second try is answered: saved.
+        f.gateway.postReplies = [502]
+        let saved = await f.save(connection, failed.states, ticks)
+        XCTAssertNil(saved.error)
+        XCTAssertTrue(f.garden.hasActiveGrant(for: "grant-host-garden-3"))
+    }
+
+    func testAGrantThatCouldNotBeTakenBackIsRevokedWhenConnectionsAreNextListed() async throws {
+        let f = editFixture()
+        let connection = editedConnection()
+        let states = await f.states(connection)
+        f.gateway.postReplies = [409]
+        f.gateway.onPost = { f.hub.behindErrors["garden"] = APIError(code: "peer_unreachable", message: "no answer") }
+        let result = await f.save(
+            connection, states, ["Work Mac": ["t1"], "Linux Box": ["t3"], "Garden Pi": ["t7"]])
+        XCTAssertTrue(result.error.map(McpConnectModel.describeError)?.contains("cleanup failed") == true)
+        XCTAssertEqual(f.garden.activeGrantCount, 1)
+        XCTAssertEqual(f.pending.loadPendingAdds().map(\.machineID), ["m1/garden"])
+
+        f.hub.behindErrors["garden"] = nil
+        try await listConnectionsUntilNothingIsPending(f)
+        XCTAssertEqual(f.garden.revokedGrantIDs, ["grant-host-garden-1"])
+        XCTAssertTrue(f.hub.hasActiveGrant(for: "grant-1"))
+    }
+
+    func testAPendingMachineTheConnectionListsKeepsItsGrant() async throws {
+        let f = editFixture()
+        f.garden.seedActiveGrant("grant-9", agents: ["t7"])
+        f.gateway.listedGrantID = "grant-9"
+        let account = try await f.session.requireAccountID()
+        f.pending.savePendingAdds([McpPendingAdd(
+            account: account, cid: "cid-1", devicePub: testNodePub(UInt8(ascii: "n")), machineID: "m1/garden")])
+        try await listConnectionsUntilNothingIsPending(f)
+        XCTAssertTrue(f.garden.hasActiveGrant(for: "grant-9"))
+    }
+
+    private func listConnectionsUntilNothingIsPending(_ f: EditFixture) async throws {
+        let machines = f.machines
+        _ = try await f.coordinator.listConnections(savedMachines: { machines }, session: f.session)
+        for _ in 0..<200 where !f.pending.loadPendingAdds().isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(f.pending.loadPendingAdds(), [])
+    }
+
+    func testAMachineWhoseGrantIsGoneIsSharedAgainInItsPlace() async throws {
+        let f = editFixture()
+        let connection = editedConnection(extra: [
+            McpConnectionMachine(hostID: "host-garden", machineLabel: "Garden Pi", grantID: "grant-gone", agentCount: 1),
+        ])
+        let states = await f.states(connection)
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi"])
+        XCTAssertNil(states[2].error)
+        let result = await f.save(
+            connection, states, ["Work Mac": ["t1"], "Linux Box": ["t3"], "Garden Pi": ["t7"]])
+        XCTAssertNil(result.error)
+        XCTAssertEqual(f.gateway.posted.first?["replaces_grant_id"] as? String, "grant-gone")
+    }
+
+    private func gardenPi(host: String, grant: String) -> McpConnectionMachine {
+        McpConnectionMachine(hostID: host, machineLabel: "Garden Pi", grantID: grant, agentCount: 1)
+    }
+
+    func testAMachineBehindAHubKeepsItsRowWhenOnlyItsGrantLookupFails() async {
+        let f = editFixture()
+        f.garden.seedActiveGrant("grant-3", agents: ["t7"])
+        let hub = McpConnectMachine(id: "m1", label: "Work Mac") {
+            McpMachineLink(client: HerdrClient(transport: FailingLookupBehindHub(hub: f.hub)), close: {})
+        }
+        let states = await f.coordinator.loadEditState(
+            of: editedConnection(extra: [gardenPi(host: "host-garden", grant: "grant-3")]),
+            savedMachines: [hub, f.machines[1]])
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", "grant-3"])
+        XCTAssertNotNil(states[2].error)
+    }
+
+    func testASavedMachineIsShownOnceWhenOnlyItsGrantLookupFails() async {
+        let f = editFixture()
+        f.linux.failGrantList = APIError(code: "busy", message: "")
+        let states = await f.states(editedConnection())
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", ""])
+        XCTAssertNotNil(states[1].error)
+
+        // Another saved machine of that name, which answered that it is a different one, is offered.
+        let other = saved("m3", "Linux Box", fake("host-other"))
+        let both = await f.coordinator.loadEditState(of: editedConnection(), savedMachines: f.machines + [other])
+        XCTAssertEqual(both.map(\.machineID), ["m1", nil, "m1/garden", "m3"])
+        XCTAssertEqual(both.map(\.grantID), ["grant-1", "grant-2", "", ""])
+    }
+
+    func testAnOfflineMachineKeepsItsRowBesideAnotherWithItsLabel() async {
+        let f = editFixture()
+        let shed = fake("host-shed")
+        shed.offline = true
+        let states = await f.coordinator.loadEditState(
+            of: editedConnection(extra: [gardenPi(host: "host-shed", grant: "grant-3")]),
+            savedMachines: f.machines + [saved("m3", "Garden Pi", shed)])
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi", "Garden Pi"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", "grant-3", ""])
+        XCTAssertNotNil(states[2].error)
+        XCTAssertEqual(states[3].machineID, "m1/garden")
+        XCTAssertNil(states[3].error)
+    }
+
+    func testAMachineThatMayBeBehindAnOfflineHubIsNotReplacedByAnotherWithItsLabel() async {
+        let f = editFixture()
+        let otherHub = fake("host-other-hub")
+        otherHub.offline = true
+        let states = await f.coordinator.loadEditState(
+            of: editedConnection(extra: [gardenPi(host: "host-shed", grant: "grant-3")]),
+            savedMachines: f.machines + [saved("m3", "Studio", otherHub)])
+        XCTAssertEqual(states.map(\.machineLabel), ["Work Mac", "Linux Box", "Garden Pi", "Garden Pi", "Studio"])
+        XCTAssertEqual(states.map(\.grantID), ["grant-1", "grant-2", "grant-3", "", ""])
+        XCTAssertNotNil(states[2].error)
+        XCTAssertNil(states[3].error)
+    }
+
+    func testAMachineCanOnlyBeEmptiedWhereTheGatewayCanRemoveIt() async {
+        let f = editFixture()
+        let states = await f.states(editedConnection())
+        let own = Array(states.prefix(2))
+        let emptied = [own[0].id: Set(["t1"]), own[1].id: []]
+        XCTAssertTrue(McpConnectModel.canSaveEdits(states, selections: emptied, canEditMachines: true))
+        XCTAssertFalse(McpConnectModel.canSaveEdits(own, selections: emptied, canEditMachines: false))
+        XCTAssertFalse(McpConnectModel.canSaveEdits(states, selections: [:], canEditMachines: true))
+    }
+
+    func testSleepingAgentsAreCountedByMachine() async {
+        var asleepBehind = remoteAgent("garden", "Garden Pi", "t7")
+        asleepBehind["archived"] = ["at": "2026-12-01T00:00:00Z"]
+        var second = remoteAgent("garden", "Garden Pi", "t8")
+        second["archived"] = ["at": "2026-12-01T00:00:00Z"]
+        let hub = fake("host-hub", agents: [
+            ["pane_id": "p1", "terminal_id": "t1", "name": "Builder", "agent": "omp"],
+            ["pane_id": "p2", "terminal_id": "t2", "name": "Old", "archived": ["at": "2026-12-01T00:00:00Z"]],
+            asleepBehind, second,
+        ])
+        let garden = fake("host-garden")
+        hub.behind["garden"] = garden
+        let machines = [saved("m1", "Work Mac", hub)]
+        let coordinator = McpConnectCoordinator(machineTimeout: 5)
+        let listed = await coordinator.listAgents(machines: machines)
+        XCTAssertEqual(listed.map(\.machineLabel), ["Work Mac", "Garden Pi"])
+        XCTAssertEqual(listed.map { $0.agents.map(\.terminalID) }, [["t1"], []])
+        XCTAssertEqual(listed.map(\.asleepNote), ["1 asleep. Wake it to share.", "2 asleep. Wake them to share."])
+        XCTAssertEqual(McpConnectModel.filterMachines(listed, query: "garden").map(\.asleep), [2])
+
+        // In the editor a granted sleeping agent is listed, so only the others are counted.
+        hub.seedActiveGrant("grant-1", agents: ["t1", "t2"])
+        let states = await coordinator.loadEditState(of: editedConnection(), savedMachines: machines)
+        XCTAssertEqual(states[0].agents.map(\.terminalID), ["t1", "t2"])
+        XCTAssertNil(states[0].asleepNote)
+        XCTAssertEqual(states.last?.asleepNote, "2 asleep. Wake them to share.")
+    }
+
+    func testEditUpdateAndRevokeReachTheMachineBehindWithoutRememberedOwner() async throws {
+        let (session, gwClient, authority) = makeGatewaySession()
+        final class Counter: @unchecked Sendable { var deletes = 0 }
+        let counter = Counter()
+        AccountServiceStub.handler = { req in
+            if req.path.hasPrefix("/v1/auth/") { return authority.handle(req) ?? .error(404, "not_found") }
+            counter.deletes += 1
+            return AccountServiceStub.Reply(status: 200, body: "{}")
+        }
+        let hub = fake("host-hub", agents: [
+            ["pane_id": "p1", "terminal_id": "t7", "name": "Not this one", "agent": "omp"],
+            remoteAgent("garden", "Garden Pi", "t7"), remoteAgent("garden", "Garden Pi", "t8"),
+        ])
+        let garden = fake("host-garden")
+        garden.seedActiveGrant("grant-1", agents: ["t7"])
+        hub.behind["garden"] = garden
+        let machines = [saved("m1", "Work Mac", hub)]
+        let connection = [
+            McpConnectionMachine(hostID: "host-garden", machineLabel: "Garden Pi", grantID: "grant-1", agentCount: 1)
+        ]
+
+        let editing = McpConnectCoordinator(gateway: gwClient, machineTimeout: 5)
+        let state = await editing.loadGrantEditState(connectionMachines: connection, savedMachines: machines)[0]
+        XCTAssertNil(state.error)
+        XCTAssertEqual(state.machineID, "m1/garden")
+        XCTAssertEqual(state.agents.map(\.name), ["Agent t7", "Agent t8"])
+        XCTAssertEqual(state.grantedTerminalIDs, ["t7"])
+        _ = try await editing.updateGrantTargets(
+            grantID: "grant-1", machineID: "m1/garden",
+            targets: [McpAgentTarget(terminalID: "t8")], savedMachines: machines)
+        XCTAssertEqual(garden.grantTargets(for: "grant-1"), [McpAgentTarget(terminalID: "t8")])
+
+        // Offline: the connection is kept, also by a coordinator that remembers nothing.
+        let fresh = McpConnectCoordinator(gateway: gwClient, machineTimeout: 5)
+        hub.behindErrors["garden"] = APIError(code: "peer_unreachable", message: "no answer")
+        do {
+            try await fresh.revokeConnection(
+                cid: "cid-1", connectionMachines: connection, savedMachines: machines, session: session)
+            XCTFail("revoke must fail while the machine is offline")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Garden Pi"), error.localizedDescription)
+        }
+        XCTAssertEqual(counter.deletes, 0)
+
+        hub.behindErrors["garden"] = nil
+        try await fresh.revokeConnection(
+            cid: "cid-1", connectionMachines: connection, savedMachines: machines, session: session)
+        XCTAssertEqual(garden.revokedGrantIDs, ["grant-1"])
+        XCTAssertEqual(counter.deletes, 1)
+
+        // Already gone: enough where that machine is the known owner, not where it is a guess.
+        try await fresh.revokeConnection(
+            cid: "cid-1", connectionMachines: connection, savedMachines: machines, session: session)
+        XCTAssertEqual(counter.deletes, 2)
+        do {
+            try await McpConnectCoordinator(gateway: gwClient, machineTimeout: 5).revokeConnection(
+                cid: "cid-1", connectionMachines: connection, savedMachines: machines, session: session)
+            XCTFail("an unverified owner must not count as revoked")
+        } catch {}
+        XCTAssertEqual(counter.deletes, 2)
+    }
+
+    func testTheLinkToAHubStaysOpenUntilTheMachinesBehindItWereAsked() async throws {
+        let (_, gwClient, _) = makeGatewaySession()
+        let hub = fake("host-hub", agents: [remoteAgent("garden", "Garden Pi", "t7")])
+        let garden = fake("host-garden")
+        garden.seedActiveGrant("grant-1", agents: ["t7"])
+        hub.behind["garden"] = garden
+        let closed = expectation(description: "the link is closed once")
+        let machine = McpConnectMachine(id: "m1", label: "Work Mac") {
+            McpMachineLink(client: HerdrClient(transport: hub), close: {
+                hub.offline = true
+                closed.fulfill()
+            })
+        }
+        let state = await McpConnectCoordinator(gateway: gwClient, machineTimeout: 5).loadGrantEditState(
+            connectionMachines: [
+                McpConnectionMachine(hostID: "host-garden", machineLabel: "Garden Pi", grantID: "grant-1", agentCount: 1)
+            ], savedMachines: [machine])[0]
+        XCTAssertNil(state.error)
+        XCTAssertEqual(state.grantedTerminalIDs, ["t7"])
+        await fulfillment(of: [closed], timeout: 5)
     }
 
     func testLoadAndUpdateGrantAgents() async throws {
@@ -1008,7 +1553,89 @@ final class McpConnectTests: XCTestCase {
 
 // MARK: - Fake HerdrTransport for MCP grant unit tests
 
-private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
+/// A signed-in session and a gateway client, both against `AccountServiceStub`.
+func makeGatewaySession() -> (AccountSession, McpGatewayClient, StubAuthority) {
+    let authority = StubAuthority(signedIn: true)
+    let session = makeStubSession()
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [AccountServiceStub.self]
+    let gwClient = McpGatewayClient(
+        baseURLOverride: URL(string: "https://mcp.test")!,
+        urlSession: URLSession(configuration: config)
+    )
+    return (session, gwClient, authority)
+}
+
+/// What the fake machines and the fake gateway were asked, in one order.
+final class McpCallLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _entries: [String] = []
+    var entries: [String] { lock.withLock { _entries } }
+    func append(_ entry: String) { lock.withLock { _entries.append(entry) } }
+    func clear() { lock.withLock { _entries = [] } }
+}
+
+/// The gateway's machine calls of the connection "cid-1".
+final class FakeMcpGateway: @unchecked Sendable {
+    let log = McpCallLog()
+    /// Statuses of the next POSTs; 200 after them.
+    var postReplies: [Int] = []
+    var onPost: () -> Void = {}
+    /// The grant of "cid-1" in the connection list.
+    var listedGrantID = "grant-1"
+    private(set) var posted: [[String: Any]] = []
+
+    func reply(to req: AccountServiceStub.Request) -> AccountServiceStub.Reply {
+        let path = "/v1/mcp/connections/cid-1/machines"
+        switch req.method {
+        case "POST" where req.path == path:
+            let machines = req.json["machines"] as? [[String: Any]] ?? []
+            posted += machines
+            log.append("POST " + machines.compactMap { $0["grant_id"] as? String }.joined(separator: " "))
+            onPost()
+            let status = postReplies.isEmpty ? 200 : postReplies.removeFirst()
+            return status == 200 ? .json(200, ["ok": true]) : .error(status, "duplicate_host")
+        case "DELETE" where req.path.hasPrefix(path + "/"):
+            log.append("DELETE " + req.path.dropFirst(path.count + 1))
+            return .json(200, ["ok": true])
+        case "GET" where req.path == "/v1/mcp/connections":
+            return AccountServiceStub.Reply(status: 200, body: """
+            [{"cid":"cid-1","label":"Claude","client_name":"Claude","created_ms":1,"last_used_ms":2,"can_edit_machines":true,
+              "machines":[{"host_id":"h","machine_label":"M","grant_id":"\(listedGrantID)","agent_count":1}]}]
+            """)
+        default:
+            return .error(404, "not_found")
+        }
+    }
+}
+
+/// One connection to `hub` on which the grant lookup cannot read the machines behind it. Only
+/// the lookup asks the hub for its own grants; the connection that lists agents never does.
+private final class FailingLookupBehindHub: HerdrTransport, @unchecked Sendable {
+    private let hub: FakeMcpTransport
+    private let lock = NSLock()
+    private var isLookup = false
+
+    init(hub: FakeMcpTransport) { self.hub = hub }
+
+    func roundTrip(_ requestLine: String) async throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(requestLine.utf8)) as? [String: Any]
+        if request?["method"] as? String == "mcp.grant.list" {
+            let isRouted = (request?["params"] as? [String: Any])?["machine"] != nil
+            let fails = lock.withLock {
+                if !isRouted { isLookup = true }
+                return isRouted && isLookup
+            }
+            if fails { throw URLError(.networkConnectionLost) }
+        }
+        return try await hub.roundTrip(requestLine)
+    }
+
+    func stream(_ requestLine: String) -> AsyncThrowingStream<String, Error> { hub.stream(requestLine) }
+}
+
+final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
+    var log: McpCallLog?
     private struct StoredGrant {
         var targets: [McpAgentTarget]
         var devicePub: String
@@ -1030,7 +1657,21 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
     var failGrantList: APIError?
     var failGrantUpdate: APIError?
     var failOwnerAccessInfo: APIError?
+    var originMachineID: String?
+    var offline = false
+    /// `machine.status` entries; nil answers like a herdr without the call.
+    var savedMachines: [[String: Any]]?
+    /// Machines this one routes `mcp.grant.*` to, or the error it answers for them.
+    var behind: [String: FakeMcpTransport] = [:]
+    var behindErrors: [String: APIError] = [:]
+    /// Answers `mcp.grant.create` with this error after storing the grant.
+    var createAnswer: APIError?
+    private var _routedCalls: [String] = []
+    private var _createdMachineLabels: [String] = []
 
+    var routedCalls: [String] { lock.withLock { _routedCalls } }
+    var createdMachineLabels: [String] { lock.withLock { _createdMachineLabels } }
+    func hasActiveGrant(for id: String) -> Bool { lock.withLock { activeGrants[id] != nil } }
     var revokedGrantIDs: [String] { lock.lock(); defer { lock.unlock() }; return _revoked }
     var activeGrantCount: Int { lock.lock(); defer { lock.unlock() }; return activeGrants.count }
     func grantTargets(for id: String) -> [McpAgentTarget]? { lock.withLock { activeGrants[id]?.targets } }
@@ -1076,12 +1717,36 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
         }
     }
 
+    private static func errorReply(_ id: Any, _ error: APIError) throws -> String {
+        let raw = try JSONSerialization.data(withJSONObject: [
+            "id": id, "error": ["code": error.code, "message": error.message],
+        ])
+        return String(decoding: raw, as: UTF8.self)
+    }
+
     func roundTrip(_ requestLine: String) async throws -> String {
         let data = Data(requestLine.utf8)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let id: Any = obj["id"] ?? "1"
         let method = obj["method"] as? String ?? ""
         let params = obj["params"] as? [String: Any] ?? [:]
+
+        if offline { throw URLError(.cannotConnectToHost) }
+        if method.hasPrefix("mcp.grant."), let machine = params["machine"] as? String {
+            lock.withLock { _routedCalls.append("\(method) \(machine)") }
+            if let error = behindErrors[machine] { return try Self.errorReply(id, error) }
+            guard let inner = behind[machine] else {
+                return try Self.errorReply(id, APIError(code: "machine_not_found", message: "no machine \(machine)"))
+            }
+            var routed = obj
+            routed["params"] = params.filter { $0.key != "machine" }
+            let line = try JSONSerialization.data(withJSONObject: routed)
+            return try await inner.roundTrip(String(decoding: line, as: UTF8.self))
+        }
+        if ["mcp.grant.create", "mcp.grant.update", "mcp.grant.revoke"].contains(method) {
+            log?.append("\(method.dropFirst("mcp.grant.".count)) \(hostID)")
+        }
+
 
         if method == "mcp.grant.create" {
             let (delay, honourCancel): (TimeInterval, Bool) = lock.withLock {
@@ -1141,9 +1806,17 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                     "version": "0.12.0",
                 ]
             case "agent.list":
-                result = [
+                var list: [String: Any] = [
                     "type": "agent_list",
                     "agents": agents,
+                ]
+                list["origin_machine_id"] = originMachineID
+                result = list
+            case "machine.status" where savedMachines != nil:
+                let entries = (savedMachines ?? []).map { ($0["profile_id"] as? String ?? "", $0) }
+                result = [
+                    "type": "machine_status",
+                    "machines": Dictionary(uniqueKeysWithValues: entries),
                 ]
             case "mcp.grant.create":
                 nextGrant += 1
@@ -1151,6 +1824,8 @@ private final class FakeMcpTransport: HerdrTransport, @unchecked Sendable {
                 let reqAgents = Self.decodeTargets(params["agents"])
                 let pub = (params["device_pub"] as? String) ?? nodePub
                 activeGrants[gid] = StoredGrant(targets: reqAgents, devicePub: pub)
+                _createdMachineLabels.append(params["machine_label"] as? String ?? "")
+                if let createAnswer { return try Self.errorReply(id, createAnswer) }
                 if dropAfterCreate {
                     throw URLError(.networkConnectionLost)
                 }

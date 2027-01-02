@@ -12,6 +12,37 @@ extension XCUIApplication {
     func menuEntry(_ identifier: String, label: String) -> XCUIElement {
         buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, label)).firstMatch
     }
+
+    /// Scrolls the open menu the way a person does, with drags inside it, until the entry
+    /// identified `identifier` can be tapped. At the largest text size the agent page's ⋯ menu is
+    /// longer than the screen. XCTest's own scrolling in `tap()` is an accessibility action, so
+    /// it does not show that a finger gets there.
+    func scrollMenu(to identifier: String, maxDrags: Int = 6) -> Bool {
+        let entry = buttons[identifier].firstMatch
+        let menu = collectionViews.containing(.button, identifier: identifier).firstMatch
+        guard menu.exists(within: 5) else { return false }
+        menu.waitForSettledFrame()
+        for _ in 0..<maxDrags where !entry.isHittableOnScreen {
+            // The list's frame runs on below the menu's visible part (874 pt against 520 on an
+            // iPhone 18 Pro, 1376 against 515 on a 13-inch iPad Pro), and a finger that lands
+            // below that part closes the menu. So the drag starts on the lowest entry a finger
+            // can reach. It ends near the list's top, which is less than the visible part away,
+            // so no entry is skipped.
+            guard menu.exists,
+                  let lowest = menu.buttons.allElementsBoundByIndex.last(where: \.isHittableOnScreen)
+            else { return false }
+            let window = frame
+            let start = lowest.frame
+            let origin = coordinate(withNormalizedOffset: .zero)
+            func point(_ y: CGFloat) -> XCUICoordinate {
+                origin.withOffset(CGVector(dx: start.midX - window.minX, dy: y - window.minY))
+            }
+            // Just below the entry's top edge: the menu can cut off the rest of it.
+            point(start.minY + 4).press(forDuration: 0.05, thenDragTo: point(menu.frame.minY + 40),
+                                        withVelocity: .default, thenHoldForDuration: 0.2)
+        }
+        return entry.isHittableOnScreen
+    }
 }
 
 /// The container an open menu adds, tracked by count: the app's collection views are counted

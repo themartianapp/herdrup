@@ -3191,6 +3191,66 @@ public actor HerdrClient {
         }
     }
 
+    /// omp's "/" commands, models and current choice (`agent.commands.list`). The first answer
+    /// for a directory can take 10 s. Owner only, where the server advertises `agent_commands`.
+    public func agentCommandsList(target: String) async throws -> AgentCommandList {
+        try await call("agent.commands.list", AgentGetParams(target: target), as: AgentCommandList.self)
+    }
+
+    // Signing an omp agent in to an AI (`agent.signin.*`). Owner only, where the server advertises
+    // `agent_signin`. `start` can take 20 s; each call gives up after 30 s.
+
+    public func agentSignInOptions(target: String) async throws -> AgentSignInOptions {
+        try await signInCall("agent.signin.options", AgentGetParams(target: target), as: AgentSignInOptions.self)
+    }
+
+    /// Ends a sign-in that already runs on this server. An answer that comes after the 30 s is
+    /// cancelled: nobody waits for it any more.
+    public func agentSignInStart(target: String, provider: String) async throws -> AgentSignIn? {
+        try await WebAccessApproval.withDeadline(Self.signInTimeout, {
+            try await self.call("agent.signin.start", AgentSignInStartParams(target: target, provider: provider),
+                                as: AgentSignInReply.self).signin
+        }, late: { late in
+            guard let signIn = try? late.get() else { return }
+            try? await self.agentSignInCancel(target: target, signInID: signIn.id)
+        })
+    }
+
+    /// `value` is a key, a code or the address the page returned to. It is never logged or kept.
+    public func agentSignInSubmit(target: String, signInID: String, value: String) async throws -> AgentSignIn? {
+        try await signInCall("agent.signin.submit",
+                             AgentSignInSubmitParams(target: target, signinID: signInID, value: value),
+                             as: AgentSignInReply.self).signin
+    }
+
+    /// Nil: nothing runs.
+    public func agentSignInStatus(target: String) async throws -> AgentSignIn? {
+        try await signInCall("agent.signin.status", AgentGetParams(target: target), as: AgentSignInReply.self).signin
+    }
+
+    public func agentSignInCancel(target: String, signInID: String) async throws {
+        _ = try await signInCall("agent.signin.cancel",
+                                 AgentSignInCancelParams(target: target, signinID: signInID),
+                                 as: AgentSignInReply.self)
+    }
+
+    private static let signInTimeout: TimeInterval = 30
+
+    private func signInCall<P: Encodable & Sendable, R: Decodable & Sendable>(
+        _ method: String, _ params: P, as type: R.Type
+    ) async throws -> R {
+        try await WebAccessApproval.withDeadline(Self.signInTimeout, {
+            try await self.call(method, params, as: type)
+        }, late: { _ in })
+    }
+
+    /// Runs one command line ("/rename Bakery website") in omp (`agent.commands.run`). It is no
+    /// message: nothing is added to the prompt log. `agent_not_ready`: nothing was written.
+    public func agentCommandsRun(target: String, command: String) async throws -> AgentCommandRun {
+        try await call("agent.commands.run", AgentCommandRunParams(target: target, command: command),
+                       as: AgentCommandRun.self)
+    }
+
     /// Answer omp's pending `ask` question by picking `option` (`agent.answer`). Server
     /// refusals arrive as the plain `APIError` (`ask_not_pending`, `ask_unsupported`,
     /// `ask_ui_not_found`, `selection_mismatch`, `forbidden`).
@@ -3293,6 +3353,16 @@ public actor HerdrClient {
     public func guestRevoke(_ target: GuestRevokeTarget, machine: String? = nil) async throws {
         _ = try await call("guest.revoke", GuestRevokeParams(target: target, machine: machine),
                            as: OkAck.self)
+    }
+
+    /// Cancel a chat link and end the chat of whoever opened it since the list was read: herdr
+    /// deletes a used invite without touching the guest it became, and says it is done.
+    public func guestCancelInvite(_ id: String, machine: String? = nil) async throws {
+        let invite = try await guestList(machine: machine).invites.first { $0.inviteID == id }
+        if let guest = invite?.usedBy {
+            try await guestRevoke(.guest(guest), machine: machine)
+        }
+        try await guestRevoke(.invite(id), machine: machine)
     }
 
     /// Remove one device, by fingerprint, from an account-bound share (`guest.remove_device`):
@@ -3404,14 +3474,15 @@ public actor HerdrClient {
         try await call("mcp.grant.update", params, as: McpGrantUpdated.self)
     }
 
-    /// Lists stored MCP grants on this machine (`mcp.grant.list`).
-    public func mcpGrantList() async throws -> McpGrantList {
-        try await call("mcp.grant.list", McpGrantListParams(), as: McpGrantList.self)
+    /// Lists stored MCP grants on this machine, or on `machine` behind it (`mcp.grant.list`).
+    public func mcpGrantList(machine: String? = nil) async throws -> McpGrantList {
+        try await call("mcp.grant.list", McpGrantListParams(machine: machine), as: McpGrantList.self)
     }
 
     /// Revokes one MCP grant and immediately closes its live sessions (`mcp.grant.revoke`).
-    public func mcpGrantRevoke(grantID: String) async throws -> McpGrantRevoked {
-        try await call("mcp.grant.revoke", McpGrantRevokeParams(grantID: grantID), as: McpGrantRevoked.self)
+    public func mcpGrantRevoke(grantID: String, machine: String? = nil) async throws -> McpGrantRevoked {
+        try await call("mcp.grant.revoke", McpGrantRevokeParams(grantID: grantID, machine: machine),
+                       as: McpGrantRevoked.self)
     }
 
     // MARK: - Side panel (`agent.files_changed`, `pane.tool_requested`)

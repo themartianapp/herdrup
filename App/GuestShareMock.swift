@@ -25,6 +25,11 @@ import SwiftUI
 /// - `HERDR_MOCK_FOLDER_SHARE=1`: the daemon offers folder sharing (`guest_folder_share`,
 ///   with `agent_groups`): its Research folder holds llm-opt and bench, plotarmordev also
 ///   holds Research next to llm-opt, and an invite made for a folder carries a folder grant.
+/// - `HERDR_MOCK_SHARE_LINKS`: `1` signs in, so a new link works in AI apps too, and lists
+///   those AI apps: with `HERDR_MOCK_ACCOUNT_PEOPLE` Nike's Claude (shared by link) and a
+///   ChatGPT that only has sam's name; with `HERDR_MOCK_GUEST_INVITE` the AI app half of sam's
+///   link. `stop-fails-once` also makes the first AI app stopped fail. Unset: signed out, so
+///   links are for the browser only.
 /// - `HERDR_MOCK_STILL=1`: llm-opt reads idle instead of working. The WORKING pill pulses
 ///   forever, which holds XCUITest's wait-for-idle for a minute per action; only the
 ///   screenshot capture keeps the design's WORKING state.
@@ -89,7 +94,7 @@ enum GuestShareMock {
     }
 
     /// The home shell (sidebar, sections) on the same mock daemon, for what only the shell
-    /// draws over Settings → Shared access: the floating sidebar's Show sidebar button.
+    /// draws over Settings → Shared: the floating sidebar's Show sidebar button.
     @MainActor
     static func homeView() -> some View {
         prepare()

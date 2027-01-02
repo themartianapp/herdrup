@@ -736,7 +736,7 @@ struct CircleIconButtonStyle: ButtonStyle {
     }
 }
 
-private struct IconLook: ViewModifier {
+struct IconLook: ViewModifier {
     var variant: CapsuleVariant
     var side: CGFloat
     var pressed: Bool
@@ -783,7 +783,7 @@ struct BarIconButtonStyle: ButtonStyle {
     }
 }
 
-private struct BarIconPressLook: ViewModifier {
+struct BarIconPressLook: ViewModifier {
     let pressed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

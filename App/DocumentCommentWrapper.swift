@@ -1,6 +1,7 @@
 import HerdrKit
 import SwiftUI
 import UIKit
+import WebKit
 
 private typealias Space = DesignTokens.Space
 private typealias Size = DesignTokens.Size
@@ -20,6 +21,8 @@ struct DocumentCommentStage<Content: View>: View {
     @State private var draft = CommentDraft()
     @State private var showBatchPreview = false
     @State private var hostViewRef = HostUIViewRef()
+    @State private var page = CommentPageRef()
+    @State private var nonceTracker = CommentPickNonce()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -36,11 +39,15 @@ struct DocumentCommentStage<Content: View>: View {
         GeometryReader { geo in
             ZStack(alignment: .bottom) {
                 content()
+                    .environment(\.commentPage, page)
                     .background(HostViewIntrospector(ref: hostViewRef))
 
                 if commentMode && pendingTarget == nil, let kind = commentKind {
-                    CommentTouchCaptureView { rect, _, _, _ in
+                    CommentTouchCaptureView { rect, tapPoint, isDrag, _ in
                         captureDocumentSelection(kind: kind, rect: rect, containerSize: geo.size)
+                        if kind == .page {
+                            nameElement(at: tapPoint, isDrag: isDrag, containerSize: geo.size)
+                        }
                     }
                     .accessibilityIdentifier("document-comment-overlay")
                 }
@@ -54,6 +61,7 @@ struct DocumentCommentStage<Content: View>: View {
                         onAddToBatch: { commitPendingComment(sendOrReview: false) },
                         onSendNow: { commitPendingComment(sendOrReview: true) },
                         onCancel: {
+                            nonceTracker.clear()
                             pendingTarget = nil
                             pendingNote = ""
                         }
@@ -87,6 +95,7 @@ struct DocumentCommentStage<Content: View>: View {
             )
         }
         .onChange(of: file.id) { _, _ in
+            nonceTracker.clear()
             commentMode = false
             pendingTarget = nil
             pendingNote = ""
@@ -94,6 +103,7 @@ struct DocumentCommentStage<Content: View>: View {
         }
         .onChange(of: commentMode) { _, active in
             if !active {
+                nonceTracker.clear()
                 pendingTarget = nil
                 pendingNote = ""
             }
@@ -157,15 +167,67 @@ struct DocumentCommentStage<Content: View>: View {
         .buttonStyle(.plain)
     }
 
-    private func captureDocumentSelection(kind: CommentTargetKind, rect: CGRect, containerSize: CGSize) {
-        let w = max(1, containerSize.width)
-        let h = max(1, containerSize.height)
-        let norm = [
+    private func normalized(_ rect: CGRect, in size: CGSize) -> [Double] {
+        let w = max(1, size.width)
+        let h = max(1, size.height)
+        return [
             Double(max(0, min(1, rect.minX / w))),
             Double(max(0, min(1, rect.minY / h))),
             Double(max(0, min(1, rect.width / w))),
             Double(max(0, min(1, rect.height / h))),
         ]
+    }
+
+    /// Adds what the page has under the finger to the comment that is already on screen, and draws the
+    /// outline around it after a tap. The comment box never waits for it: a page that hangs never answers.
+    private func nameElement(at tapPoint: CGPoint, isDrag: Bool, containerSize: CGSize) {
+        guard let web = page.webView, let stage = hostViewRef.anchor, web.window != nil else { return }
+        // The page counts from below the bars it scrolls under.
+        let inset = web.scrollView.adjustedContentInset
+        let inWeb = stage.convert(tapPoint, to: web)
+        let point = CGPoint(x: inWeb.x - inset.left, y: inWeb.y - inset.top)
+        let nonce = nonceTracker.issue(at: CommentPickNonce.Point(x: Double(point.x), y: Double(point.y)))
+        Task {
+            guard let json = await web.commentLocator(at: point, nonce: nonce) else { return }
+            // An answer for an earlier tap has an old number and is dropped.
+            var tracker = nonceTracker
+            guard let picked = CommentPickPayload.accept(
+                rawJSON: json, commentModeActive: commentMode, nonceTracker: &tracker
+            ) else { return }
+            nonceTracker = tracker
+            guard let old = pendingTarget else { return }
+            var rect = old.highlightRect
+            if !isDrag, let found = CommentPickPayload.validatedHighlightRect(
+                elementRect: picked.payload.elementRect,
+                tapPoint: picked.overlayPoint,
+                viewportWidth: Double(web.bounds.width - inset.left - inset.right),
+                viewportHeight: Double(web.bounds.height - inset.top - inset.bottom)
+            ) {
+                rect = stage.convert(
+                    CGRect(x: found.x + inset.left, y: found.y + inset.top, width: found.width, height: found.height),
+                    from: web
+                )
+            }
+            pendingTarget = PendingCommentTarget(
+                kind: .page,
+                highlightRect: rect,
+                isExplicitDrag: isDrag,
+                urlPath: picked.payload.urlPath,
+                viewport: old.viewport,
+                selector: picked.payload.selector,
+                role: picked.payload.role,
+                label: picked.payload.label,
+                textExcerpt: picked.payload.textExcerpt,
+                page: nil,
+                normalizedRect: normalized(rect, in: containerSize),
+                snapshotPNG: rect == old.highlightRect
+                    ? old.snapshotPNG : NativeViewCropCapture.captureCrop(in: hostViewRef.view, rect: rect)
+            )
+        }
+    }
+
+    private func captureDocumentSelection(kind: CommentTargetKind, rect: CGRect, containerSize: CGSize) {
+        let norm = normalized(rect, in: containerSize)
         let png = NativeViewCropCapture.captureCrop(in: hostViewRef.view, rect: rect)
         let pageNum: Int? = (kind == .pdf) ? inferredCurrentPage : nil
 
@@ -173,8 +235,8 @@ struct DocumentCommentStage<Content: View>: View {
         pendingTarget = PendingCommentTarget(
             kind: kind,
             highlightRect: rect,
-            urlPath: nil,
-            viewport: nil,
+            urlPath: kind == .page ? "/" : nil,
+            viewport: kind == .page ? [Int(containerSize.width.rounded()), Int(containerSize.height.rounded())] : nil,
             selector: nil,
             role: nil,
             label: file.title,
@@ -196,6 +258,7 @@ struct DocumentCommentStage<Content: View>: View {
 
     private func commitPendingComment(sendOrReview: Bool) {
         guard let target = pendingTarget else { return }
+        nonceTracker.clear()
         let wasEmptyBatch = draft.isEmpty
         let trimmed = pendingNote.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
@@ -205,14 +268,19 @@ struct DocumentCommentStage<Content: View>: View {
                 id: nextID,
                 kind: target.kind,
                 note: trimmed,
+                filePath: file.path,
                 urlPath: target.urlPath,
                 viewport: target.viewport,
                 selector: target.selector,
                 role: target.role,
                 label: target.label,
                 textExcerpt: target.textExcerpt,
-                rect: nil,
-                normalizedRect: target.normalizedRect,
+                // A page is measured in points, a document in parts of the whole.
+                rect: target.kind == .page
+                    ? [target.highlightRect.minX, target.highlightRect.minY,
+                       target.highlightRect.width, target.highlightRect.height].map { Int($0.rounded()) }
+                    : nil,
+                normalizedRect: target.kind == .page ? nil : target.normalizedRect,
                 page: target.page,
                 attachmentName: attachmentName
             )
@@ -238,6 +306,24 @@ struct DocumentCommentStage<Content: View>: View {
 
 private final class HostUIViewRef {
     weak var view: UIView?
+    /// Lies exactly behind the content, so taps on the stage can be placed in the page.
+    weak var anchor: UIView?
+}
+
+/// The page of an agent that is on screen, so that a comment can ask it what was tapped.
+@MainActor final class CommentPageRef {
+    weak var webView: WKWebView?
+}
+
+private struct CommentPageKey: EnvironmentKey {
+    static let defaultValue: CommentPageRef? = nil
+}
+
+extension EnvironmentValues {
+    var commentPage: CommentPageRef? {
+        get { self[CommentPageKey.self] }
+        set { self[CommentPageKey.self] = newValue }
+    }
 }
 
 private struct HostViewIntrospector: UIViewRepresentable {
@@ -252,5 +338,6 @@ private struct HostViewIntrospector: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         ref.view = uiView.superview ?? uiView
+        ref.anchor = uiView
     }
 }

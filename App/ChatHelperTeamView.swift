@@ -12,6 +12,8 @@ struct ChatHelperTeamView: View {
     let onToggle: (HelperTeamMember) -> Void
     let menu: (String) -> [StableMenuItem]
 
+    private static let tile: CGFloat = 32
+
     @Environment(\.chatTextScale) private var textScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -23,7 +25,8 @@ struct ChatHelperTeamView: View {
                 row(helper)
             }
         }
-        .padding(EdgeInsets(top: 12, leading: 14, bottom: 4, trailing: 14))
+        .padding(EdgeInsets(top: DesignTokens.Space.stackLarge, leading: DesignTokens.Space.stackLarge,
+                            bottom: DesignTokens.Space.stackSmall, trailing: DesignTokens.Space.stackLarge))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: DesignTokens.Radius.card).fill(Palette.surface))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
@@ -54,9 +57,9 @@ struct ChatHelperTeamView: View {
         VStack(alignment: .leading, spacing: 0) {
             Button { onToggle(helper) } label: {
                 HStack(spacing: DesignTokens.Space.stackLarge) {
-                    AgentInitialTile(name: helper.name, size: 32)
+                    AgentInitialTile(name: helper.name, size: Self.tile)
                         .overlay(alignment: .bottomTrailing) { badge(state).offset(x: 4, y: 4) }
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.stackTight) {
                         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackMedium) {
                             Text(helper.name)
                                 .font(Typography.app(14 * textScale, .semibold)).foregroundStyle(Palette.text)
@@ -97,6 +100,7 @@ struct ChatHelperTeamView: View {
                                     .foregroundStyle(Palette.textFaint)
                             }
                             ChatMarkdownView(markdown: message.text, parseImages: false)
+                                .environment(\.chatInsideCard, true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .stableContextMenu { menu(message.text) }
@@ -104,7 +108,8 @@ struct ChatHelperTeamView: View {
                         .accessibilityIdentifier("chat-helper-message")
                     }
                 }
-                .padding(EdgeInsets(top: 0, leading: 44, bottom: 12, trailing: 0))
+                .padding(.leading, Self.tile + DesignTokens.Space.stackLarge)
+                .padding(.bottom, DesignTokens.Space.stackLarge)
                 .transition(AppMotion.opacityTransition)
             }
         }
@@ -121,9 +126,9 @@ struct ChatHelperTeamView: View {
                 switch state {
                 case .running: TurningRing(color: Palette.working, diameter: 10, lineWidth: 2)
                 case .completed:
-                    Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.textDim)
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.textDim)
                 default:
-                    Image(systemName: "exclamationmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.text)
+                    Image(systemName: "exclamationmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.text)
                 }
             }
             .frame(width: 16, height: 16)
@@ -151,14 +156,17 @@ struct ChatHelperTeamView: View {
 
 /// The quiet chevron of a line that folds: right when closed, down when open.
 struct ChatFoldChevron: View {
+    static let width: CGFloat = 12
+
     let open: Bool
+    var color = Palette.textDim
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Image(systemName: "chevron.right")
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(Palette.textDim)
-            .frame(width: 12, height: 12)
+            .foregroundStyle(color)
+            .frame(width: Self.width, height: Self.width)
             .rotationEffect(.degrees(open ? 90 : 0))
             .animation(AgentFolderMotion.chevron(reduceMotion: reduceMotion), value: open)
             .accessibilityHidden(true)

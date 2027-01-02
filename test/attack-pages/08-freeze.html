@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attack 08: Endless Loop</title>
+  </head>
+  <body>
+    <!-- For a try in the real app (app/page_freeze_watch.go): it holds a web process for good, so
+         run-ci.mjs leaves it out. The app must answer again within half a minute, with this page stopped. -->
+    <h1>Freezes in two seconds</h1>
+    <script>
+      setTimeout(function () {
+        for (;;) {}
+      }, 2000);
+    </script>
+  </body>
+</html>

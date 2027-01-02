@@ -467,11 +467,11 @@ struct NewAgentView: View {
             account = ""
         }
         if !kindPicked {
-            if let last = UserDefaults.standard.string(forKey: Self.lastKindKey), menuKinds.contains(last) {
-                kind = last
-            } else if !menuKinds.contains(kind) {
-                kind = menuKinds.first ?? kind
-            }
+            kind = NewAgentDefaultKind.pick(
+                offered: menuKinds,
+                last: UserDefaults.standard.string(forKey: Self.lastKindKey),
+                current: kind
+            )
         }
         kindsSettled = true
         await loadAccounts()
@@ -576,9 +576,19 @@ private struct ConnectionMachineKey: EnvironmentKey {
     static let defaultValue = ""
 }
 
+/// Whether the connection shows a named herdr session instead of the machine's usual one.
+private struct ConnectionNamedSessionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     var connectionMachineKey: String {
         get { self[ConnectionMachineKey.self] }
         set { self[ConnectionMachineKey.self] = newValue }
+    }
+
+    var connectionNamedSession: Bool {
+        get { self[ConnectionNamedSessionKey.self] }
+        set { self[ConnectionNamedSessionKey.self] = newValue }
     }
 }

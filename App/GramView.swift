@@ -1521,7 +1521,7 @@ struct GramView: View {
         .accessibilityIdentifier("gram-loading-older")
     }
 
-    /// One inbox feed row with what draws above it: its time separator and the unread rule.
+    /// One inbox feed row with what draws above it: its day separator and the unread rule.
     private func inboxRow(index: Int, entry: GramFeedEntry, fallbackLookup: [String: GramMessage]) -> some View {
         let replyPreview = entry.message.resolvedReplyPreview(in: fallbackLookup)
         return GramFeedRow(index: index, entry: entry) {
@@ -3917,12 +3917,12 @@ private struct GramRowRenderProbe: View {
 }
 #endif
 
-/// One feed row with what draws around it: a time separator, the unread rule, and whether it
+/// One feed row with what draws around it: a day separator, the unread rule, and whether it
 /// opens or closes a sender group. Shared by the owner's inbox and a guest's Gram tab.
 struct GramFeedEntry: Identifiable {
     let message: GramMessage
-    /// The time separator above the row, when the gap from the previous one is over an
-    /// hour or the day changed (and above the first row).
+    /// The day separator above the row, when the day changed from the previous one (and
+    /// above the first row).
     let separator: Date?
     /// The unread rule above the row.
     let unreadCount: Int?
@@ -3932,7 +3932,8 @@ struct GramFeedEntry: Identifiable {
     var startsAfterMarker: Bool { separator != nil || unreadCount != nil }
 
     /// `rows` (oldest first) with their separators, the unread rule above `unreadRule`'s
-    /// message, and their sender groups. A separator or the rule breaks a group.
+    /// message, and their sender groups. A separator, the rule or a gap of over an hour breaks
+    /// a group.
     static func entries(oldestFirst rows: [GramMessage],
                         unreadRule: (messageID: String, count: Int)? = nil,
                         runKeys: [String]? = nil) -> [GramFeedEntry] {
@@ -3940,12 +3941,15 @@ struct GramFeedEntry: Identifiable {
         let markers: [(separator: Date?, unread: Int?)] = rows.indices.map { index in
             let date = rows[index].createdAt
             let separates = index == 0
-                || date.timeIntervalSince(rows[index - 1].createdAt) > 3600
                 || !calendar.isDate(date, inSameDayAs: rows[index - 1].createdAt)
             let unread = unreadRule?.messageID == rows[index].id ? unreadRule?.count : nil
             return (separates ? date : nil, unread)
         }
-        func breaks(_ index: Int) -> Bool { markers[index].separator != nil || markers[index].unread != nil }
+        // Asked of every row but the first, which starts a group whatever it holds.
+        func breaks(_ index: Int) -> Bool {
+            markers[index].separator != nil || markers[index].unread != nil
+                || rows[index].createdAt.timeIntervalSince(rows[index - 1].createdAt) > 3600
+        }
         // `runKeys`, one per row: who the row belongs to beyond its names (the guest's
         // combined Gram passes each row's grant, so two shares' same-named agents never
         // form one sender run, herdrup#732).
@@ -3965,7 +3969,7 @@ struct GramFeedEntry: Identifiable {
     }
 }
 
-/// One feed row with what draws above it (its time separator and the unread rule) and the
+/// One feed row with what draws above it (its day separator and the unread rule) and the
 /// feed's gaps: 2 pt inside a sender group, 10 pt between groups.
 struct GramFeedRow<Row: View>: View {
     let index: Int
@@ -3975,7 +3979,7 @@ struct GramFeedRow<Row: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             if let date = entry.separator {
-                GramTimeSeparator(date: date)
+                GramDaySeparator(date: date)
                     .padding(.top, index == 0 ? 0 : 16)
             }
             if let count = entry.unreadCount {
@@ -3992,7 +3996,8 @@ struct GramFeedRow<Row: View>: View {
 ///
 /// An agent's group opens with a "name · machine" line and carries the sender's avatar
 /// beside its last bubble; the owner's own posts sit on the right with a status line
-/// ("Grabbed by …" / "Delivered to …"). Prose folds past four lines, fenced code draws in a
+/// ("Grabbed by …" / "Delivered to …"). Every message has its time under its bubble, on the
+/// status line when there is one. Prose folds past four lines, fenced code draws in a
 /// monospaced inset with Copy, an image attachment shows as a picture card and any other
 /// file as a file card, sharing one card with the text when the message has both. A file
 /// the store expired draws as a file card with nothing to open (`GramExpiredFileCard`).
@@ -4174,14 +4179,18 @@ struct GramRow: View, Equatable {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("gram-bubble-\(message.id)")
             }
-            if let status = statusLine {
-                status
-                    .font(Typography.app(11, .medium))
-                    .foregroundStyle(statusForegroundColor)
-                    .padding(.top, 3)
-                    .padding(.trailing, 2)
-                    .accessibilityIdentifier("gram-status-\(message.id)")
+            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.stackSmall) {
+                if let status = statusLine {
+                    status
+                        .font(Typography.app(11, .medium))
+                        .foregroundStyle(statusForegroundColor)
+                        .accessibilityIdentifier("gram-status-\(message.id)")
+                }
+                GramMessageTime(date: message.createdAt, mine: mine)
+                    .accessibilityIdentifier("gram-time-\(message.id)")
             }
+            .padding(.top, DesignTokens.Space.stackTight)
+            .padding(mine ? .trailing : .leading, mine ? 2 : GramBubble.groupIndent + 12)
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         // Room for the saved badge, which sits above the bubble's top edge.

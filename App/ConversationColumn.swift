@@ -89,7 +89,7 @@ private struct ConversationColumnFrame: ViewModifier {
                                                     regular: sizeClass == .regular, compact: cap)
                    : cap)
             // At the bottom: Chat and Gram open at their newest rows, so it is on screen.
-            .background(alignment: .bottom) { widthProbe(probe) }
+            .background(alignment: .bottom) { edgeProbe(probe) }
             .background {
                 if let edgeTouches, sizeClass == .regular { ColumnEdgeTouchesProbe(touches: edgeTouches) }
             }
@@ -98,10 +98,11 @@ private struct ConversationColumnFrame: ViewModifier {
     }
 }
 
-/// A UI-test probe (mock runs only) naming a width: a 1 pt strip along an edge of what it
-/// backs, so its frame gives the width and edges without an accessibility element over the
-/// rows (which would stand between a test's press and a bubble).
-@ViewBuilder private func widthProbe(_ identifier: String?) -> some View {
+/// A UI-test probe (mock runs only) naming an edge: a 1 pt strip along an edge of what it
+/// backs, so its frame gives that edge and the width without an accessibility element over the
+/// rows (which would stand between a test's press and a bubble). A view that contains other
+/// elements does not do for that: the system can report their frames as part of its own.
+@ViewBuilder func edgeProbe(_ identifier: String?) -> some View {
     #if DEBUG
     if let identifier, ScreenshotMock.mode != nil {
         Color.clear
@@ -128,7 +129,7 @@ private struct ConversationColumnResizing: ViewModifier {
         content
             .environment(\.columnEdgeTouches, touches)
             // The width the column can take, for the UI tests (`gram-width-area`).
-            .background(alignment: .top) { widthProbe("\(surface.rawValue)-width-area") }
+            .background(alignment: .top) { edgeProbe("\(surface.rawValue)-width-area") }
             .overlay {
                 // No handles where the column has no room to narrow (iPhone Duo's inner
                 // display held tall beside the sidebar): there a drag could not move it. Nor on

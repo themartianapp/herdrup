@@ -205,6 +205,23 @@ final class GuestAdminTests: XCTestCase {
         }
     }
 
+    func testCancellingALinkOpenedMeanwhileEndsTheChatItBecame() async throws {
+        func cancel(usedBy: String) async throws -> [[String: String]] {
+            let t = RecordingTransport(replies: [
+                "guest.list": #"{"id":"x","result":{"type":"guest_list","guests":[],"invites":[{"invite_id":"i1","name":"zoe","used_by":\#(usedBy)}]}}"#,
+                "guest.revoke": #"{"id":"x","result":{"type":"guest_revoked","closed_streams":0}}"#,
+            ])
+            try await HerdrClient(transport: t).guestCancelInvite("i1", machine: "peer")
+            XCTAssertEqual(t.requests.first?.method, "guest.list")
+            XCTAssertTrue(t.requests.allSatisfy { $0.params["machine"] as? String == "peer" })
+            return t.requests.dropFirst().map { $0.params.compactMapValues { $0 as? String }.filter { $0.key != "machine" } }
+        }
+        let opened = try await cancel(usedBy: #""g1""#)
+        XCTAssertEqual(opened, [["guest_id": "g1"], ["invite_id": "i1"]])
+        let unopened = try await cancel(usedBy: "null")
+        XCTAssertEqual(unopened, [["invite_id": "i1"]])
+    }
+
     func testRevokeByPersonSendsOnlyThePerson() async throws {
         let t = RecordingTransport(reply: #"{"id":"x","result":{"type":"guest_revoked","person":"acct-nike","closed_streams":2}}"#)
         try await HerdrClient(transport: t).guestRevoke(.person("acct-nike"), machine: "peer")

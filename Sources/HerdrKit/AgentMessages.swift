@@ -1169,3 +1169,28 @@ public enum AgentMessages {
         return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
     }
 }
+
+extension TranscriptNote {
+    /// The note in one line, for its row and for the sheet its row opens: how a background job
+    /// ended, a notice in omp's own words without the end that leads to the text under them, else
+    /// its title ("Review approved · herdr #305 · from herdr-kimi-review").
+    public var heading: String {
+        var title = title
+        switch source {
+        case .asyncResult: return AgentMessages.jobWords(for: self).text
+        case .gitmoot, .advisor: break
+        case .other:
+            let services = AgentMessages.serviceEnds(note: self)
+            if services.count > 1 {
+                let failed = services.filter { AgentMessages.serviceEnd(title: $0.title)?.end == "failed" }.count
+                return "\(services.count) supervised processes ended" + (failed > 0 ? ", \(failed) failed" : "")
+            }
+            title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if title.hasPrefix("Late LSP diagnostics") { return "Code check finished" }
+            if title.hasSuffix(":") { title.removeLast() }
+            if title.isEmpty { title = "Notice" }
+        }
+        guard let from, !from.isEmpty else { return title }
+        return "\(title) · from \(from)"
+    }
+}

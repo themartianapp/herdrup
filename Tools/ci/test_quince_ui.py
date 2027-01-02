@@ -78,9 +78,11 @@ class Selection(unittest.TestCase):
         self.assertEqual({t for t, _ in q.picked_run(answer(), HEAD, TESTS)},
                          {"ChatTests/testScroll", "ChatTests/testSend", "ChatTests/testShared"})
 
-    def test_none_and_everything_run_nothing(self):
-        for result in ("none", "everything"):
-            self.assertEqual(q.picked_run(answer(result=result, classes=[]), HEAD, TESTS), [])
+    def test_full_selection_is_not_a_completed_empty_run(self):
+        self.assertEqual(q.picked_run(answer(result="none", classes=[]), HEAD, TESTS), [])
+        self.assertIsNone(q.picked_run(answer(result="everything", classes=[]), HEAD, TESTS))
+        with self.assertRaises(ValueError):
+            q.picked_run(answer(result="everything"), HEAD, TESTS)
 
     def test_a_file_that_cannot_be_trusted_is_refused(self):
         for raw in (answer(head_sha="b" * 40), answer(classes=[]), answer(classes=["x; rm"]), answer(classes=["GoneTests"]),
@@ -150,7 +152,8 @@ class Pass(unittest.TestCase):
         return r
 
     def pull(self, number, head, branch="fix", fork=False, base="main"):
-        return {"number": number, "headRefOid": head, "headRefName": branch, "isCrossRepository": fork, "baseRefName": base}
+        return {"number": number, "headRefOid": head, "headRefName": branch, "isCrossRepository": fork,
+                "baseRefName": base, "isDraft": False}
 
     def statuses(self):
         return [(a[2].rsplit("/", 1)[1][:1], a[4].removeprefix("state=")) for a in self.calls if "/statuses/" in str(a[2:3])]
@@ -494,6 +497,128 @@ class Pass(unittest.TestCase):
         self.opened = [self.pull(1, HEAD, fork=True), self.pull(2, "d" * 40)]
         self.runner().pass_once()
         self.assertEqual(self.statuses(), [])
+
+    def comparison_runner(self, result="everything"):
+        runner = q.Runner(self.dir, self.dir, True, q.utc("2027-01-01T00:00:00Z"))
+        runner.rows_for = lambda head, full, _: ROWS if full else q.picked_run(
+            answer(result=result, classes=["ChatTests"] if result == "list" else []), head, TESTS)
+        runner.submit = lambda head, rows: ("job-a", str(self.dir))
+        return runner
+
+    def test_full_selection_waits_across_restarts_then_runs_once_without_status(self):
+        self.opened = [self.pull(1, HEAD)]
+        real = {"head_sha": HEAD, "name": "mac-evidence/full/iphone-app", "app": {"id": 5325850},
+                "status": "in_progress", "external_id": "j_" + "a" * 48, "started_at": "2027-01-02T00:00:00Z"}
+        checks = []
+
+        def command(*args, **kwargs):
+            if "check-runs?" in str(args[2:3]):
+                return json.dumps([{"check_runs": checks}])
+            return self.run_command(*args, **kwargs)
+
+        with unittest.mock.patch.object(q, "run", command):
+            for change in ({"status": "queued"}, {"name": "mac-evidence/fast/smoke"},
+                           {"name": "mac-evidence/full/font"}, {"head_sha": "b" * 40}, {"app": {"id": 123}},
+                           {"started_at": "2026-12-01T00:00:00Z"}, {"status": "completed", "conclusion": "neutral"}):
+                checks[:] = [dict(real, **change)]
+                runner = self.comparison_runner()
+                runner.pass_once()
+                self.assertIsNone(runner.heads[HEAD]["job"])
+            checks[:] = [real]
+            runner = self.comparison_runner()
+            runner.pass_once()
+            self.assertEqual(runner.heads[HEAD]["rows"], ROWS)
+            self.assertEqual(runner.heads[HEAD]["job"], "job-a")
+            self.jobs = [{"id": "job-a", "state": "exited", "exit": 1}]
+            self.comparison_runner().pass_once()
+            self.comparison_runner().pass_once()
+            self.assertIsNone(self.comparison_runner().heads[HEAD]["job"])
+            self.assertEqual(self.statuses(), [])
+
+    def test_head_moved_while_preparing_shadow_never_submits(self):
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner()
+        def started(_):
+            self.opened = [self.pull(1, "b" * 40)]
+            return True
+        runner.compare.ready = started
+        runner.pass_once()
+        self.assertIsNone(runner.heads[HEAD]["job"])
+        self.assertEqual(self.statuses(), [])
+
+    def test_cancelled_shadow_is_private_and_never_replayed(self):
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: True
+        runner.pass_once()
+        self.jobs = [{"id": "job-a", "state": "running"}]
+        self.opened = []
+        runner = self.comparison_runner()
+        runner.compare.disposition = lambda _: "superseded"
+        runner.pass_once()
+        self.assertIn(("fleet-job", "cancel", "job-a"), self.calls)
+        self.opened = [self.pull(1, HEAD)]
+        self.comparison_runner().pass_once()
+        self.assertIsNone(self.comparison_runner().heads[HEAD]["job"])
+        self.assertEqual(self.statuses(), [])
+
+    def test_shadow_absent_for_none_and_list(self):
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner("none")
+        runner.compare.ready = lambda _: self.fail("unexpected full selection")
+        runner.pass_once()
+        self.assertIsNone(runner.heads[HEAD]["job"])
+        self.opened = []
+        runner.pass_once()
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner("list")
+        runner.pass_once()
+        self.assertEqual(self.statuses(), [("a", "pending")])
+        self.assertEqual(runner.heads[HEAD]["rows"], q.picked_run(answer(), HEAD, TESTS))
+
+    def test_train_owns_a_shared_head_before_full_selection(self):
+        self.opened = [self.pull(1, HEAD), self.pull(2, HEAD, "train/shared")]
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: self.fail("train was already selected")
+        runner.pass_once()
+        self.assertTrue(runner.heads[HEAD]["train"])
+        self.assertEqual(self.statuses(), [("a", "pending")])
+
+    def test_shadow_selection_error_is_private(self):
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: True
+        runner.rows_for = unittest.mock.Mock(side_effect=[None, ValueError("bad shard")])
+        runner.pass_once()
+        self.assertEqual(self.statuses(), [])
+        self.assertIsNone(runner.heads[HEAD]["job"])
+
+    def test_private_run_finishes_after_merge_without_posting(self):
+        self.opened = [self.pull(1, HEAD)]
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: True
+        runner.pass_once()
+        self.opened = []
+        self.jobs = [{"id": "job-a", "state": "exited", "exit": 0}]
+        (self.dir / "out").mkdir()
+        (self.dir / "image").write_text("sha256:" + "1" * 64)
+        (self.dir / "out/summary.tsv").write_text("".join(
+            f"T{i:03}-r1\tPASS\t1s\trc=0\t{device}\tHerdrUITests/{test}\n"
+            for i, (test, device) in enumerate(ROWS)))
+        runner = self.comparison_runner()
+        runner.compare.disposition = lambda _: "merged"
+        runner.pass_once()
+        receipt = json.loads((runner.compare.dir / (HEAD + ".pending")).read_text())
+        self.assertEqual(len(receipt["quince"]), len(ROWS))
+        self.assertEqual(self.statuses(), [])
+
+    def test_existing_completed_empty_head_is_not_backfilled(self):
+        self.opened = [self.pull(1, HEAD)]
+        (self.dir / "state.json").write_text(json.dumps({HEAD: {"train": False, "job": None, "rows": []}}))
+        runner = self.comparison_runner()
+        runner.compare.ready = lambda _: self.fail("attempted backfill")
+        runner.pass_once()
+        self.assertIsNone(runner.heads[HEAD]["job"])
 
     def test_a_dry_pass_changes_nothing(self):
         self.opened = [self.pull(1, HEAD)]

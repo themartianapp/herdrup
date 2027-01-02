@@ -232,10 +232,18 @@ final class ChatMockConversation: @unchecked Sendable {
     /// exercising `:::chart` (line, bars, ranking, parts, change, timeline, heatmap, scatter,
     /// stacked), `:::stats`, `:::steps`, and `:::tree`.
     static var visuals: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_VISUALS"] == "1" }
-    /// `HERDR_MOCK_CHAT_SIMPLE=1`: an invented 3-turn shop conversation for comparing Simple
-    /// View and Show Details (finished multi-tool work, failed step + question + failed run,
-    /// and a live running step with an agent sentence).
-    static var simpleView: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_SIMPLE"] == "1" }
+    /// `HERDR_MOCK_CHAT_SIMPLE=1` (or `long`): invented conversations for comparing Simple
+    /// View and Show Details. `1` has 3 turns; `long` has a 24-step finished work group
+    /// followed by a result-first answer and an approval question.
+    static var simpleViewMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_SIMPLE"] }
+    static var simpleView: Bool { simpleViewMode == "1" || simpleViewMode == "long" }
+    /// `HERDR_MOCK_CHAT_STREAM_CHART=<seconds>`: serves an in-progress reply with an unclosed
+    /// `:::chart` block for `<seconds>` seconds, then closes the block and finishes the turn.
+    static var streamChartSeconds: TimeInterval? {
+        UITestConfig.environment["HERDR_MOCK_CHAT_STREAM_CHART"]
+            .flatMap(Double.init)
+            .flatMap { $0 > 0 ? $0 : nil }
+    }
     /// `HERDR_MOCK_CHAT_IMAGES=1` (or `unsupported`): adds a finished reply turn with inline
     /// Markdown + HTML local images (PNG thumbnail, GIF `thumbnail_unavailable` fallback,
     /// `not_found` fallback chip, and a fenced code block that must not render as an image).
@@ -253,9 +261,18 @@ final class ChatMockConversation: @unchecked Sendable {
     /// the capability to exercise the fallback sheet.
     static var gitmootMode: String? { UITestConfig.environment["HERDR_MOCK_CHAT_GITMOOT"] }
     static var chatBoard: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_BOARD"] == "1" }
+    /// `HERDR_MOCK_CHAT_INLINE_PAGES=1`: serves a finished reply with three invented interactive
+    /// HTML pages (`ChatMockInlinePages`) backed by `fs.stat_file` / `fs.read_range`.
+    static var inlinePages: Bool { UITestConfig.environment["HERDR_MOCK_CHAT_INLINE_PAGES"] == "1" }
+    static var inlinePagesCapability: String { inlinePages ? #","fs_read_range":true"# : "" }
     /// `HERDR_MOCK_JOB_TIMELINE=1`: serves an invented conversation with an ended job timeline,
     /// a 14-report folded timeline, and a live 4-report running timeline.
     static var jobTimeline: Bool { UITestConfig.environment["HERDR_MOCK_JOB_TIMELINE"] == "1" }
+    /// `HERDR_MOCK_GUEST_MESSAGES=1`: serves an invented conversation showing left-aligned
+    /// guest bubbles (long folded MCP message with known app when `HERDR_MOCK_SHARE_LINKS=1`
+    /// and `HERDR_MOCK_ACCOUNT_PEOPLE=1`, short HerdrUp guest message, and unknown-app MCP
+    /// message) alongside the reader's own right-aligned messages.
+    static var guestMessages: Bool { UITestConfig.environment["HERDR_MOCK_GUEST_MESSAGES"] == "1" }
     static var gitmoot: Bool { gitmootMode == "1" || gitmootMode == "unsupported" }
     static var gitmootCapability: String { (gitmootMode == "1" || chatBoard) ? #","gitmoot_message_show":true"# : "" }
     /// `HERDR_MOCK_CHAT_COMPACTING=<seconds>`: serves a transcript with `compacting` active
@@ -296,6 +313,8 @@ final class ChatMockConversation: @unchecked Sendable {
     }
     private var compactingStartedAt: Date?
     private var compactingDone = false
+    private var streamChartStartedAt: Date?
+    private var streamChartDone = false
     /// `HERDR_MOCK_CHAT_GROWTH=<n>` (owner): omp keeps working, so each live (`after`) refresh
     /// finds `n` more turns, the way an agent left running for hours fills its transcript. The
     /// snapshot stress run (`SnapshotStress`) uses it; unset, the conversation stays as written.
@@ -378,6 +397,13 @@ final class ChatMockConversation: @unchecked Sendable {
                     }
                 }
             }
+            if let duration = Self.streamChartSeconds, params["before"] == nil {
+                let now = Date()
+                if streamChartStartedAt == nil { streamChartStartedAt = now }
+                if let started = streamChartStartedAt, !streamChartDone, now.timeIntervalSince(started) >= duration {
+                    streamChartDone = true
+                }
+            }
             let built = buildTurns()
             return (built.turns, built.sent, compactingPayload)
         }
@@ -426,23 +452,45 @@ final class ChatMockConversation: @unchecked Sendable {
         } else if Self.compactingSeconds != nil {
             result["compacting"] = NSNull()
         }
-        if Self.simpleView {
-            result["working"] = [
-                "intent": "Run supplier stock check",
-                "tool": "bash",
-                "since_ms": Self.today(16, 10),
-            ]
-            result["pending_ask"] = [
-                "id": "sv2ask",
-                "questions": [[
-                    "id": "reorder",
-                    "question": "Order 200 large gift boxes from the supplier?",
-                    "options": ["Yes, order 200", "Wait until Monday"],
-                    "multi": false,
-                ]],
-                "answerable": true,
-                "dismissable": false,
-            ]
+        if Self.streamChartSeconds != nil {
+            if !lock.withLock({ streamChartDone }) {
+                result["working"] = [
+                    "intent": "Drawing December sales chart",
+                    "tool": "write",
+                    "since_ms": Self.today(16, 15),
+                ]
+            }
+        } else if Self.simpleView {
+            if Self.simpleViewMode == "long" {
+                result["pending_ask"] = [
+                    "id": "sv_long_ask",
+                    "questions": [[
+                        "id": "deploy",
+                        "question": "Approve deploying release 1.4 to production?",
+                        "options": ["Approve", "Not yet"],
+                        "multi": false,
+                    ]],
+                    "answerable": true,
+                    "dismissable": false,
+                ]
+            } else {
+                result["working"] = [
+                    "intent": "Run supplier stock check",
+                    "tool": "bash",
+                    "since_ms": Self.today(16, 10),
+                ]
+                result["pending_ask"] = [
+                    "id": "sv2ask",
+                    "questions": [[
+                        "id": "reorder",
+                        "question": "Order 200 large gift boxes from the supplier?",
+                        "options": ["Yes, order 200", "Wait until Monday"],
+                        "multi": false,
+                    ]],
+                    "answerable": true,
+                    "dismissable": false,
+                ]
+            }
         } else if Self.jobTimeline {
             result["working"] = [
                 "intent": "Waiting for the release build",
@@ -452,6 +500,8 @@ final class ChatMockConversation: @unchecked Sendable {
         } else if Self.compactingSeconds != nil {
             // Compaction mock keeps `working` null so UI tests verify `chat-compacting`
             // renders even while the agent reports idle.
+        } else if audience == .owner, ChatMockSignIn.enabled {
+            // Nothing runs and nothing is asked before the first message.
         } else if lock.withLock({ settled }) {
             result["working"] = ["intent": audience == .owner ? "Merging #305" : "Posting to the bench sheet",
                                  "tool": "bash",
@@ -806,7 +856,9 @@ final class ChatMockConversation: @unchecked Sendable {
     /// Older filler turns first (so there is history to page in), then the mockup's turns,
     /// then what was appended since, in order. Also the indexes of the sent prompts' turns.
     private func buildTurns() -> (turns: [[[String: Any]]], sent: Set<Int>) {
-        var turns: [[[String: Any]]] = (0..<Self.fillerCount).map { index in
+        // `HERDR_MOCK_SIGNIN`: a chat that starts with the sign-in holds only what was sent.
+        let startsEmpty = audience == .owner && ChatMockSignIn.enabled
+        var turns: [[[String: Any]]] = (0..<(startsEmpty ? 0 : Self.fillerCount)).map { index in
             let n = index + 1
             let at = Self.fillerAt(n)
             return [
@@ -819,7 +871,7 @@ final class ChatMockConversation: @unchecked Sendable {
             ]
         }
         if audience == .owner, Self.longRun { turns += Self.longRunPieces() }
-        turns += audience == .owner ? ownerTurns() : guestTurns()
+        if !startsEmpty { turns += audience == .owner ? ownerTurns() : guestTurns() }
         // `HERDR_MOCK_TOPICS_SUGGEST`: the agent's topic suggestions close its newest turn, in
         // their newest state (an `after` page re-sends that turn).
         if var last = turns.last, let lastMs = last.last?["ts_ms"] as? UInt64 {
@@ -1025,11 +1077,20 @@ final class ChatMockConversation: @unchecked Sendable {
                 "kind": "step", "tool": "bash", "intent": "Merging #305", "status": "running",
             ]))
         }
+        if Self.streamChartSeconds != nil {
+            return Self.streamChartTurns(closed: streamChartDone)
+        }
         if Self.simpleView {
-            return Self.simpleViewTurns()
+            return Self.simpleViewMode == "long" ? Self.simpleViewLongTurns() : Self.simpleViewTurns()
         }
         if Self.jobTimeline {
             return Self.jobTimelineTurns()
+        }
+        if Self.guestMessages {
+            return Self.guestMessagesOwnerTurns()
+        }
+        if Self.inlinePages {
+            return [first, Self.inlinePagesTurn(at: Self.today(16, 10))]
         }
         var result: [[[String: Any]]] = [first]
         if Self.math { result.append(math) }
@@ -1109,6 +1170,76 @@ final class ChatMockConversation: @unchecked Sendable {
             ]),
         ]
         return [turn1, turn2, turn3]
+    }
+
+    private static func simpleViewLongTurns() -> [[[String: Any]]] {
+        let t1 = Self.today(16, 20)
+        var turn: [[String: Any]] = [
+            Self.entry("svlu", t1, [
+                "kind": "user", "author": "owner",
+                "text": "Run the full release checklist and ask me to approve deploying 1.4.",
+            ]),
+            Self.entry("svlt", t1 + 500, [
+                "kind": "thinking",
+                "text": "I will verify all modules, run tests, check configs, and prepare the release.",
+            ]),
+        ]
+        let tools = ["read", "edit", "bash", "fetch"]
+        for i in 1...24 {
+            let tool = tools[(i - 1) % tools.count]
+            turn.append(Self.entry("svls\(i)", t1 + UInt64(i * 1_000), [
+                "kind": "step",
+                "tool": tool,
+                "intent": "Checklist step \(i)",
+                "status": "ok",
+                "detail": "module_\(i).swift",
+            ]))
+        }
+        turn.append(Self.entry("svlr", t1 + 26_000, [
+            "kind": "reply", "final": true,
+            "text": "## Release 1.4 is ready\n\nAll 24 release checks passed with zero regressions.",
+        ]))
+        turn.append(Self.entry("svlask", t1 + 27_000, [
+            "kind": "ask",
+            "questions": [[
+                "id": "deploy",
+                "question": "Approve deploying release 1.4 to production?",
+                "options": ["Approve", "Not yet"],
+                "multi": false,
+            ]],
+        ]))
+        turn.append(Self.entry("svle", t1 + 28_000, ["kind": "turn_end", "status": "done"]))
+        return [turn]
+    }
+
+    private static func streamChartTurns(closed: Bool) -> [[[String: Any]]] {
+        let t1 = Self.today(16, 15)
+        let body = """
+        Here are the December sales by week:
+
+        :::chart Weekly sales
+        type: line; unit: EUR
+        | Week | Sales |
+        | --- | --- |
+        | W1 | 2400 |
+        | W2 | 3100 |
+        | W3 | 2900 |
+        | W4 | 4080 |
+        """ + (closed ? "\n:::\n\nWeek 4 finished highest at 4,080 EUR." : "")
+        var turn: [[String: Any]] = [
+            Self.entry("sc1u", t1, [
+                "kind": "user", "author": "owner",
+                "text": "Chart weekly December sales.",
+            ]),
+            Self.entry("sc1r", t1 + 2_000, [
+                "kind": "reply", "final": closed,
+                "text": body,
+            ]),
+        ]
+        if closed {
+            turn.append(Self.entry("sc1e", t1 + 5_000, ["kind": "turn_end", "status": "done"]))
+        }
+        return [turn]
     }
 
     private static func attachmentsTurns(at ts: UInt64) -> [[[String: Any]]] {
@@ -1472,6 +1603,26 @@ final class ChatMockConversation: @unchecked Sendable {
         ]
     }
 
+    private static func inlinePagesTurn(at ts: UInt64) -> [[String: Any]] {
+        [
+            Self.entry("ip1u", ts, [
+                "kind": "user", "author": "owner",
+                "text": "Put together the shop preview, order planner and opening hours pages.",
+            ]),
+            Self.entry("ip1r", ts + 15_000, [
+                "kind": "reply", "final": true,
+                "text": """
+                The pages are ready to try:
+
+                - [Opening hours](site/hours.html)
+                - [Order planner](site/planner.html)
+                - [Shop preview](site/shop.html)
+                """,
+            ]),
+            Self.entry("ip1e", ts + 16_000, ["kind": "turn_end", "status": "done"]),
+        ]
+    }
+
     private static func visualsTurn(at ts: UInt64) -> [[String: Any]] {
         let sixtyRows = (1...60).map { day in
             let v = 18.0 + sin(Double(day) * 0.25) * 6.0 + Double(day) * 0.18
@@ -1703,7 +1854,97 @@ final class ChatMockConversation: @unchecked Sendable {
         ]
     }
 
+    /// Invented conversation for UI tests and screenshots of guest messages (design option 1)
+    /// from the owner's view: owner prompt on the right, long folded MCP guest prompt on the
+    /// left (matches `ShareLinkMock` `"Nike"` -> `"Claude"`), short HerdrUp guest prompt, and
+    /// an older-server legacy MCP prefix with an unknown app name (`"via AI app"`).
+    private static func guestMessagesOwnerTurns() -> [[[String: Any]]] {
+        let t1 = Self.today(12, 10)
+        let t2 = Self.today(12, 16)
+        let t3 = Self.today(12, 21)
+        let t4 = Self.today(12, 24)
+        let longBody = """
+        Quick check on the quality bar before we show the new connect page publicly.
+
+        Please don't release anything that isn't solid on security and speed. The experience comes first.
+
+        1. Setting it up feels effortless: one link, no terminal.
+        2. Every error says what to do next.
+        3. It works just as well on a phone.
+
+        Send me the page when it's ready to test.
+        """
+        return [
+            [
+                Self.entry("gm1u", t1, ["kind": "user", "author": "owner",
+                                        "text": "Check the new connect page on a phone."]),
+                Self.entry("gm1s1", t1 + 5_000, ["kind": "step", "tool": "bash", "intent": "Running layout check", "status": "ok"]),
+                Self.entry("gm1r", t1 + 30_000, ["kind": "reply", "final": true,
+                                                 "text": "It works on iPhone. One label was cut off, and I fixed it."]),
+                Self.entry("gm1e", t1 + 31_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gm2u", t2, ["kind": "user", "author": "guest", "author_name": "Nike",
+                                        "author_via": "mcp", "text": longBody]),
+                Self.entry("gm2s1", t2 + 4_000, ["kind": "step", "tool": "read", "intent": "Checking error copy", "status": "ok"]),
+                Self.entry("gm2r", t2 + 25_000, ["kind": "reply", "final": true,
+                                                 "text": "Setup is one link now, with no terminal. Errors say what to do next."]),
+                Self.entry("gm2e", t2 + 26_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gm3u", t3, ["kind": "user", "author": "guest", "author_name": "Maya",
+                                        "text": "Can you also check it on Android?"]),
+                Self.entry("gm3r", t3 + 15_000, ["kind": "reply", "final": true,
+                                                 "text": "Checked Android too; the link flow wraps cleanly."]),
+                Self.entry("gm3e", t3 + 16_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gm4u", t4, ["kind": "user", "author": "owner",
+                                        "text": "Kira (via MCP): Did the QR code scan cleanly?"]),
+                Self.entry("gm4r", t4 + 12_000, ["kind": "reply", "final": true,
+                                                 "text": "Yes, scanned on the first try."]),
+                Self.entry("gm4e", t4 + 13_000, ["kind": "turn_end", "status": "done"]),
+            ],
+        ]
+    }
+
+    /// Invented conversation for UI tests and screenshots of guest messages from a guest's view
+    /// (`plotarmordev` on the right; owner on the left with name + time only; another guest on
+    /// the left with `"via HerdrUp"` or `"via AI app"`).
+    private static func guestMessagesGuestTurns() -> [[[String: Any]]] {
+        let t1 = Self.today(12, 10)
+        let t2 = Self.today(12, 16)
+        let t3 = Self.today(12, 21)
+        return [
+            [
+                Self.entry("gmg1u", t1, ["kind": "user", "author": "owner",
+                                         "text": "Share the latest connect page draft here."]),
+                Self.entry("gmg1r", t1 + 20_000, ["kind": "reply", "final": true,
+                                                  "text": "Posted the latest build to staging."]),
+                Self.entry("gmg1e", t1 + 21_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gmg2u", t2, ["kind": "user", "author": "guest", "author_name": "plotarmordev",
+                                         "text": "Looks good on my phone. Can we shorten the error hint?"]),
+                Self.entry("gmg2r", t2 + 20_000, ["kind": "reply", "final": true,
+                                                  "text": "Trimmed the hint to one sentence."]),
+                Self.entry("gmg2e", t2 + 21_000, ["kind": "turn_end", "status": "done"]),
+            ],
+            [
+                Self.entry("gmg3u", t3, ["kind": "user", "author": "guest", "author_name": "Noor",
+                                         "author_via": "mcp",
+                                         "text": "Also check the tablet width before we ship."]),
+                Self.entry("gmg3r", t3 + 15_000, ["kind": "reply", "final": true,
+                                                  "text": "Tablet width is capped at 560 pt and looks balanced."]),
+                Self.entry("gmg3e", t3 + 16_000, ["kind": "turn_end", "status": "done"]),
+            ],
+        ]
+    }
+
     private func guestTurns() -> [[[String: Any]]] {
+        if Self.guestMessages {
+            return Self.guestMessagesGuestTurns()
+        }
         let q4 = Self.daysAgo(1, hour: 18, minute: 40)
         var first: [[String: Any]] = [
             Self.entry("g1u", q4, ["kind": "user", "author": "guest", "author_name": "plotarmordev",
@@ -1892,7 +2133,12 @@ struct ChatMockTransport: HerdrTransport {
             let turnOrigin = ChatMockConversation.origins == nil ? "" : #","turn_origin":true"#
             let hibernation = Self.sleepingMode == nil ? "" : #","pane_hibernation":true"#
             let transcriptClaude = UITestConfig.environment["HERDR_MOCK_TRANSCRIPT_CLAUDE"] == "1" ? #","transcript_claude":true"# : ""
-            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(hibernation)\#(transcriptClaude)}}}"#
+            let siteProxy = ChatMockLiveBrowser.enabled ? #","site_proxy":true"# : ""
+            return #"{"id":"\#(id)","result":{"type":"pong","version":"0.9.4","protocol":22,"capabilities":{"agent_transcript":true,"agent_answer":true,"agent_avatar":true,"agent_transcript_review":true\#(turnOrigin)\#(ChatMockAskForm.capability)\#(TopicsMock.capability)\#(ChatMockPromptLog.capability)\#(ChatMockConversation.imagesCapability)\#(ChatMockConversation.gitmootCapability)\#(ChatMockConversation.compactingCapability)\#(ChatMockConversation.inlinePagesCapability)\#(hibernation)\#(transcriptClaude)\#(siteProxy)\#(ChatMockCommands.capability)\#(ChatMockSignIn.capability)}}}"#
+        case "site.list" where ChatMockLiveBrowser.enabled:
+            return ChatMockLiveBrowser.shared.siteList(id: id)
+        case "site.open_port" where ChatMockLiveBrowser.enabled:
+            return ChatMockLiveBrowser.shared.siteOpenPort(id: id, params: params)
         case "prompt_log.list" where ChatMockPromptLog.enabled:
             return ChatMockPromptLog.shared.list(id: id)
         case "prompt_log.mark_read" where ChatMockPromptLog.enabled:
@@ -1934,6 +2180,10 @@ struct ChatMockTransport: HerdrTransport {
             return ChatMockConversation.owner.transcript(id: id, params: params)
         case "agent.transcript.image":
             return ChatMockReplyImages.handle(id: id, params: params)
+        case "fs.stat_file" where ChatMockConversation.inlinePages:
+            return ChatMockInlinePages.statFile(id: id, params: params)
+        case "fs.read_range" where ChatMockConversation.inlinePages:
+            return ChatMockInlinePages.readRange(id: id, params: params)
         case "gitmoot.message.show":
             return ChatMockGitmootMessages.handle(id: id, params: params)
         case "gram.get_file" where ChatMockAttachments.handles(params["id"] as? String):
@@ -1942,6 +2192,12 @@ struct ChatMockTransport: HerdrTransport {
         case "gram.get_file_chunk" where ChatMockAttachments.handles(params["id"] as? String):
             if ChatMockAttachments.connectionIsDown { throw TransportError.closedBeforeResponse }
             return ChatMockAttachments.getFileChunk(id: id, params: params)
+        case "agent.commands.list" where ChatMockCommands.enabled:
+            return ChatMockCommands.shared.list(id: id)
+        case "agent.commands.run" where ChatMockCommands.enabled:
+            return ChatMockCommands.shared.run(id: id, params: params)
+        case let method? where method.hasPrefix("agent.signin."):
+            return ChatMockSignIn.shared.handle(method, id: id, params: params)
         case "agent.answer":
             return ChatMockConversation.owner.answer(id: id, params: params)
         case "agent.answer_form":
@@ -1949,6 +2205,9 @@ struct ChatMockTransport: HerdrTransport {
         case "agent.dismiss_ask":
             return ChatMockConversation.owner.dismissAsk(id: id, params: params)
         case "agent.prompt":
+            if ChatMockSignIn.shared.refusesPrompts {
+                return ChatMockConversation.error(id: id, code: "agent_blocked", message: "omp is not signed in")
+            }
             if Self.sleepingState.isHibernated { Self.sleepingState.wake() }
             return ChatMockConversation.owner.prompt(id: id, params: params)
         case "pane.wake":
@@ -1978,6 +2237,15 @@ struct ChatMockTransport: HerdrTransport {
            requestLine.contains("herdrkit:events.subscribe:agent-topics") {
             return TopicsMock.owner.topicEvents()
         }
+        if ChatMockLiveBrowser.enabled, requestLine.contains(#""method":"site.http.stream""#) {
+            let req = ChatMockConversation.requestObject(requestLine)
+            let id = req["id"] as? String ?? "mock"
+            let params = req["params"] as? [String: Any] ?? [:]
+            return ChatMockLiveBrowser.shared.siteHTTPStream(id: id, params: params)
+        }
+        if ChatMockLiveBrowser.enabled, requestLine.contains("site.list_changed") {
+            return AsyncThrowingStream { $0.finish() }
+        }
         return base.stream(requestLine)
     }
 
@@ -2004,8 +2272,101 @@ struct ChatMockTransport: HerdrTransport {
         }
         // `HERDR_MOCK_TOPICS_SWITCH_BUSY` / `_IDLE`: herdr-app's status for the switch's wait-or-now
         // choice (idle once a held switch was applied).
-        let status = TopicsMock.owner.switchAgentStatus ?? (ChatMockConversation.owner.isAnswered ? working : "blocked")
-        return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"\#(status)","cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)}"#
+        let status = ChatMockCommands.agentStatus ?? TopicsMock.owner.switchAgentStatus
+            ?? (ChatMockConversation.owner.isAnswered || ChatMockSignIn.enabled ? working : "blocked")
+        return #"{"pane_id":"\#(paneID)","name":"herdr-app","agent":"omp","agent_status":"\#(status)","cwd":"/root/herdr","terminal_title_stripped":"Merge #305 and update the servers?"\#(TopicsMock.owner.topicsEnabledJSON)\#(TopicsMock.owner.topicSessionsJSON)\#(ChatMockSignIn.shared.setupJSON)}"#
+    }
+}
+
+/// Mock `fs.stat_file` / `fs.read_range` responder for invented interactive pages in
+/// `HERDR_MOCK_CHAT_INLINE_PAGES=1` UI tests.
+enum ChatMockInlinePages {
+    private static let pages: [String: (name: String, html: String)] = [
+        // No margin set anywhere: the body's own and those of its first and last child count.
+        "site/hours.html": (
+            name: "hours.html",
+            html: """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Opening hours</title></head>
+            <body style="font-family:-apple-system,sans-serif;background:#13162A;color:#F5F5FA;">
+            <h2>Opening hours</h2>
+            <p>Monday to Friday 9 to 18</p>
+            <p>Saturday 10 to 16</p>
+            <p>Sunday closed</p>
+            <p>Parcels until 17</p>
+            <p>Returns until 16</p>
+            <p>Holidays closed</p>
+            <p>Last line of the page</p>
+            </body></html>
+            """
+        ),
+        "site/shop.html": (
+            name: "shop.html",
+            html: """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Shop preview</title></head>
+            <body style="font-family:-apple-system,sans-serif;padding:20px;margin:0;background:#13162A;color:#F5F5FA;">
+            <h2 style="margin-top:0;">Shop preview</h2>
+            <p id="count">Not added yet</p>
+            <button id="add" style="font:inherit;padding:12px 20px;border-radius:999px;border:0;background:#7B61FF;color:#FFF;">Add gift box</button>
+            <script>let n = 0; document.getElementById("add").onclick = () => {
+              document.getElementById("count").textContent = "Added " + (++n);
+            };</script>
+            </body></html>
+            """
+        ),
+        "site/planner.html": (
+            name: "planner.html",
+            html: """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Order planner</title></head>
+            <body style="font-family:-apple-system,sans-serif;padding:20px;margin:0;background:#13162A;color:#F5F5FA;">
+            <h2 style="margin-top:0;">Order planner</h2>
+            <p id="status">0 tasks checked</p>
+            <button id="check" style="font:inherit;padding:12px 20px;border-radius:999px;border:0;background:#7B61FF;color:#FFF;">Check task</button>
+            <script>let n = 0; document.getElementById("check").onclick = () => {
+              document.getElementById("status").textContent = (++n) + " tasks checked";
+            };</script>
+            </body></html>
+            """
+        ),
+    ]
+
+    static func statFile(id: String, params: [String: Any]) -> String {
+        let path = params["path"] as? String ?? ""
+        guard let page = pages[path] else {
+            return ChatMockConversation.error(id: id, code: "not_found", message: "page not found")
+        }
+        let data = Data(page.html.utf8)
+        return ChatMockConversation.encode(id: id, result: [
+            "type": "file_stat",
+            "path": path,
+            "name": page.name,
+            "mime": "text/html",
+            "size": data.count,
+            "modified_unix_ms": 1_767_260_000_000,
+            "version": "mock-v1-\(page.name)",
+        ])
+    }
+
+    static func readRange(id: String, params: [String: Any]) -> String {
+        let path = params["path"] as? String ?? ""
+        guard let page = pages[path] else {
+            return ChatMockConversation.error(id: id, code: "not_found", message: "page not found")
+        }
+        let data = Data(page.html.utf8)
+        let offset = min((params["offset"] as? NSNumber)?.intValue ?? 0, data.count)
+        let length = max(0, (params["length"] as? NSNumber)?.intValue ?? data.count)
+        let end = min(data.count, offset + length)
+        let slice = data.subdata(in: offset..<end)
+        return ChatMockConversation.encode(id: id, result: [
+            "type": "file_range",
+            "offset": offset,
+            "bytes_base64": slice.base64EncodedString(),
+            "eof": end >= data.count,
+            "size": data.count,
+            "version": "mock-v1-\(page.name)",
+        ])
     }
 }
 
@@ -2230,6 +2591,124 @@ enum ChatMockGitmootMessages {
                 code: "gitmoot_message_not_found",
                 message: "message \(msgID) not found"
             )
+        }
+    }
+}
+
+/// Mock `site.*` server for `HERDR_MOCK_LIVE_BROWSER=1` UI tests (Step 4, herdrup#1554).
+/// Serves invented shop pages over the real `SiteLoopbackBridge` + `LiveBrowserWebView`,
+/// including a `/drop` path that simulates a connection cut and recovers on Try again.
+final class ChatMockLiveBrowser: @unchecked Sendable {
+    static var enabled: Bool { UITestConfig.environment["HERDR_MOCK_LIVE_BROWSER"] == "1" }
+    static var shared: ChatMockLiveBrowser { UITestConfig.cached { ChatMockLiveBrowser() } }
+
+    private let lock = NSLock()
+    private var revision: UInt64 = 1
+    private var droppedOnce = false
+
+    private var sitePayload: [String: Any] {
+        [
+            "id": "site_mock_shop",
+            "pane_id": ChatMockTransport.paneID,
+            "port": 5173,
+            "scheme": "http",
+            "host_label": "localhost:5173",
+            "source": "process_tree",
+        ]
+    }
+
+    func siteList(id: String) -> String {
+        let rev = lock.withLock { () -> UInt64 in
+            revision += 1
+            return revision
+        }
+        return ChatMockConversation.encode(id: id, result: [
+            "sites": [sitePayload],
+            "revision": rev,
+        ])
+    }
+
+    func siteOpenPort(id: String, params: [String: Any]) -> String {
+        let port = params["port"] as? Int ?? 5173
+        let rev = lock.withLock { () -> UInt64 in
+            revision += 1
+            return revision
+        }
+        return ChatMockConversation.encode(id: id, result: [
+            "site": [
+                "id": "site_mock_\(port)",
+                "pane_id": ChatMockTransport.paneID,
+                "port": port,
+                "scheme": "http",
+                "host_label": "localhost:\(port)",
+                "source": "owner_port",
+            ],
+            "revision": rev,
+        ])
+    }
+
+    func siteHTTPStream(id: String, params: [String: Any]) -> AsyncThrowingStream<String, Error> {
+        let path = (params["path"] as? String) ?? "/"
+        let shouldDrop = lock.withLock { () -> Bool in
+            if path == "/drop" && !droppedOnce {
+                droppedOnce = true
+                return true
+            }
+            return false
+        }
+        return AsyncThrowingStream { cont in
+            if shouldDrop {
+                let errLine = #"{"type":"error","error":{"code":"site_not_found","message":"Site stopped"}}"#
+                cont.yield(errLine)
+                cont.finish()
+                return
+            }
+            let html: String
+            switch path {
+            case "/orders":
+                html = """
+                <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Orders</title></head>
+                <body style="font-family:-apple-system,sans-serif;padding:24px;">
+                <h1>December Orders</h1><p>312 gift box orders.</p>
+                <a href="/" id="go-home">Back Home</a>
+                </body></html>
+                """
+            case "/about":
+                html = """
+                <!doctype html><html lang="en"><head><meta charset="utf-8"><title>About</title></head>
+                <body style="font-family:-apple-system,sans-serif;padding:24px;">
+                <h1>About Lume &amp; Clay</h1><p>Invented Lisbon ceramic studio.</p>
+                </body></html>
+                """
+            case "/drop":
+                html = """
+                <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Recovered</title></head>
+                <body style="font-family:-apple-system,sans-serif;padding:24px;">
+                <h1>Connection Recovered</h1><p>The local site is back online.</p>
+                </body></html>
+                """
+            default:
+                html = """
+                <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Lume &amp; Clay</title></head>
+                <body style="font-family:-apple-system,sans-serif;padding:24px;">
+                <h1>Lume &amp; Clay Home</h1><p>Handcrafted ceramics.</p>
+                <p><a href="/orders" id="go-orders">View Orders</a></p>
+                <p><a href="/drop" id="go-drop">Simulate Drop</a></p>
+                </body></html>
+                """
+            }
+            let body = Data(html.utf8)
+            let opened = ChatMockConversation.encode(id: id, result: [
+                "type": "site_http_stream_opened",
+                "status": 200,
+                "headers": [["name": "content-type", "value": "text/html; charset=utf-8"]],
+            ])
+            let chunk = #"{"type":"chunk","data_base64":"\#(body.base64EncodedString())"}"#
+            let end = #"{"type":"end","bytes_sent":\#(body.count),"truncated":false}"#
+            cont.yield(opened)
+            cont.yield(chunk)
+            cont.yield(end)
+            cont.finish()
         }
     }
 }

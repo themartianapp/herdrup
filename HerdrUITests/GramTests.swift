@@ -149,6 +149,16 @@ final class GramTests: XCTestCase {
         // newest message (g1) before; with nothing unread it still opens there (below).
         assertOpensAtTheUnreadRule(app, count: 3)
 
+        // g4 and g3 are one vetrina group, 30 seconds apart: the second shows its time too,
+        // under its picture.
+        let time = app.staticTexts["gram-time-g3"]
+        XCTAssertTrue(time.exists(within: 5), "the second message of a group should show its time")
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("jmm")
+        XCTAssertEqual(time.label, "Received \(formatter.string(from: Date(timeIntervalSince1970: 1_723_041_160)))")
+        XCTAssertGreaterThanOrEqual(time.frame.minY, app.otherElements["gram-bubble-g3"].frame.maxY,
+                                    "the time sits under the message, never on it")
+
         attach(app, "gram-page")
     }
 
@@ -963,11 +973,10 @@ final class GramTests: XCTestCase {
 
         let readMore = app.buttons["gram-read-more"].firstMatch
         let showLess = app.buttons["gram-show-less"].firstMatch
-        XCTAssertTrue(readMore.exists(within: 5), "a long report should fold with Read more")
+        // The report exists below the viewport before the feed scrolls to the first unread
+        // message. Swiping down here can move it farther away or interrupt that opening scroll.
+        XCTAssertTrue(readMore.waitForHittable(timeout: 5), "Read more should be reachable on the first unread report")
         XCTAssertFalse(showLess.exists, "a folded report offers Read more, not Show less")
-        // The feed opens at the first unread message, which is this report.
-        for _ in 0..<3 where !readMore.isHittableOnScreen { app.swipeDown() }
-        XCTAssertTrue(readMore.isHittableOnScreen, "Read more should be reachable")
 
         // The report is exposed ONCE: the fold measures it with hidden copies, which must
         // not reach VoiceOver (they did once, and read the report three times).

@@ -339,7 +339,7 @@ private struct AgentPromptHistoryRow: View {
 
     private var subtitleLine: String? {
         var parts: [String] = []
-        if case .guest(let name) = item.author {
+        if case .guest(let name, _) = item.author {
             let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             parts.append(trimmed.isEmpty ? "Guest" : trimmed)
         }
