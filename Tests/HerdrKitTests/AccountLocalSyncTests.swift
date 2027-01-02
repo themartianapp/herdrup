@@ -1203,6 +1203,62 @@ final class AccountLocalSyncTests: XCTestCase {
         XCTAssertEqual(store.prompts, [prompt("later")])
     }
 
+    func testQuotaPullSeesDeletionOfUnansweredUploadAndKeepsOnlyLaterEdits() async throws {
+        enum Action: CaseIterable { case unchanged, editBeforePull, editAfterPull, loseRetryThenEdit, recreate, recreateAfterLoss }
+        let id = localID.uuidString.lowercased()
+        for restoring in [false, true] {
+            for action in Action.allCases {
+                useNewAccount()
+                if restoring {
+                    accountHost(localID, authKind: "key")
+                    service.write("prompts", id, body: ["text": "old"])
+                    service.write("hosts", id, body: nil)
+                    service.write("prompts", id, body: nil)
+                }
+                let states = InMemorySyncStateStore()
+                let store = FakeLocalStore(machines: [machine("sent")], keys: [localID])
+                store.setPrompts([prompt("sent")])
+                func relaunched() throws -> AccountLocalSync {
+                    try AccountLocalSync(engine: SyncEngine(session: makeStubSession(), store: states), store: store)
+                }
+                func edit() {
+                    store.putMachine(machine("later"))
+                    store.setPrompts([prompt("later")])
+                }
+
+                await syncWithFailedPush(try relaunched(), .networkConnectionLost, landing: true)
+                XCTAssertEqual(accountNickname, "sent")
+                XCTAssertEqual(accountPrompt?["text"] as? String, "sent")
+                service.write("hosts", id, body: nil)
+                service.write("prompts", id, body: nil)
+                if action == .editBeforePull { edit() }
+                service.pushRefusal = { _ in .error(403, "quota") }
+                let blocked = try await relaunched().run()
+                XCTAssertTrue(blocked.overQuota)
+                service.pushRefusal = nil
+                if action == .loseRetryThenEdit || action == .recreateAfterLoss {
+                    await syncWithFailedPush(try relaunched(), .networkConnectionLost, landing: false)
+                }
+                if action != .unchanged && action != .editBeforePull { edit() }
+                let recreated = action == .recreate || action == .recreateAfterLoss
+                if recreated {
+                    accountHost(localID, host: "pi.local", nickname: "web", authKind: "key")
+                    service.write("prompts", id, body: ["text": "web"])
+                }
+
+                let result = try await relaunched().run()
+                let expected: String? = action == .unchanged ? nil : (recreated ? "web" : "later")
+                let context = "\(action), restoring: \(restoring)"
+                XCTAssertEqual(result.conflicts, action == .unchanged || recreated ? 2 : 0, context)
+                XCTAssertEqual(accountNickname, expected, context)
+                XCTAssertEqual(accountPrompt?["text"] as? String, expected, context)
+                XCTAssertEqual(store.machines, expected.map { [machine($0)] } ?? [], context)
+                XCTAssertEqual(store.prompts, expected.map { [prompt($0)] } ?? [], context)
+                XCTAssertEqual(store.hasSecret(localID, kind: .key), expected != nil, context)
+            }
+        }
+    }
+
     func testQuotaPullDoesNotLetQueuedRestoresOverwriteRecreatedItems() async throws {
         let id = localID.uuidString.lowercased()
         for edited in [false, true] {
