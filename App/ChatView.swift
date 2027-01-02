@@ -1681,12 +1681,6 @@ private struct ChatRowExposure: Equatable {
     let cover: Double
 }
 
-/// Reports whether a reply row shows in the chat's viewport between its top inset (the page's
-/// floating header, the find bar) and the composer, for the prompt history's read-once-seen marks
-/// (`ChatModel.seenReplies`); any other row is left as it is. The report is the row's exposure,
-/// nil off screen, so a later cover outdates it (`PromptLogRowSample.isCurrent`). Reports only
-/// changes, so scrolling does not redraw the chat; every transcript or cover change reports each
-/// row on screen again; and a row leaving the drawn window reports itself off screen.
 extension GeometryProxy {
     /// Whether this view shows in the chat's viewport, between its top inset and the composer.
     func showsInChat(space: String, composerCover: Double) -> Bool {
@@ -1702,6 +1696,12 @@ extension GeometryProxy {
     }
 }
 
+/// Reports whether a reply row shows in the chat's viewport between its top inset (the page's
+/// floating header, the find bar) and the composer, for the prompt history's read-once-seen marks
+/// (`ChatModel.seenReplies`); any other row is left as it is. The report is the row's exposure,
+/// nil off screen, so a later cover outdates it (`PromptLogRowSample.isCurrent`). Reports only
+/// changes, so scrolling does not redraw the chat; every transcript or cover change reports each
+/// row on screen again; and a row leaving the drawn window reports itself off screen.
 private struct ChatReplySeenProbe: ViewModifier {
     let replyID: String?
     let revision: Int
@@ -2729,14 +2729,14 @@ struct ChatView: View {
         .animation(AppMotion.smooth(reduceMotion: reduceMotion), value: model.refreshFailure != nil)
     }
 
-    /// A row's inputs. Each is narrowed to the row (its own expanded keys, its own hits, the
-    /// answer state of its own question), so a change elsewhere leaves it equal and undrawn.
     /// Something above the text being read moved it by `shift`: the chat's offset follows.
     private func readTextMoved(by shift: Double) {
         guard !followingLatest, !userScrolling else { return }
         scrollPosition.adjustOffset(by: CGFloat(shift))
     }
 
+    /// A row's inputs. Each is narrowed to the row (its own expanded keys, its own hits, the
+    /// answer state of its own question), so a change elsewhere leaves it equal and undrawn.
     private func chatRow(_ row: ChatRow, hits: [TranscriptSearchHit], actions: ChatRowActions) -> ChatRowView {
         var keys = Set<String>()
         var rowShowDetails = false
