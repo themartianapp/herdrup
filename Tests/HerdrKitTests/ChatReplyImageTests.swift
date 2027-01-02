@@ -338,6 +338,46 @@ final class ChatReplyImageTests: XCTestCase {
                        "only replies show pictures")
     }
 
+    /// A picture in a link is drawn like any other, and the link follows it as text.
+    func testLinkAroundAPictureFollowsItAsText() throws {
+        let a = ChatMarkdownBlock.webImage(try web("https://img.example.com/a.png"), alt: "Build")
+        let b = ChatMarkdownBlock.webImage(try web("https://img.example.com/b.png"), alt: "")
+        let pictureA = "![Build](https://img.example.com/a.png)", pictureB = "![](https://img.example.com/b.png)"
+        for (md, blocks) in [
+            ("[\(pictureA)](https://ci.example.com/x \"CI\")", [a, .paragraph("[Build](https://ci.example.com/x \"CI\")")]),
+            // A row of badges, one without an alt text.
+            ("[\(pictureA)](https://ci.example.com/x) [\(pictureB)](https://ci.example.com/y_z)",
+             [a, .paragraph("[Build](https://ci.example.com/x)"),
+              b, .paragraph("[https://ci.example.com/y&#95;z](https://ci.example.com/y_z)")]),
+            ("See [\(pictureA)](/docs) for more.", [.paragraph("See"), a, .paragraph("[Build](/docs) for more.")]),
+            ("[\(pictureA) **Status** \(pictureB)](/docs)", [a, b, .paragraph("[**Status**](/docs)")]),
+            ("[![a\\]b](/tmp/a.png)](/docs)", [.image(path: "/tmp/a.png", alt: "a]b"), .paragraph("[a&#93;b](/docs)")]),
+            ("[<img src=\"/tmp/a.png\" alt=\"A & B\">](/docs)",
+             [.image(path: "/tmp/a.png", alt: "A & B"), .paragraph("[A &#38; B](/docs)")]),
+            ("[1] [\(pictureA)](/docs)", [.paragraph("[1]"), a, .paragraph("[Build](/docs)")]),
+            // Not a link: the text around the picture stays as written.
+            ("\\[\(pictureA)](/docs)", [.paragraph("\\["), a, .paragraph("](/docs)")]),
+            ("[\(pictureA)](/docs", [.paragraph("["), a, .paragraph("](/docs")]),
+        ] as [(String, [ChatMarkdownBlock])] {
+            XCTAssertEqual(ChatMarkdown.blocks(md, parseImages: true), blocks, md)
+        }
+        XCTAssertEqual(ChatMarkdown.blocks("- Main [\(pictureA)](/docs) is green", parseImages: true), [
+            .list(ordered: false, start: 1, items: [ChatMarkdownListItem(text: "Main [Build](/docs) is green", images: [
+                ChatReplyImage.Reference(source: .web(try web("https://img.example.com/a.png")), alt: "Build"),
+            ])]),
+        ])
+        XCTAssertEqual(ChatReplyImage.extractLocalImagePaths("[![a](/tmp/a.png)](/docs)"), ["/tmp/a.png"])
+    }
+
+    /// A web address has its entities decoded, once. A local path is compared as it is written.
+    func testEntitiesInMarkdownAddresses() throws {
+        XCTAssertEqual(
+            ChatMarkdown.blocks("![a](https://img.example.com/b?x=1&amp;y=2&amp;amp;z=\\&lt;)", parseImages: true),
+            [.webImage(try web("https://img.example.com/b?x=1&y=2&amp;z=&lt;"), alt: "a")])
+        XCTAssertEqual(ChatMarkdown.blocks("![a](/tmp/a&amp;b.png)", parseImages: true),
+                       [.image(path: "/tmp/a&amp;b.png", alt: "a")])
+    }
+
     func testOtherAddressesAndUnfinishedTagsStayText() {
         for text in [
             "![a](http://example.com/a.png)", "![a](data:image/png;base64,AAAA)",
@@ -350,11 +390,14 @@ final class ChatReplyImageTests: XCTestCase {
         }
     }
 
-    /// Steps, trees and stats draw an item's text only, so a list with a web picture stays a list.
-    func testWebImageInStepsIsNotLost() throws {
-        let image = ChatReplyImage.Reference(source: .web(try web("https://img.example.com/a.png")), alt: "a")
-        for name in ["steps", "tree", "stats"] {
-            let md = ":::\(name)\n- Build: done ![a](https://img.example.com/a.png)\n:::"
+    /// Steps, trees and stats draw an item's text only, so a list with a picture stays a list.
+    func testImageInStepsIsNotLost() throws {
+        let web = ChatReplyImage.Reference(source: .web(try web("https://img.example.com/a.png")), alt: "a")
+        let local = ChatReplyImage.Reference(source: .local(path: "/tmp/a.png"), alt: "a")
+        for (name, address, image) in ["steps", "tree", "stats"].flatMap({
+            [($0, "https://img.example.com/a.png", web), ($0, "/tmp/a.png", local)]
+        }) {
+            let md = ":::\(name)\n- Build: done ![a](\(address))\n:::"
             guard case .section(_, let body)? = ChatMarkdown.blocks(md, parseImages: true).first,
                   case .list(_, _, let items)? = body.first
             else { XCTFail(name); continue }
@@ -378,6 +421,7 @@ final class ChatReplyImageTests: XCTestCase {
     func testWebRedirectsStayOnPublicHTTPS() throws {
         for refused in [
             "https://localhost/a", "https://api.localhost/a", "https://printer.local/a", "https://printer.local./a",
+            "https://mylocal/a", "https://router./a", "https://nas.lan/a", "https://nas.home.arpa/a", "https://home.arpa/a",
             "https://db.internal/a", "https://127.0.0.1/a", "https://127.1/a", "https://2130706433/a", "https://0x7f.1/a",
             "https://0.0.0.0/a", "https://10.1.2.3/a", "https://172.16.0.1/a", "https://172.31.0.1/a",
             "https://192.168.1.1/a", "https://169.254.169.254/a", "https://100.64.0.1/a", "https://[::1]/a",
@@ -390,7 +434,7 @@ final class ChatReplyImageTests: XCTestCase {
             }
         }
         for followed in [
-            "https://example.com/a", "https://localhost.example.com/a", "https://mylocal/a", "https://172.32.0.1/a",
+            "https://example.com/a", "https://localhost.example.com/a", "https://lan.example.com/a", "https://172.32.0.1/a",
             "https://8.8.8.8/a", "https://[2606:4700::1111]/a",
         ] {
             XCTAssertEqual(try ChatWebImage.redirect(to: URL(string: followed), hop: 5).url.absoluteString, followed)
@@ -545,6 +589,8 @@ final class ChatReplyImageTests: XCTestCase {
             ("repeated_web_open_1mb", String(repeating: "![a](https://h", count: 80_000) + ")", []),
             ("repeated_web_refused_1mb", String(repeating: "![a](https://u@h ", count: 70_000) + "\")", []),
             ("repeated_web_html_1mb", String(repeating: "<img src=https://h", count: 60_000) + ">", []),
+            ("repeated_link_open", String(repeating: "[", count: 200_000) + String(repeating: "[![a](/x)](", count: 10_000),
+             Array(repeating: "/x", count: 10_000)),
         ]
         for entry in cases {
             let started = ContinuousClock.now

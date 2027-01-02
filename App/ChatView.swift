@@ -1865,7 +1865,11 @@ struct ChatView: View {
     @State private var statusCover: CGFloat = 0
     @State private var atBottom = true
     @State private var followingLatest = true
-    @State private var userScrolling = false
+    @State private var readerScrolling = ChatScrolling()
+    private var userScrolling: Bool {
+        get { readerScrolling.isActive }
+        nonmutating set { readerScrolling.isActive = newValue }
+    }
     @State private var scrollPosition = ChatScrollPosition()
     /// Where the selected search result sits, reported by its row (`ChatSearchResults`).
     @State private var searchReveal = ChatSearchReveal()
@@ -2155,7 +2159,7 @@ struct ChatView: View {
             transcriptColumn(proxy, hits: hits)
                 .environment(\.chatComposerCover, composerCover + statusCover)
                 .environment(\.chatReading, ChatReading(
-                    isActive: isActive, top: Double(topInset), isScrolling: { userScrolling }, moved: readTextMoved))
+                    isActive: isActive && landed, scrolling: readerScrolling, moved: readTextMoved))
                 .modifier(ChatTailClearance(extraBottom: statusLift))
         }
         .coordinateSpace(name: Self.scrollSpace)
@@ -2971,7 +2975,6 @@ struct ChatView: View {
                     helper.setOpen(opening, in: &expanded)
                 }
             },
-            readingTop: topInset,
             readTextMoved: readTextMoved,
             openNote: { note, tsMs in model.presentation.sheet = .note(note, tsMs: tsMs) },
             openJobNote: { note, tsMs, title in model.presentation.sheet = .note(note, tsMs: tsMs, jobTitle: title) },
@@ -4934,8 +4937,6 @@ private struct ChatRowActions {
     let toggleAgentGroup: (AgentGroupRow) -> Void
     let toggleJobFold: (JobTimelineRow) -> Void
     let toggleHelper: (HelperTeamMember) -> Void
-    /// The chat's own y under its floating header, where the text being read begins.
-    let readingTop: CGFloat
     /// Something joined an open group above the text being read and moved it by this much.
     let readTextMoved: (_ shift: Double) -> Void
     let openNote: (TranscriptNote, UInt64) -> Void
@@ -5933,7 +5934,7 @@ private struct ChatRowView: View, Equatable {
             .accessibilityIdentifier("chat-agent-group-toggle")
 
             if isOpen {
-                let spacing = DesignTokens.Space.stackMedium, readingTop = Double(actions.readingTop)
+                let spacing = DesignTokens.Space.stackMedium
                 VStack(alignment: .leading, spacing: spacing) {
                     ForEach(group.rows) { part in
                         Group {
@@ -5950,7 +5951,7 @@ private struct ChatRowView: View, Equatable {
                             let frame = proxy.frame(in: .named(ChatView.scrollSpace))
                             return .part(topInGroup: Double(proxy.frame(in: .named("agent-group")).minY),
                                          minY: Double(frame.minY), maxY: Double(frame.maxY),
-                                         spacing: Double(spacing), readingTop: readingTop)
+                                         spacing: Double(spacing))
                         }, moved: holdReadText))
                         .id("part:" + part.id)
                     }
@@ -5960,7 +5961,7 @@ private struct ChatRowView: View, Equatable {
                 .modifier(ChatBubbleFadeModifier(shownFull: isOpen))
                 .modifier(AgentFoldPlaceModifier(place: { proxy in
                     .group(height: Double(proxy.size.height),
-                           maxY: Double(proxy.frame(in: .named(ChatView.scrollSpace)).maxY), readingTop: readingTop)
+                           maxY: Double(proxy.frame(in: .named(ChatView.scrollSpace)).maxY))
                 }, moved: holdReadText))
             }
         }

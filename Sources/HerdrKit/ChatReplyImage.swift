@@ -113,12 +113,13 @@ public enum ChatReplyImage {
             handleFences: true,
             inHTMLComment: &inHTMLComment,
             hasLaterCommentClose: false
-        ).compactMap(\.reference.path)
+        ).flatMap(\.references).compactMap(\.path)
     }
 
     /// Splits a paragraph (or blockquote) text into `.paragraph`, `.image(path:alt:)` and
     /// `.webImage(_:alt:)` blocks while skipping inline backtick code spans, HTML comments, and
     /// (when `handleFences` is true) fenced code blocks. Invalid image references stay verbatim.
+    /// A link around an image follows it as a text link (`Match.link`).
     ///
     /// `inHTMLComment` propagates multi-block `<!-- ... -->` comments across block boundaries;
     /// `hasLaterCommentClose` ensures an unclosed `<!--` with no closing `-->` anywhere later
@@ -150,11 +151,11 @@ public enum ChatReplyImage {
         var blocks: [ChatMarkdownBlock] = []
         blocks.reserveCapacity(matches.count * 2 + 1)
         var textStart = 0
+        var link = ""
 
         func flushText(upTo end: Int) {
-            guard end > textStart else { return }
-            let slice = String(decoding: bytes[textStart..<end], as: UTF8.self)
-            let trimmed = slice.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = link + String(decoding: bytes[textStart..<end], as: UTF8.self)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 blocks.append(.paragraph(trimmed))
             }
@@ -162,10 +163,13 @@ public enum ChatReplyImage {
 
         for match in matches {
             flushText(upTo: match.range.lowerBound)
-            switch match.reference.source {
-            case .local(let path): blocks.append(.image(path: path, alt: match.reference.alt))
-            case .web(let address): blocks.append(.webImage(address, alt: match.reference.alt))
+            for reference in match.references {
+                switch reference.source {
+                case .local(let path): blocks.append(.image(path: path, alt: reference.alt))
+                case .web(let address): blocks.append(.webImage(address, alt: reference.alt))
+                }
             }
+            link = match.link ?? ""
             textStart = match.range.upperBound
         }
         flushText(upTo: bytes.count)
@@ -174,7 +178,8 @@ public enum ChatReplyImage {
 
     /// Extracts validated image references from inline text (such as a list item),
     /// removing matched references from the returned text while skipping inline backtick code
-    /// spans and HTML comments. Invalid image references stay verbatim in `text`.
+    /// spans and HTML comments. Invalid image references stay verbatim in `text`, and so does a
+    /// link around an image (`Match.link`).
     static func extractInlineImages(
         _ text: String,
         inHTMLComment: inout Bool,
@@ -197,18 +202,22 @@ public enum ChatReplyImage {
             return (text, [])
         }
 
+        return (remainingText(bytes, in: 0..<bytes.count, without: matches[...]), matches.flatMap(\.references))
+    }
+
+    /// The text in `range` without the images of `matches`, which lie in it; their links stay.
+    private static func remainingText(
+        _ bytes: [UInt8], in range: Range<Int>, without matches: ArraySlice<Match>
+    ) -> String {
         var remaining = ""
-        var cursor = 0
+        var cursor = range.lowerBound
         for match in matches {
-            if match.range.lowerBound > cursor {
-                appendTextGap(String(decoding: bytes[cursor..<match.range.lowerBound], as: UTF8.self), to: &remaining)
-            }
+            appendTextGap(String(decoding: bytes[cursor..<match.range.lowerBound], as: UTF8.self), to: &remaining)
+            appendTextGap(match.link ?? "", to: &remaining)
             cursor = match.range.upperBound
         }
-        if cursor < bytes.count {
-            appendTextGap(String(decoding: bytes[cursor..<bytes.count], as: UTF8.self), to: &remaining)
-        }
-        return (remaining.trimmingCharacters(in: .whitespacesAndNewlines), matches.map(\.reference))
+        appendTextGap(String(decoding: bytes[cursor..<range.upperBound], as: UTF8.self), to: &remaining)
+        return remaining.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func appendTextGap(_ gap: String, to result: inout String) {
@@ -237,9 +246,12 @@ public enum ChatReplyImage {
 
     // MARK: - Single O(N) core scanner
 
+    /// An image, or a link around one or more of them (`[![alt](image)](dest)`, a badge).
     private struct Match {
         let range: Range<Int>
-        let reference: Reference
+        let references: [Reference]
+        /// The link without its images: its other text, else their alt texts, else its destination.
+        var link: String?
     }
 
     private struct ScanCursors {
@@ -274,6 +286,8 @@ public enum ChatReplyImage {
         var missingTickRuns: UInt64 = 0
         var missingCommentEnd = false
         var cursors = ScanCursors()
+        /// The `[` still open, each with the number of matches before it.
+        var openBrackets: [(at: Int, matches: Int)] = []
 
         while i < len {
             if handleFences {
@@ -321,12 +335,40 @@ public enum ChatReplyImage {
                         if let source = imageSource(parsed.dest) {
                             matches.append(Match(
                                 range: i..<parsed.next,
-                                reference: Reference(source: source, alt: parsed.alt)
+                                references: [Reference(source: source, alt: parsed.alt)]
                             ))
                         }
                         i = parsed.next
                         continue
                     }
+                }
+                i += 1
+
+            case 0x5B where !isEscaped(bytes, at: i): // '['
+                openBrackets.append((at: i, matches: matches.count))
+                i += 1
+
+            case 0x5D where !isEscaped(bytes, at: i): // ']'
+                if let open = openBrackets.popLast(), open.matches < matches.count,
+                   i + 1 < len, bytes[i + 1] == 0x28, // '('
+                   let parsed = parseDestination(bytes, openParen: i + 1, isImage: false, cursors: &cursors)
+                {
+                    let held = matches[open.matches...]
+                    let references = held.flatMap(\.references)
+                    var label = remainingText(bytes, in: (open.at + 1)..<i, without: held)
+                    if label.isEmpty {
+                        let alts = references.map(\.alt).filter { !$0.isEmpty }.joined(separator: ", ")
+                        label = linkLabel(alts.isEmpty ? unescapeMarkdown(parsed.raw, entities: true) : alts)
+                    }
+                    matches.removeSubrange(open.matches...)
+                    matches.append(Match(
+                        range: open.at..<parsed.next,
+                        references: references,
+                        link: "[" + label + String(decoding: bytes[i..<parsed.next], as: UTF8.self)
+                    ))
+                    openBrackets.removeAll() // a link is never inside another link
+                    i = parsed.next
+                    continue
                 }
                 i += 1
 
@@ -354,7 +396,7 @@ public enum ChatReplyImage {
                         if let src = parsed.src, let source = imageSource(src) {
                             matches.append(Match(
                                 range: i..<parsed.next,
-                                reference: Reference(source: source, alt: parsed.alt ?? "")
+                                references: [Reference(source: source, alt: parsed.alt ?? "")]
                             ))
                         }
                         i = parsed.next
@@ -507,8 +549,25 @@ public enum ChatReplyImage {
         guard bracketDepth == 0 else { return nil }
         let altEnd = i
         let openParen = i + 1
-        guard openParen < len, bytes[openParen] == 0x28 else { return nil } // '('
+        guard openParen < len, bytes[openParen] == 0x28, // '('
+              let parsed = parseDestination(bytes, openParen: openParen, isImage: true, cursors: &cursors)
+        else { return nil }
 
+        let alt = unescapeMarkdown(bytes[altStart..<altEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+        // herdr compares a local path as it is written and a web address with its entities decoded.
+        let isWeb = parsed.raw.first.map(toLowerASCII) == httpsSchemePrefix[0]
+        return (alt: alt, dest: unescapeMarkdown(parsed.raw, entities: isWeb), next: parsed.next)
+    }
+
+    /// The raw destination in the `(dest "title")` of an image or a link, and where it ends.
+    /// An image's has to look like one that is shown (`hasPlausibleImagePrefix`).
+    private static func parseDestination(
+        _ bytes: [UInt8],
+        openParen: Int,
+        isImage: Bool,
+        cursors: inout ScanCursors
+    ) -> (raw: ArraySlice<UInt8>, next: Int)? {
+        let len = bytes.count
         var p = skipSpacesAndOneNewline(bytes, from: openParen + 1)
         guard p < len else { return nil }
 
@@ -516,7 +575,7 @@ public enum ChatReplyImage {
         let afterDest: Int
         if bytes[p] == 0x3C { // '<'
             let start = p + 1
-            guard hasPlausibleImagePrefix(bytes, at: start) else { return nil }
+            guard !isImage || hasPlausibleImagePrefix(bytes, at: start) else { return nil }
             guard let gt = cursors.nextCloseGt.next(in: bytes, from: start),
                   gt - start <= maxPathBytes
             else { return nil }
@@ -541,7 +600,7 @@ public enum ChatReplyImage {
             afterDest = end + 1
         } else {
             let start = p
-            guard hasPlausibleImagePrefix(bytes, at: start) else { return nil }
+            guard !isImage || hasPlausibleImagePrefix(bytes, at: start) else { return nil }
             guard let term = cursors.nextUnangledDestEnd.next(in: bytes, from: start),
                   term - start <= maxPathBytes
             else { return nil }
@@ -618,10 +677,7 @@ public enum ChatReplyImage {
             guard p < len, bytes[p] == 0x29 else { return nil }
         }
 
-        let rawDest = String(decoding: rawDestSlice, as: UTF8.self)
-        let rawAlt = String(decoding: bytes[altStart..<altEnd], as: UTF8.self)
-        let alt = unescapeMarkdownPunctuation(rawAlt).trimmingCharacters(in: .whitespacesAndNewlines)
-        return (alt: alt, dest: unescapeMarkdownPunctuation(rawDest), next: p + 1)
+        return (raw: rawDestSlice, next: p + 1)
     }
 
     private static func isImgTagStart(_ bytes: [UInt8], at pos: Int) -> Bool {
@@ -739,22 +795,40 @@ public enum ChatReplyImage {
         return i
     }
 
-    private static func unescapeMarkdownPunctuation(_ raw: String) -> String {
-        guard raw.contains("\\") else { return raw }
-        let bytes = Array(raw.utf8)
+    private static func unescapeMarkdown(_ bytes: ArraySlice<UInt8>, entities: Bool = false) -> String {
+        guard bytes.contains(where: { $0 == 0x5C || (entities && $0 == 0x26) }) else { // '\\', '&'
+            return String(decoding: bytes, as: UTF8.self)
+        }
         var out: [UInt8] = []
         out.reserveCapacity(bytes.count)
-        var i = 0
-        while i < bytes.count {
-            if bytes[i] == 0x5C, i + 1 < bytes.count, isASCIIPunctuation(bytes[i + 1]) {
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            if bytes[i] == 0x5C, i + 1 < bytes.endIndex, isASCIIPunctuation(bytes[i + 1]) {
                 out.append(bytes[i + 1])
                 i += 2
+            } else if entities, let entity = htmlEntity(bytes, at: i) {
+                out.append(contentsOf: String(entity.scalar).utf8)
+                i = entity.next
             } else {
                 out.append(bytes[i])
                 i += 1
             }
         }
         return String(decoding: out, as: UTF8.self)
+    }
+
+    /// `text` as the label of a Markdown link: what Markdown or a formula would read as its own
+    /// is written as an entity.
+    private static func linkLabel(_ text: String) -> String {
+        var label = ""
+        for scalar in text.unicodeScalars {
+            if "\\[]*_`~<&$".unicodeScalars.contains(scalar) {
+                label += "&#\(scalar.value);"
+            } else {
+                label.unicodeScalars.append(scalar)
+            }
+        }
+        return label
     }
 
     private static func isASCIIPunctuation(_ b: UInt8) -> Bool {
@@ -771,30 +845,24 @@ public enum ChatReplyImage {
         out.reserveCapacity(bytes.count)
         var i = 0
         while i < bytes.count {
-            if bytes[i] == 0x26 { // '&'
-                let maxSearch = min(bytes.count, i + 1 + 12)
-                var semi: Int?
-                var j = i + 1
-                while j < maxSearch {
-                    if bytes[j] == 0x3B { // ';'
-                        semi = j
-                        break
-                    }
-                    j += 1
-                }
-                if let semi {
-                    let entity = String(decoding: bytes[(i + 1)..<semi], as: UTF8.self)
-                    if let scalar = decodeOneHTMLEntity(entity) {
-                        out.append(contentsOf: String(scalar).utf8)
-                        i = semi + 1
-                        continue
-                    }
-                }
+            if let entity = htmlEntity(bytes[...], at: i) {
+                out.append(contentsOf: String(entity.scalar).utf8)
+                i = entity.next
+            } else {
+                out.append(bytes[i])
+                i += 1
             }
-            out.append(bytes[i])
-            i += 1
         }
         return String(decoding: out, as: UTF8.self)
+    }
+
+    /// What the entity at `pos` stands for, and where it ends.
+    private static func htmlEntity(_ bytes: ArraySlice<UInt8>, at pos: Int) -> (scalar: UnicodeScalar, next: Int)? {
+        guard bytes[pos] == 0x26, // '&'
+              let semi = bytes[(pos + 1)...].prefix(12).firstIndex(of: 0x3B), // ';'
+              let scalar = decodeOneHTMLEntity(String(decoding: bytes[(pos + 1)..<semi], as: UTF8.self))
+        else { return nil }
+        return (scalar, semi + 1)
     }
 
     private static func decodeOneHTMLEntity(_ entity: String) -> UnicodeScalar? {

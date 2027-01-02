@@ -1058,30 +1058,30 @@ final class AgentMessagesTests: XCTestCase {
         hold.readerScrolled()
         XCTAssertFalse(hold.finish(opening: false, isAtBottom: false, distanceFromBottom: 20, slack: 48))
 
-        // An answer of 70 pt comes in above the part being read, at the viewport's top (100):
+        // An answer of 70 pt comes in above the part being read, at the viewport's top:
         // only that part's own top counts, not a part above or below it.
         func partPlace(top: Double, height: Double, groupMinY: Double) -> AgentFoldPlace {
-            .part(topInGroup: top, minY: groupMinY + top, maxY: groupMinY + top + height, spacing: 8, readingTop: 100)
+            .part(topInGroup: top, minY: groupMinY + top, maxY: groupMinY + top + height, spacing: 8)
         }
-        XCTAssertEqual(partPlace(top: 370, height: 60, groupMinY: -200).shift(since: partPlace(top: 300, height: 60, groupMinY: -210)), 70)
-        XCTAssertEqual(partPlace(top: 302, height: 60, groupMinY: -200).shift(since: partPlace(top: 232, height: 60, groupMinY: -200)), 0)
-        XCTAssertEqual(partPlace(top: 438, height: 60, groupMinY: -200).shift(since: partPlace(top: 368, height: 60, groupMinY: -200)), 0)
+        XCTAssertEqual(partPlace(top: 370, height: 60, groupMinY: -300).shift(since: partPlace(top: 300, height: 60, groupMinY: -310)), 70)
+        XCTAssertEqual(partPlace(top: 302, height: 60, groupMinY: -300).shift(since: partPlace(top: 232, height: 60, groupMinY: -300)), 0)
+        XCTAssertEqual(partPlace(top: 438, height: 60, groupMinY: -300).shift(since: partPlace(top: 368, height: 60, groupMinY: -300)), 0)
         // The gap over a part belongs to it, so there is always one part that holds the reader.
-        XCTAssertTrue(partPlace(top: 304, height: 60, groupMinY: -200).holdsReader)
-        XCTAssertFalse(partPlace(top: 236, height: 60, groupMinY: -200).holdsReader)
+        XCTAssertTrue(partPlace(top: 304, height: 60, groupMinY: -300).holdsReader)
+        XCTAssertFalse(partPlace(top: 236, height: 60, groupMinY: -300).holdsReader)
 
         // A reader below the whole group follows its height; one inside it does not.
-        let above = AgentFoldPlace.group(height: 160, maxY: 40, readingTop: 100)
-        XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 110, readingTop: 100).shift(since: above), 70)
-        let around = AgentFoldPlace.group(height: 160, maxY: 140, readingTop: 100)
-        XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 210, readingTop: 100).shift(since: around), 0)
+        let above = AgentFoldPlace.group(height: 160, maxY: -60)
+        XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 10).shift(since: above), 70)
+        let around = AgentFoldPlace.group(height: 160, maxY: 40)
+        XCTAssertEqual(AgentFoldPlace.group(height: 230, maxY: 110).shift(since: around), 0)
 
         // A picture that begins above the text being read moves it, also with its lower part
         // still on screen. One wholly on screen only pushes what is under it.
-        let cutOff = AgentFoldPlace.picture(height: 140, minY: 60, readingTop: 100)
-        XCTAssertEqual(AgentFoldPlace.picture(height: 360, minY: 60, readingTop: 100).shift(since: cutOff), 220)
-        let inView = AgentFoldPlace.picture(height: 140, minY: 100, readingTop: 100)
-        XCTAssertEqual(AgentFoldPlace.picture(height: 360, minY: 100, readingTop: 100).shift(since: inView), 0)
+        let cutOff = AgentFoldPlace.picture(height: 140, minY: -40)
+        XCTAssertEqual(AgentFoldPlace.picture(height: 360, minY: -40).shift(since: cutOff), 220)
+        let inView = AgentFoldPlace.picture(height: 140, minY: 0)
+        XCTAssertEqual(AgentFoldPlace.picture(height: 360, minY: 0).shift(since: inView), 0)
     }
 
     // MARK: - Script tag detection

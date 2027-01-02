@@ -1060,8 +1060,9 @@ final class ChatViewTests: XCTestCase {
     }
 
     /// `HERDR_MOCK_CHAT_IMAGES=web`: a web picture loads without a tap once it is on screen and
-    /// not before, opens in the viewer, and a refused address shows why and its link. The app
-    /// answers for the site itself (`MockWebImageURLProtocol`).
+    /// not before, opens in the viewer, does not move the chat when it loads in full view, and a
+    /// refused address shows why and its link. The app answers for the site itself
+    /// (`MockWebImageURLProtocol`).
     func testRepliesShowWebPicturesOnceOnScreen() throws {
         let app = launch("chatview", ["HERDR_MOCK_CHAT_IMAGES": "web"])
         let token = try XCTUnwrap(XCUIApplication.reuseToken)
@@ -1100,11 +1101,28 @@ final class ChatViewTests: XCTestCase {
         app.buttons["chat-image-viewer-close"].tap()
         XCTAssertTrue(app.buttons["chat-image-viewer-close"].gone(within: 5))
 
+        // The first chart's answer waits until its placeholder rests in full view just below the
+        // header: a picture that loads there grows downwards only.
+        XCUIApplication.holdResizes(.hold, token: token)
+        defer { XCUIApplication.holdResizes(.release, token: token) }
         let firstAsked = asked("first.png")
-        let first = pictures.matching(NSPredicate(format: "label BEGINSWITH %@", "First chart")).firstMatch
-        for _ in 0..<30 where !first.exists { chat.swipeDown(velocity: .default) }
-        XCTAssertTrue(first.exists(within: 5), "scrolling to the placeholder loads the picture")
+        let placeholder = app.descendants(matching: .any)["chat-web-image-loading"].firstMatch
+        bringIntoChat(placeholder, in: chat, app: app)
         wait(for: [firstAsked], timeout: 5)
+        let edge = app.descendants(matching: .any)["pane-header-edge"].firstMatch
+        func belowHeader() -> CGFloat { placeholder.frame.minY - edge.frame.maxY }
+        let middle = placeholder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.1, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 4 - belowHeader())),
+                     withVelocity: .slow, thenHoldForDuration: 0.3)
+        placeholder.waitForSettledFrame()
+        XCTAssertTrue((0...24).contains(belowHeader()), "the placeholder rests just below the header: \(belowHeader())")
+        let top = placeholder.frame.minY
+
+        XCUIApplication.holdResizes(.release, token: token)
+        let first = pictures.matching(NSPredicate(format: "label BEGINSWITH %@", "First chart")).firstMatch
+        XCTAssertTrue(first.exists(within: 5), "scrolling to the placeholder loads the picture")
+        first.waitForSettledFrame()
+        XCTAssertEqual(first.frame.minY, top, accuracy: 4, "the picture moves the chat as it loads")
     }
 
     /// The thought line and the steps line expand in detailed view.

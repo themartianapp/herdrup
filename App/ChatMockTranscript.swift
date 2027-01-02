@@ -1858,8 +1858,8 @@ final class ChatMockConversation: @unchecked Sendable {
         ]
     }
 
-    /// `HERDR_MOCK_CHAT_IMAGES=web`: a picture far above the chat's end, one at its end and one
-    /// at a refused address. `MockWebImageURLProtocol` answers for the site.
+    /// `HERDR_MOCK_CHAT_IMAGES=web`: a picture far above the chat's end, one in a link at its end
+    /// and one at a refused address. `MockWebImageURLProtocol` answers for the site.
     private static func webImagesTurn(at ts: UInt64) -> [[String: Any]] {
         let lines = (1...60).map { "Sample \($0) finished in time." }.joined(separator: "\n\n")
         return [
@@ -1874,7 +1874,7 @@ final class ChatMockConversation: @unchecked Sendable {
 
                 \(lines)
 
-                <img src="https://images.example.com/latest.png" alt="Latest chart">
+                [![Latest chart](https://images.example.com/latest.png)](https://status.example.com/latest)
 
                 ![Office chart](https://charts.internal/office.png)
                 """,
@@ -2400,8 +2400,9 @@ enum ChatMockInlinePages {
 }
 
 /// The web for the mocks' pictures: every address answers with the mock chart, and a UI test
-/// hears which file was asked for.
+/// hears which file was asked for and can hold the answer (`TerminalInteractionDriver.gate`).
 final class MockWebImageURLProtocol: URLProtocol {
+    private var answer: Task<Void, Never>?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -2416,12 +2417,16 @@ final class MockWebImageURLProtocol: URLProtocol {
                 CFNotificationName(UITestNotification.webImageAsked(url.lastPathComponent, token: token) as CFString),
                 nil, nil, true)
         }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: ChatMockReplyImages.png)
-        client?.urlProtocolDidFinishLoading(self)
+        answer = Task {
+            await TerminalInteractionDriver.gate.pass()
+            guard !Task.isCancelled else { return }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: ChatMockReplyImages.png)
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { answer?.cancel() }
 }
 
 /// Mock `agent.transcript.image` responder shared by `ChatMockTransport` (owner) and
