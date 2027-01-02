@@ -292,11 +292,13 @@ public actor SyncEngine {
         try store.saveSyncState(state)
     }
 
-    /// An edit to queued user work keeps its original guard, not a revision
-    /// pulled behind the pending overlay. A correction is not user work.
+    /// A queued user edit cannot overwrite a live copy pulled behind the overlay.
+    /// A deletion, however, is the revision to restore against.
     func pendingEditBase(_ key: SyncKey) -> Int? {
-        guard state.pendingAuthCorrections?.contains(key) != true else { return nil }
-        return state.pending.first { $0.key == key }?.baseRev
+        guard state.pendingAuthCorrections?.contains(key) != true,
+              let base = state.pending.first(where: { $0.key == key })?.baseRev else { return nil }
+        if let item = state.items.first(where: { $0.key == key }), item.deleted { return item.rev }
+        return base
     }
 
     /// Removes any queued local change for `key` (for example, when the user reverted a setting
@@ -601,16 +603,9 @@ public actor SyncEngine {
             guard let change = changes.first(where: { $0.key == conflict.key }) else { continue }
             let isCorrection = corrections?.contains(change.key) == true
             if let server = conflict.server {
-                let hadLiveBase = state.items.contains { $0.key == change.key && !$0.deleted }
+                let restore = server.deleted && !isCorrection && editedAfterUnansweredSend(change)
                 store(server, force: true)
-                // A create or restore may have landed unanswered, then been deleted
-                // elsewhere. Preserve a later edit to that same queued upload across
-                // a failed pull, without overriding a concurrent recreation.
-                if server.deleted, !isCorrection, !hadLiveBase, let base = change.baseRev, let body = change.body,
-                   change.key.collection == .hosts || change.key.collection == .prompts,
-                   state.itemSends?.contains(where: {
-                       $0.change.key == change.key && $0.change.baseRev == base && $0.change.body != body
-                   }) == true {
+                if restore {
                     if state.editedAfterRemoval == nil { state.editedAfterRemoval = [] }
                     state.editedAfterRemoval?.insert(change.key)
                     dropPending(change)
@@ -655,6 +650,24 @@ public actor SyncEngine {
         return retry
     }
 
+    /// A later edit can outlive a deletion whether the unanswered upload is still
+    /// in the journal or a pull has already confirmed its exact revision.
+    private func editedAfterUnansweredSend(_ change: SyncChange) -> Bool {
+        guard let base = change.baseRev, let body = change.body else { return false }
+        let landed: Int?
+        switch change.key.collection {
+        case .hosts: landed = state.landedMachines?[change.key.id]
+        case .prompts: landed = state.landedPrompts?[change.key.id]?.rev
+        default: return false
+        }
+        if let item = state.items.first(where: { $0.key == change.key && !$0.deleted }) {
+            return landed == base && item.rev == base && item.body != body
+        }
+        return state.itemSends?.contains {
+            $0.change.key == change.key && $0.change.baseRev == base && $0.change.body != body
+        } == true
+    }
+
     /// Unqueues `change`, unless it was replaced by a newer edit while its push ran.
     private func dropPending(_ change: SyncChange) {
         guard let index = state.pending.firstIndex(of: change) else { return }
@@ -668,8 +681,22 @@ public actor SyncEngine {
         serviceClock = nowMs.map { ($0, .now) }
     }
 
+    /// A quota refusal can leave the upload queued when the pull sees its
+    /// landing or its deletion. Only a later edit may restore a deleted item.
+    private func settlePending(_ sent: SyncChange, against item: SyncItem) throws {
+        guard let index = state.pending.firstIndex(where: { $0.key == sent.key }) else { return }
+        let queued = state.pending[index]
+        if queued == sent {
+            guard !item.deleted else { return }
+            state.pending.remove(at: index)
+            state.clearAuthCorrection(sent.key)
+        } else if let base = queued.baseRev, base == sent.baseRev, let body = queued.body {
+            state.pending[index] = try .upsert(queued.key, body, baseRev: item.rev)
+        }
+    }
+
     /// Ends the sends that the account's copy, complete up to `nowMs`, decides.
-    private func settleSends(asOf nowMs: Int?) {
+    private func settleSends(asOf nowMs: Int?) throws {
         // Pulls without outstanding sends can also supersede or delete a landed item.
         defer {
             if state.landedMachines != nil {
@@ -691,13 +718,23 @@ public actor SyncEngine {
                 case .setting(let value)?:
                     state.setAgreed(key.id, AgreedSetting(value: value))
                 case .prompt?:
+                    try settlePending(sends[landed].change, against: item)
                     if state.landedPrompts == nil { state.landedPrompts = [:] }
                     state.landedPrompts?[key.id] = LandedPrompt(rev: item.rev)
                 default:
+                    try settlePending(sends[landed].change, against: item)
                     state.landedMachines = (state.landedMachines ?? [:]).merging([key.id: item.rev]) { $1 }
                 }
                 sends.remove(at: landed)
             } else {
+                // A quota-blocked edit can predate the pull that saw the deletion.
+                // Keep its guard before retiring the unanswered send.
+                if item.deleted, key.collection == .hosts || key.collection == .prompts,
+                   state.pendingAuthCorrections?.contains(key) != true {
+                    for send in sends where send.change.key == key && send.baseRev < item.rev {
+                        try settlePending(send.change, against: item)
+                    }
+                }
                 // Acknowledgements advanced baseRev in apply(). A newer, different
                 // revision came from elsewhere: don't push that adopted value back.
                 sends.removeAll { $0.change.key == key && $0.baseRev < item.rev }
@@ -727,7 +764,7 @@ public actor SyncEngine {
                 }
                 for item in items { store(item, force: false) }
                 state.since = rev
-                settleSends(asOf: nowMs)
+                try settleSends(asOf: nowMs)
                 return
             } catch AccountError.refused(410, "reset_required", _, _, _) where resets < Self.maxResets {
                 try ensureCurrent(started)

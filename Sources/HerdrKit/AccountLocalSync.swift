@@ -329,10 +329,19 @@ public struct AccountLocalSync {
         edits.settings.formUnion(Set(local.settings.keys).union(now.settings.keys).filter {
             local.settings[$0] != now.settings[$0]
         })
-        // Another device can recreate the item before we even stage the restore.
-        // There is then no push conflict to tell the user why the account copy won.
+        var knownHosts = knownHosts
+        var knownPrompts = knownPrompts
         if let marked = afterState.editedAfterRemoval {
-            for item in afterState.items where marked.contains(item.key) && !item.deleted {
+            for item in afterState.items where marked.contains(item.key) {
+                // A push can discover the deletion of a confirmed upload during
+                // this run. Its later edit needs restoring, not deleting locally.
+                if item.deleted {
+                    if item.key.collection == .hosts { knownHosts.remove(item.key.id) }
+                    if item.key.collection == .prompts { knownPrompts.remove(item.key.id) }
+                    continue
+                }
+                // A recreation before the restore was staged had no push conflict
+                // to tell the user why the account copy won.
                 guard let id = UUID(uuidString: item.key.id),
                       !afterState.pending.contains(where: { $0.key == item.key }) else { continue }
                 switch item.body {
@@ -350,8 +359,9 @@ public struct AccountLocalSync {
         }
         applying(true)
         var creates: [(SyncKey, SyncBody)] = []
+        var corrections: [(SyncKey, SyncHost, Int)] = []
         var changes = mergeMachines(hostMirror, known: knownHosts, refused: afterState.refusedMachines,
-                                    dirty: edits.machines, creates: &creates, into: &summary)
+                                    dirty: edits.machines, creates: &creates, corrections: &corrections, into: &summary)
         mergePrompts(promptMirror, known: knownPrompts, refused: afterState.refusedPrompts,
                      dirty: edits.prompts, creates: &creates, into: &summary)
         changes += mergeSettings(
@@ -376,12 +386,13 @@ public struct AccountLocalSync {
             if try await stage(key, body, baseRev: await engine.serverRev(key), into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
+        for (key, host, rev) in corrections {
+            // The other fields came from this revision. Never write them over a newer copy.
+            if try await stage(key, .host(host), baseRev: rev, authCorrection: true, into: &summary) { staged = true }
+            else { edits.refuse(key) }
+        }
         for (key, body) in changes {
-            // An auth-kind correction carries the other fields from the pull. Never
-            // write them back over a newer account copy, even on a later retry.
-            let correction = key.collection == .hosts && body != nil
-            let base = correction ? (afterState.items.first { $0.key == key }?.rev ?? 0) : nil
-            if try await stage(key, body, baseRev: base, authCorrection: correction, into: &summary) { staged = true }
+            if try await stage(key, body, into: &summary) { staged = true }
             else { edits.refuse(key) }
         }
 
@@ -468,6 +479,7 @@ public struct AccountLocalSync {
     /// Writes the account's machines into the store; returns the changes to push.
     private func mergeMachines(_ mirror: [SyncItem], known: Set<String>, refused: [String: SyncHost]?,
                                dirty: Set<UUID>, creates: inout [(SyncKey, SyncBody)],
+                               corrections: inout [(SyncKey, SyncHost, Int)],
                                into summary: inout AccountSyncSummary) -> [(SyncKey, SyncBody?)] {
         let dirtyIDs = Set(dirty.map(Self.id))
         let mirror = mirror.filter { !dirtyIDs.contains($0.key.id) }
@@ -488,13 +500,13 @@ public struct AccountLocalSync {
             }
         }
         let plan = SyncHostMerge.plan(local: machines.map { $0.1 }, mirror: mirror, known: known)
-        var changes: [(SyncKey, SyncBody?)] = plan.delete.map { (SyncKey(.hosts, $0), nil) }
 
-        func applyRemote(_ remote: SyncHost, onto machine: LocalMachine, label: String?) {
+        func applyRemote(_ item: SyncItem?, onto machine: LocalMachine) {
+            guard let item, case .host(let remote)? = item.body else { return }
             let (merged, pushBack) = Self.merged(remote, onto: machine) { store.hasSecret(machine.id, kind: $0) }
             if merged != machine { store.putMachine(merged) }
-            if pushBack, let body = Self.syncBody(merged, label: label) {
-                changes.append((SyncKey(.hosts, Self.id(merged.id)), .host(body)))
+            if pushBack, let body = Self.syncBody(merged, label: remote.label) {
+                corrections.append((item.key, body, item.rev))
             }
         }
 
@@ -502,9 +514,7 @@ public struct AccountLocalSync {
         for index in plan.matched {
             let machine = machines[index].0
             finalID[index] = machine.id
-            if case .host(let remote)? = byID[machines[index].1.id]?.body {
-                applyRemote(remote, onto: machine, label: remote.label)
-            }
+            applyRemote(byID[machines[index].1.id], onto: machine)
         }
         for (index, id) in plan.adopt.sorted(by: { $0.key < $1.key }) {
             var machine = machines[index].0
@@ -515,7 +525,7 @@ public struct AccountLocalSync {
             machine.id = uuid
             finalID[index] = uuid
             summary.machinesMerged += 1
-            if case .host(let remote)? = byID[id]?.body { applyRemote(remote, onto: machine, label: remote.label) }
+            applyRemote(byID[id], onto: machine)
         }
         for (index, holder) in plan.duplicates.sorted(by: { $0.key < $1.key }) {
             guard let kept = finalID[holder] else { continue }
@@ -535,7 +545,7 @@ public struct AccountLocalSync {
             creates.append((SyncKey(.hosts, local.id), .host(local.body)))
             summary.machinesPushed += 1
         }
-        return changes
+        return plan.delete.map { (SyncKey(.hosts, $0), nil) }
     }
 
     /// The account's fields over a local machine. The auth kind follows the secret actually
