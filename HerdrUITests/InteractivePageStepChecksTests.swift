@@ -151,7 +151,7 @@ final class InteractivePageStepChecksTests: XCTestCase {
             app.staticTexts["This page is not responding."].firstMatch.exists(within: 6),
             "banner must display plain-word unresponsive message"
         )
-        attach(app, "step3-1552-endless-loop-banner-\(device)")
+        attach(XCUIScreen.main.screenshot(), "step3-1552-endless-loop-banner-\(device)")
 
         let stopButton = app.buttons["interactive-page-stop"].firstMatch
         XCTAssertTrue(stopButton.exists(within: 4))
