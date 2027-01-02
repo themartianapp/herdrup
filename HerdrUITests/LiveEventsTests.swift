@@ -384,14 +384,10 @@ final class LiveEventsTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// A fresh app with the large roster, for a test that counts what redraws. SwiftUI works out
-    /// how to compare a view's values on a low-priority background queue, and until that is done
-    /// it redraws the view instead of asking its `==`. On a loaded Mac that lasted past the
-    /// burst, so every row counted as redrawn (660-780 instead of 50-88; holding that queue up
-    /// reproduces it every time). `AG_ASYNC_LAYOUTS=0` has it done at once.
+    /// A fresh app with the large roster, for a test that counts what redraws.
     private func launchedRoster(_ environment: [String: String] = [:]) -> XCUIApplication {
         XCUIApplication.launched(mock: "rosterlive",
-                                 environment: environment.merging(["AG_ASYNC_LAYOUTS": "0"]) { _, new in new })
+                                 environment: environment.merging(XCUIApplication.comparesViewsAtOnce) { _, new in new })
     }
 
     /// The counters once they stop moving: a render the previous keystroke caused can land
