@@ -446,6 +446,86 @@ final class InteractivePageSandboxTests: XCTestCase {
         XCTAssertTrue(detected, "heartbeat watchdog must detect a wedged web content process without freezing the app")
     }
 
+    /// A page that runs `script` shortly after it has loaded, under a fast watchdog.
+    private func mountBusyPage(_ script: String, in staged: StagedFixture) throws -> HostedPage {
+        let html = """
+        <!doctype html><html><head><title>waiting</title></head><body><p>Counting</p>
+        <script>setTimeout(function () { \(script) }, 500);</script></body></html>
+        """
+        try Data(html.utf8).write(to: staged.pageDir.appendingPathComponent("busy.html"))
+        var config = InteractivePageSandboxConfig.production
+        config.heartbeatInterval = .milliseconds(200)
+        config.heartbeatTimeout = .milliseconds(250)
+        return try mountPage(entryFile: "busy.html", pageDir: staged.pageDir, sandboxConfig: config)
+    }
+
+    /// Whether accessibility gets to the page's process. Only a hidden or detached view is out of
+    /// its way: UI tests waited for a page that hung behind `accessibilityElementsHidden`.
+    private func accessibilityReaches(_ web: WKWebView) -> Bool {
+        var next: UIView? = web
+        while let view = next {
+            if view.isHidden { return false }
+            if view is UIWindow { return true }
+            next = view.superview
+        }
+        return false
+    }
+
+    /// What is shown in the place of `web`.
+    private func pictures(of web: WKWebView) -> [UIView] {
+        (web.superview?.subviews ?? []).filter { $0 !== web && !$0.isHidden }
+    }
+
+    func testAPageThatHangsIsAPictureUntilItAnswersAgain() throws {
+        let staged = try stageFixtures(httpSinkPort: 9, udpSinkPort: 9)
+        defer { staged.cleanup() }
+        let page = try mountBusyPage(
+            "var end = Date.now() + 4000; while (Date.now() < end) {} document.title = 'counted';",
+            in: staged
+        )
+        defer { page.teardown() }
+        let web = try XCTUnwrap(page.webView)
+
+        var shown: [UIView] = []
+        let frozen = waitUntil {
+            shown = self.pictures(of: web)
+            return page.states.last == .unresponsive && !self.accessibilityReaches(web) && shown.count == 1
+        }
+        XCTAssertTrue(frozen, "a page that hangs must be a picture, out of accessibility's way (states: \(page.states))")
+        let picture = try XCTUnwrap(shown.first)
+        XCTAssertEqual(picture.frame, web.frame)
+        XCTAssertFalse(picture.isUserInteractionEnabled)
+        XCTAssertFalse(picture.isAccessibilityElement)
+        XCTAssertNotNil(web.window, "WebKit suspends a page without a window")
+
+        let back = waitUntil {
+            web.title == "counted" && page.states.last == .ready
+                && self.accessibilityReaches(web) && self.pictures(of: web).isEmpty
+        }
+        XCTAssertTrue(back, "a page that answers again must be back without its picture (states: \(page.states))")
+        XCTAssertNil(picture.superview)
+    }
+
+    func testAPageEndedWhileItHangsLeavesNothingBehind() throws {
+        let staged = try stageFixtures(httpSinkPort: 9, udpSinkPort: 9)
+        defer { staged.cleanup() }
+        let page = try mountBusyPage("for (;;) {}", in: staged)
+        defer { page.teardown() }
+        let web = try XCTUnwrap(page.webView)
+        let coordinator = try XCTUnwrap(page.coordinator)
+
+        XCTAssertTrue(
+            waitUntil { page.states.last == .unresponsive && self.pictures(of: web).count == 1 },
+            "a page that hangs must be a picture (states: \(page.states))"
+        )
+        let picture = try XCTUnwrap(pictures(of: web).first)
+
+        coordinator.teardown(webView: web)
+        XCTAssertNil(picture.superview)
+        XCTAssertNil(web.superview)
+        XCTAssertFalse(web.isHidden)
+    }
+
     // MARK: - 8. Working Multi-Asset Interactive Page (herdrup#1552)
 
     func testSampleCalculatorWorksWithSiblingAssets() throws {

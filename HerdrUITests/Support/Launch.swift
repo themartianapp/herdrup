@@ -20,6 +20,13 @@ extension XCUIApplication {
         return app
     }
 
+    /// Launch environment for a fresh app in a test that counts what redraws. SwiftUI works out
+    /// how to compare a view's values on a low-priority background queue, and until that is done
+    /// it redraws the view instead of asking its `==`. On a loaded Mac that outlasted the action
+    /// under test, so unchanged rows counted as redrawn (660-780 roster rows instead of 50-88;
+    /// holding that queue up reproduces it every time). This has it done at once.
+    static let comparesViewsAtOnce = ["AG_ASYNC_LAYOUTS": "0"]
+
     /// A new app launched into the `HERDR_SCREENSHOT_MOCK` fixture `mock`, with
     /// `environment` added to its launch environment. `mock` wins over a
     /// `HERDR_SCREENSHOT_MOCK` in `environment`, as in `TerminalInteractionTestCase.launch`

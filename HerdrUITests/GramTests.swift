@@ -779,7 +779,8 @@ final class GramTests: XCTestCase {
     /// over 800 (two dozen crossings x 34 rows, plus a page render per prefetch) before.
     func testScrollingPicturesStaysWithinARowRenderBudget() throws {
         // Nothing unread (`HERDR_MOCK_GRAM_READ`): the feed opens at the newest picture.
-        let app = launchGram(environment: ["HERDR_MOCK_GRAM_IMAGES": "12", "HERDR_MOCK_GRAM_READ": "1"])
+        let app = launchGram(environment: ["HERDR_MOCK_GRAM_IMAGES": "12", "HERDR_MOCK_GRAM_READ": "1"]
+            .merging(XCUIApplication.comparesViewsAtOnce) { _, new in new })
         let feed = app.scrollViews["gram-feed"]
         XCTAssertTrue(feed.exists(within: 10), "the Gram feed should load")
         let newest = app.descendants(matching: .any)["gram-bubble-gt12"]

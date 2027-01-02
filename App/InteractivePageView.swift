@@ -547,6 +547,46 @@ final class InteractivePageSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
+/// Holds a page's web view and, while the page does not answer, a still picture in its place.
+///
+/// What a page shows is a remote element to accessibility: it is read from the web process, and when
+/// that hangs the reader gives up only after a minute. `accessibilityElementsHidden` on the web
+/// view did not stop UI tests from waiting for it. So the web view is hidden, but stays in the
+/// window: WebKit suspends a page without one, and it could not finish and answer again.
+final class InteractivePageHolder: UIView {
+    let web: WKWebView
+    private var picture: UIView?
+
+    var isFrozen = false {
+        didSet {
+            guard isFrozen != oldValue else { return }
+            picture?.removeFromSuperview()
+            picture = isFrozen ? web.snapshotView(afterScreenUpdates: false) : nil
+            if let picture {
+                picture.frame = web.frame
+                picture.isUserInteractionEnabled = false
+                addSubview(picture)
+            }
+            web.isHidden = isFrozen
+            // The picture keeps its size when the holder gets another one.
+            clipsToBounds = isFrozen
+            accessibilityElements = isFrozen ? [] : nil
+        }
+    }
+
+    init(_ web: WKWebView) {
+        self.web = web
+        // A kept page comes back at the size it had: another one in between would move its content.
+        super.init(frame: web.frame)
+        web.frame = bounds
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(web)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 /// Isolated `WKWebView` host for interactive agent pages (Step 3, herdrup#1552).
 ///
 /// Security boundaries:
@@ -599,13 +639,13 @@ struct InteractivePageWebView: UIViewRepresentable {
         return coordinator
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> InteractivePageHolder {
         let coordinator = context.coordinator
         if let kept = coordinator.keptWebView {
             coordinator.keptWebView = nil
             onWebViewCreated?(kept, coordinator)
             coordinator.resume(kept, onOutdated: onOutdated)
-            return kept
+            return InteractivePageHolder(kept)
         }
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -647,7 +687,7 @@ struct InteractivePageWebView: UIViewRepresentable {
                   let ruleJSON = WebViewPolicy.interactivePageRuleListJSON(token: token)
             else {
                 coordinator.failClosed("This page couldn't be displayed safely, so it wasn't shown.")
-                return web
+                return InteractivePageHolder(web)
             }
             let identifier = coordinator.ruleListIdentifier
             store.compileContentRuleList(
@@ -671,10 +711,11 @@ struct InteractivePageWebView: UIViewRepresentable {
             coordinator.beginLoad(in: web)
         }
 
-        return web
+        return InteractivePageHolder(web)
     }
 
-    func updateUIView(_ web: WKWebView, context: Context) {
+    func updateUIView(_ holder: InteractivePageHolder, context: Context) {
+        let web = holder.web
         context.coordinator.onStateChange = onStateChange
         context.coordinator.onContentHeightChange = onContentHeightChange
         (web as? PanelWebView)?.onEscape = context.environment.panelEscape
@@ -683,7 +724,8 @@ struct InteractivePageWebView: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+    static func dismantleUIView(_ holder: InteractivePageHolder, coordinator: Coordinator) {
+        let web = holder.web
         (web as? PanelWebView)?.onEscape = nil
         if !InteractivePageKeeper.shared.keep(web, coordinator) {
             coordinator.teardown(webView: web)
@@ -789,6 +831,8 @@ struct InteractivePageWebView: UIViewRepresentable {
             webView.stopLoading()
             webView.navigationDelegate = nil
             webView.uiDelegate = nil
+            setUnresponsive(false, on: webView)
+            webView.removeFromSuperview()
             let identifier = ruleListIdentifier
             if sandboxConfig.enableContentRuleList, let store = WKContentRuleListStore.default() {
                 store.removeContentRuleList(forIdentifier: identifier) { _ in }
@@ -942,6 +986,9 @@ struct InteractivePageWebView: UIViewRepresentable {
         }
 
         private var isUnresponsive = false
+        /// Shorter than the heartbeat's interval: the picture of a page that answers again is in
+        /// the way.
+        private static let recoveryCheckDelay: Duration = .milliseconds(250)
 
         private func startHeartbeat(on webView: WKWebView) {
             heartbeatTask?.cancel()
@@ -950,7 +997,8 @@ struct InteractivePageWebView: UIViewRepresentable {
             let timeout = sandboxConfig.heartbeatTimeout
             heartbeatTask = Task { @MainActor [weak self, weak webView] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: interval)
+                    let delay = self?.isUnresponsive == true ? min(interval, Self.recoveryCheckDelay) : interval
+                    try? await Task.sleep(for: delay)
                     guard let self, let webView, !self.isTornDown, !Task.isCancelled else { return }
                     let alive = await self.probeAlive(webView: webView, timeout: timeout)
                     guard !self.isTornDown, !Task.isCancelled else { return }
@@ -969,11 +1017,10 @@ struct InteractivePageWebView: UIViewRepresentable {
             }
         }
 
-        /// VoiceOver waits a minute and more for an answer of a page that hangs, and could not
-        /// reach Stop in the meantime: it passes over such a page.
+        /// Accessibility would wait for a page that hangs, and could not reach Stop in the meantime.
         private func setUnresponsive(_ value: Bool, on webView: WKWebView) {
             isUnresponsive = value
-            webView.accessibilityElementsHidden = value
+            (webView.superview as? InteractivePageHolder)?.isFrozen = value
         }
 
         private func probeAlive(webView: WKWebView, timeout: Duration) async -> Bool {
