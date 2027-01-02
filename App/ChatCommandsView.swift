@@ -159,7 +159,6 @@ final class ChatCommandsModel {
         return Refusal(note: "Couldn't run \(command): \(error.message)")
     }
 
-    /// The cards by the row they stand below; "" for those whose rows are all gone.
     /// The quiet line after a sign-in. `client` reads the model it answers with, on a machine
     /// that can also change it.
     func noteSignedIn(to service: String, rows: [String], client: HerdrClient?, target: String) async {
@@ -173,6 +172,7 @@ final class ChatCommandsModel {
         cards[index].state = .signedIn(service: service, model: model, canChange: true)
     }
 
+    /// The cards by the row they stand below; "" for those whose rows are all gone.
     func cards(below rows: [String]) -> [String: [ChatCommandCard]] {
         guard !cards.isEmpty else { return [:] }
         return Dictionary(grouping: cards) { card in rows.last(where: card.after.contains) ?? "" }

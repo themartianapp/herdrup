@@ -148,12 +148,23 @@ final class AgentSignInTests: XCTestCase {
         let question = #","input":{"kind":"text","prompt":"GitHub Enterprise URL/domain"}"#
         var flow = AgentSignInFlow()
         let attempt = flow.start("github-copilot")
-        flow.received(try signIn("waiting", question), attempt: attempt)
+        flow.received(try signIn("waiting", provider: "github-copilot", question), attempt: attempt)
         XCTAssertNil(flow.step(named: "GitHub")?.field)
         XCTAssertTrue(flow.takeEmptyAnswer())
         XCTAssertFalse(flow.takeEmptyAnswer())
         // Still asked: now it is for the user, who may also leave it empty.
         XCTAssertEqual(flow.step(named: "GitHub")?.field?.allowsEmpty, true)
+    }
+
+    func testAnotherServicesTextQuestionIsForTheUser() throws {
+        let question = #","input":{"kind":"text","prompt":"Your server's address"}"#
+        var flow = AgentSignInFlow()
+        let attempt = flow.start("ollama")
+        flow.received(try signIn("waiting", provider: "ollama", question), attempt: attempt)
+        XCTAssertFalse(flow.takeEmptyAnswer())
+        let field = flow.step(named: "Ollama")?.field
+        XCTAssertEqual(field?.label, "Your server's address")
+        XCTAssertEqual(field?.allowsEmpty, true)
     }
 
     // MARK: What can go wrong
@@ -217,6 +228,30 @@ final class AgentSignInTests: XCTestCase {
         XCTAssertNil(flow.note)
         flow.submitFailed(try refusal("signin_not_found"), attempt: attempt)
         XCTAssertEqual(flow.phase, .failed(.ended, provider: "anthropic"))
+    }
+
+    func testWhyAnAnswerFailedStaysUntilTheStepChanges() throws {
+        for (error, problem) in [(try refusal("invalid_request") as Error, AgentSignInProblem.badAnswer),
+                                 (URLError(.timedOut), .unreachable)] {
+            var flow = AgentSignInFlow()
+            let attempt = flow.start("anthropic")
+            let asked = try signIn("waiting", #","input":{"kind":"code"}"#)
+            flow.received(asked, attempt: attempt)
+            flow.submitFailed(error, attempt: attempt)
+            flow.received(asked, attempt: attempt)
+            XCTAssertEqual(flow.note, problem, "a status that says nothing new keeps it")
+            // A gap in the connection is told meanwhile, and takes only its own words away.
+            flow.statusFailed(URLError(.timedOut), attempt: attempt)
+            flow.statusFailed(URLError(.timedOut), attempt: attempt)
+            XCTAssertEqual(flow.note, .unreachable)
+            flow.received(asked, attempt: attempt)
+            XCTAssertEqual(flow.note, problem)
+            var again = flow
+            again.answering()
+            XCTAssertNil(again.note, "the next answer starts clean")
+            flow.received(try signIn("working"), attempt: attempt)
+            XCTAssertNil(flow.note)
+        }
     }
 
     func testAPollThatWasUnderWayDoesNotReopenAFinishedSignIn() throws {

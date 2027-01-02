@@ -10677,6 +10677,8 @@ struct TerminalPaneContent: View {
             if let outgoingID, !(await model.prepareOutgoing(outgoingID, client: client, requireSnapshot: false)) {
                 return comesBack()
             }
+            // The chat could not load and gave its bubble up: the message is shown as a waiting one.
+            if outgoingID != nil, !isOutgoingTracked(outgoingID, in: model) { signIn.drew(message, as: nil) }
             do {
                 try await submitPrompt(pane: paneID, text: message.prompt, outgoingModel: model, outgoingID: outgoingID)
                 signIn.sent(message)

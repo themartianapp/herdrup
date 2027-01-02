@@ -386,7 +386,11 @@ public struct AgentSignInFlow: Equatable, Sendable {
     public private(set) var phase: Phase = .choosing
     public private(set) var attempt = 0
     /// Shown beside a step that goes on.
-    public private(set) var note: AgentSignInProblem?
+    public var note: AgentSignInProblem? { pollNote ?? answerNote }
+    /// Why the last answer did not work: stays until the next answer or another step.
+    private var answerNote: AgentSignInProblem?
+    /// The machine cannot be asked: stays until it answers.
+    private var pollNote: AgentSignInProblem?
     /// omp's question this app answers by itself, already answered once.
     private var answered: Set<String> = []
     /// Stopped by the user: a late `status` must not bring them back.
@@ -447,16 +451,19 @@ public struct AgentSignInFlow: Equatable, Sendable {
         case .waiting, .working:
             // An answer in flight when the sign-in finished must not reopen it.
             if case .signedIn(let done) = phase, done.id == signIn.id { return true }
-            if running != signIn { phase = .running(signIn) }
-            note = nil
+            pollNote = nil
+            if running != signIn {
+                phase = .running(signIn)
+                answerNote = nil
+            }
         case .done:
             phase = .signedIn(signIn)
-            note = nil
+            clearNotes()
         case .failed:
             // An old failure says nothing to someone who has not chosen yet.
             guard phase != .choosing else { return true }
             phase = .failed(AgentSignInProblem(ending: signIn.errorCode), provider: signIn.provider)
-            note = nil
+            clearNotes()
         }
         return true
     }
@@ -467,13 +474,16 @@ public struct AgentSignInFlow: Equatable, Sendable {
         phase = .failed(AgentSignInProblem(call: error) ?? .failed, provider: provider)
     }
 
+    /// A new answer goes out: what was wrong with the last one no longer counts.
+    public mutating func answering() { clearNotes() }
+
     /// `submit` was refused. The sign-in goes on unless herdr no longer has it.
     public mutating func submitFailed(_ error: Error, attempt: Int) {
         guard attempt == self.attempt, let running else { return }
         switch AgentSignInProblem(call: error) {
-        case nil: note = nil
-        case .badAnswer?: note = .badAnswer
-        case .unreachable?: note = .unreachable
+        case nil: answerNote = nil
+        case .badAnswer?: answerNote = .badAnswer
+        case .unreachable?: answerNote = .unreachable
         case let problem?: phase = .failed(problem, provider: running.provider)
         }
     }
@@ -485,7 +495,7 @@ public struct AgentSignInFlow: Equatable, Sendable {
         case nil, .badAnswer?: break
         case .unreachable?:
             missedPolls += 1
-            if missedPolls > 1 { note = .unreachable }
+            if missedPolls > 1 { pollNote = .unreachable }
         case let problem?: phase = .failed(problem, provider: running.provider)
         }
     }
@@ -518,15 +528,20 @@ public struct AgentSignInFlow: Equatable, Sendable {
     }
 
     private func answersByItself(_ signIn: AgentSignIn) -> Bool {
-        guard signIn.state == .waiting, let input = signIn.input else { return false }
+        guard signIn.provider == "github-copilot", signIn.state == .waiting, let input = signIn.input else { return false }
         return input.kind == .text && !input.retry && !answered.contains(signIn.id)
     }
 
     private mutating func open(_ next: Phase) {
         attempt += 1
         phase = next
-        note = nil
+        clearNotes()
         missedPolls = 0
+    }
+
+    private mutating func clearNotes() {
+        answerNote = nil
+        pollNote = nil
     }
 }
 

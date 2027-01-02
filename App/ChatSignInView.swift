@@ -143,6 +143,7 @@ final class ChatSignInModel {
         let target = target, attempt = flow.attempt
         submits += 1
         submitting = attempt
+        flow.answering()
         Task {
             do {
                 let signIn = try await client.agentSignInSubmit(target: target, signInID: running.id, value: value)

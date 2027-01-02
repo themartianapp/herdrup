@@ -118,6 +118,54 @@ final class InlinePageStateTests: XCTestCase {
         }
     }
 
+    /// What `measureScript` read of real pages in a browser 360 wide, by the height of their frame.
+    func testAPageIsShownWholeOrRestsInsteadOfGrowingOn() {
+        struct Case {
+            let page: String
+            let content: (Double) -> Double
+            let heights: [Double]
+            let scrolls: Bool
+        }
+        let cases = [
+            Case(page: "body margin", content: { _ in 339 }, heights: [339], scrolls: false),
+            Case(page: "body margin, two lines", content: { _ in 84 }, heights: [84], scrolls: false),
+            Case(page: "100vh, its text is 88 tall", content: { _ in 88 }, heights: [88], scrolls: false),
+            Case(page: "100vh and a body margin", content: { $0 + 16 }, heights: [256], scrolls: true),
+            Case(page: "100vh and padding", content: { $0 + 48 }, heights: [288], scrolls: true),
+            // Whether the page grew by itself or follows its frame shows in the second answer.
+            Case(page: "100vh and padding, more text", content: { max(300, $0 + 48) }, heights: [300, 348], scrolls: true),
+            Case(page: "120vh", content: { ($0 * 1.2).rounded() }, heights: [288], scrolls: true),
+            Case(page: "150vh", content: { $0 * 1.5 }, heights: [360], scrolls: true),
+            Case(page: "200vh", content: { $0 * 2 }, heights: [480], scrolls: true),
+            Case(page: "120vh and padding", content: { ($0 * 1.2).rounded() + 40 }, heights: [328, 434], scrolls: true),
+            Case(page: "80vh", content: { ($0 * 0.8).rounded() }, heights: [192], scrolls: false),
+        ]
+        for test in cases {
+            var fit = InlinePageFit()
+            XCTAssertEqual(heights(&fit, content: test.content), test.heights, test.page)
+            XCTAssertEqual(
+                InlinePageLayout.sizing(for: fit, chatHeight: 800).scrollsInternally, test.scrolls, test.page
+            )
+        }
+    }
+
+    func testPageThatShrinksWhileItsFrameChangesGetsItsNewHeight() {
+        var grown = InlinePageFit()
+        _ = grown.take(.init(content: 300, width: 360, frame: 240))
+        XCTAssertEqual(heights(&grown, from: 300) { _ in 200 }, [200])
+
+        var short = InlinePageFit()
+        _ = short.take(.init(content: 200, width: 360, frame: 240))
+        XCTAssertEqual(heights(&short, from: 200) { _ in 170 }, [170])
+    }
+
+    func testFoldInAPageTallerThanItsFrameByAFactorOpensAndCloses() {
+        var fit = InlinePageFit()
+        XCTAssertEqual(heights(&fit) { ($0 * 1.2).rounded() }, [288])
+        XCTAssertEqual(heights(&fit, from: 288) { ($0 * 1.2).rounded() + 100 }, [388])
+        XCTAssertEqual(heights(&fit, from: 388) { ($0 * 1.2).rounded() }, [288])
+    }
+
     func testFollowingPageReturnsToItsHeightWhenAFoldCloses() {
         var fit = InlinePageFit()
         XCTAssertEqual(heights(&fit) { $0 + 40 }, [280])
@@ -129,10 +177,10 @@ final class InlinePageStateTests: XCTestCase {
 
     func testPagePartlyFollowingItsFrameGetsTheHeightItFits() {
         var tall = InlinePageFit()
-        XCTAssertEqual(heights(&tall) { $0 / 2 + 200 }, [320, 400])
+        XCTAssertEqual(heights(&tall) { $0 / 2 + 200 }, [320, 360, 400])
         XCTAssertFalse(InlinePageLayout.sizing(for: tall, chatHeight: 800).scrollsInternally)
         var short = InlinePageFit()
-        XCTAssertEqual(heights(&short) { $0 / 2 + 40 }, [160, 80])
+        XCTAssertEqual(heights(&short) { $0 / 2 + 40 }, [160, 120, 80])
     }
 
     func testPageThatGrowsWhileItsFrameDoesIsStillShownWhole() {
