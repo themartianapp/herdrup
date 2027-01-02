@@ -19,8 +19,9 @@ final class TerminalInteractionDriver: @unchecked Sendable {
     /// in flight, until the test releases it. HerdrUITests holds and releases it with Darwin
     /// notifications (`UITestNotification.gate`), which still arrive while a reset has
     /// the tree down and no fixture button exists; TerminalControlTests'
-    /// testResetLeavesNoTerminalState proves with it that the reset waits for such work. A
-    /// fresh process starts released.
+    /// testResetLeavesNoTerminalState proves with it that the reset waits for such work. The
+    /// mocked web's answers wait at it too (`MockWebImageURLProtocol`). A fresh process starts
+    /// released.
     static let gate = ResizeGate()
 
     final class ResizeGate: @unchecked Sendable {

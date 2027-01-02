@@ -1,15 +1,23 @@
 import HerdrKit
 import ImageIO
+import Observation
 import SwiftUI
 import UIKit
 
-/// The chat around a web picture: whether its page is the one on screen, where the text being
-/// read begins, and how to hold that text still when something above it changes height, which
+/// Whether a finger or its momentum moves the chat. Only a view that reads `isActive` in its body
+/// is drawn again when it changes.
+@MainActor
+@Observable
+final class ChatScrolling {
+    var isActive = false
+}
+
+/// The chat around a web picture: whether its page is the one on screen and has landed at its
+/// end, and how to hold the text being read still when something above it changes height, which
 /// works only while the reader is not scrolling.
 struct ChatReading {
     let isActive: Bool
-    let top: Double
-    let isScrolling: @MainActor () -> Bool
+    let scrolling: ChatScrolling
     let moved: @MainActor (Double) -> Void
 }
 
@@ -105,9 +113,9 @@ enum ChatWebImageStore {
     }
 
     /// Writes `picture` to a temporary file for the full-screen viewer, which shares a file.
-    static func file(_ picture: Picture) async -> URL? {
+    static func file(_ picture: Picture) async throws -> URL {
         let name = "image." + picture.mime.dropFirst("image/".count)
-        return try? GramPreviewRouter.preview(data: picture.data, name: name, mime: picture.mime, cachedAt: nil).fileURL
+        return try GramPreviewRouter.preview(data: picture.data, name: name, mime: picture.mime, cachedAt: nil).fileURL
     }
 
     private static func join(_ address: ChatWebImage.Address, waiter: UUID) -> Flight {
@@ -192,9 +200,12 @@ private struct ChatWebImageContent: View {
 
     @State private var picture: ChatWebImageStore.Picture?
     @State private var failure: ChatWebImage.Failure?
+    /// What came back, until it may take the placeholder's place.
+    @State private var loaded: Result<ChatWebImageStore.Picture, ChatWebImage.Failure>?
     @State private var onScreen = false
     @State private var attempt = 0
     @State private var opened: OpenedPicture?
+    @State private var openFailure: String?
 
     private struct LoadKey: Equatable {
         let wanted: Bool
@@ -219,6 +230,9 @@ private struct ChatWebImageContent: View {
 
     var body: some View {
         let wanted = onScreen && reading?.isActive == true && !isGrowing && picture == nil && failure == nil
+        // The chat's place cannot be held while the reader scrolls, so a card changes its height
+        // only after that. `loaded` comes first: no other picture watches the scrolling.
+        let settled = loaded != nil && wanted && reading?.scrolling.isActive == false
         Group {
             if let picture {
                 ChatReplyImageView.imageCard(
@@ -232,9 +246,9 @@ private struct ChatWebImageContent: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .modifier(AgentFoldPlaceModifier(place: { [top = reading?.top ?? 0] proxy in
+        .modifier(AgentFoldPlaceModifier(place: { proxy in
             .picture(height: Double(proxy.size.height),
-                     minY: Double(proxy.frame(in: .named(ChatView.scrollSpace)).minY), readingTop: top)
+                     minY: Double(proxy.frame(in: .named(ChatView.scrollSpace)).minY))
         }, moved: { shift in
             if shift != 0 { reading?.moved(shift) }
         }))
@@ -242,39 +256,46 @@ private struct ChatWebImageContent: View {
             proxy.showsInChat(space: ChatView.scrollSpace, composerCover: Double(composerCover))
         } action: { onScreen = $0 }
         .task(id: LoadKey(wanted: wanted, attempt: attempt)) {
-            if wanted { await load() }
+            if wanted, loaded == nil { await load() }
+        }
+        .onChange(of: settled) { _, settled in
+            guard settled, let loaded else { return }
+            switch loaded {
+            case .success(let picture): self.picture = picture
+            case .failure(let failure): self.failure = failure
+            }
+            self.loaded = nil
         }
         .fullScreenCover(item: $opened) { opened in
             ChatImageViewer(items: [.local(id: address.url.absoluteString, url: opened.file,
                                            name: alt.isEmpty ? source : alt)], initialIndex: 0)
                 .onDisappear { GramPreviewRouter.discard(opened.file) }
         }
-        .coversChat(opened != nil)
+        .alert("Can't open this picture", isPresented: $openFailure.isPresent()) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(openFailure ?? "")
+        }
+        .coversChat(opened != nil || openFailure != nil)
     }
 
     private func load() async {
         do {
-            let loaded = try await ChatWebImageStore.load(address)
-            try await scrollingEnded()
-            picture = loaded
-        } catch let error as ChatWebImage.Failure {
-            guard (try? await scrollingEnded()) != nil else { return }
-            failure = error
+            loaded = .success(try await ChatWebImageStore.load(address))
+        } catch let error as ChatWebImage.Failure where !Task.isCancelled {
+            loaded = .failure(error)
         } catch {
             // Cancelled: it loads when it is on screen again.
         }
     }
 
-    /// The chat's place cannot be held while a finger or its momentum moves it, so a card changes
-    /// its height only after that.
-    private func scrollingEnded() async throws {
-        try Task.checkCancellation()
-        while reading?.isScrolling() == true { try await Task.sleep(for: .milliseconds(100)) }
-    }
-
     private func open(_ picture: ChatWebImageStore.Picture) {
         Task {
-            if let file = await ChatWebImageStore.file(picture) { opened = OpenedPicture(file: file) }
+            do {
+                opened = OpenedPicture(file: try await ChatWebImageStore.file(picture))
+            } catch {
+                openFailure = error.localizedDescription
+            }
         }
     }
 

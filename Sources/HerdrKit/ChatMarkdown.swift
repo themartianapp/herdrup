@@ -207,10 +207,10 @@ public enum ChatMarkdown {
         return root
     }
 
-    /// Whether `body` is one list with a web picture in an item.
-    private static func holdsWebImage(_ body: [ChatMarkdownBlock]) -> Bool {
+    /// Whether `body` is one list with a picture in an item.
+    private static func holdsImage(_ body: [ChatMarkdownBlock]) -> Bool {
         guard body.count == 1, case .list(_, _, let items) = body[0] else { return false }
-        return items.contains { $0.images.contains { $0.path == nil } }
+        return items.contains { !$0.images.isEmpty }
     }
 
     private static func directiveBlocks(
@@ -236,7 +236,7 @@ public enum ChatMarkdown {
                     } else {
                         blocks.append(.section(title: child.title, blocks: body))
                     }
-                } else if holdsWebImage(body) {
+                } else if holdsImage(body) {
                     // The blocks below draw an item's text only, and would lose its picture.
                     blocks.append(.section(title: child.title, blocks: body))
                 } else if child.name == "stats", let items = ChatChartParser.parseStats(body: body) {

@@ -325,7 +325,9 @@ public struct AgentJobWords: Sendable, Equatable {
 }
 
 /// Where an open group, or one part of it, stands to the text being read (at the viewport's top).
-/// What comes into the group above that text moves it; `shift` is by how much.
+/// What comes into the group above that text moves it; `shift` is by how much. Every `minY` and
+/// `maxY` is in the chat's scroll space, whose origin is where that text begins: below the
+/// floating header.
 public struct AgentFoldPlace: Sendable, Equatable {
     /// The edge the read text hangs on: a part's own top in its group, or a whole group's height.
     public let edge: Double
@@ -333,19 +335,19 @@ public struct AgentFoldPlace: Sendable, Equatable {
     public let holdsReader: Bool
 
     /// A part of an open group. Parts tile the group, `spacing` belonging to the part under it.
-    public static func part(topInGroup: Double, minY: Double, maxY: Double, spacing: Double, readingTop: Double) -> Self {
-        Self(edge: topInGroup, holdsReader: minY - spacing <= readingTop && readingTop < maxY)
+    public static func part(topInGroup: Double, minY: Double, maxY: Double, spacing: Double) -> Self {
+        Self(edge: topInGroup, holdsReader: minY - spacing <= 0 && 0 < maxY)
     }
 
     /// An open group as a whole, for a reader further down in the chat.
-    public static func group(height: Double, maxY: Double, readingTop: Double) -> Self {
-        Self(edge: height, holdsReader: maxY <= readingTop)
+    public static func group(height: Double, maxY: Double) -> Self {
+        Self(edge: height, holdsReader: maxY <= 0)
     }
 
     /// A picture that replaces its placeholder. It grows at its bottom, so a picture that begins
     /// above the text being read moves that text, also while its lower part is still on screen.
-    public static func picture(height: Double, minY: Double, readingTop: Double) -> Self {
-        Self(edge: height, holdsReader: minY < readingTop)
+    public static func picture(height: Double, minY: Double) -> Self {
+        Self(edge: height, holdsReader: minY < 0)
     }
 
     /// How far the read text moved since `before`, which the chat's offset has to follow.

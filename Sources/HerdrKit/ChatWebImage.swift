@@ -91,7 +91,10 @@ public enum ChatWebImage {
         if inet_aton(String(name), &v4) != 0 {
             return withUnsafeBytes(of: v4) { isPrivateIPv4($0[...]) }
         }
-        return ["localhost", "local", "internal"].contains { name == $0 || name.hasSuffix("." + $0) }
+        // A name without a dot is found only through the network's own search domains.
+        return !name.contains(".")
+            || [".localhost", ".local", ".internal", ".lan", ".home.arpa"].contains(where: name.hasSuffix)
+            || name == "home.arpa"
     }
 
     private static func isPrivateIPv4(_ bytes: Slice<UnsafeRawBufferPointer>) -> Bool {
